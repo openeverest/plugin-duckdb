@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - uses: azure/setup-helm@v4
+      - run: go mod tidy
+      - run: make generate
+      - run: git diff --exit-code
+      - run: npm ci
+      - run: make test
+      - run: make lint
+      - run: make build
+      - run: make helm-template

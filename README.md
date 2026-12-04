@@ -1,2 +1,66 @@
-# plugin-duckdb
-OpenEverest plugin to run duckdb workers and endpoints workloads
+# DuckDB plugin
+
+A Kubernetes-native DuckDB compute plugin for managed query endpoints. The
+portable controller and query runtime do not require OpenEverest or DuckLake.
+OpenEverest management and DuckLake target discovery are optional adapters.
+
+## Project boundary
+
+The plugin owns DuckDB endpoint compute only:
+
+- endpoint reconciliation and query gateway lifecycle;
+- DuckDB runtime, limits, sessions, and query admission;
+- a versioned connection adapter contract;
+- optional OpenEverest UI and backend integration.
+
+It does not own target databases, DuckLake catalogs, object storage, backups,
+retention, or cleanup of data referenced by an endpoint.
+
+## Installation modes
+
+| Mode | Required components | Target use |
+| --- | --- | --- |
+| Standalone | CRD, controller, endpoint workload | Generic DuckDB or referenced connection Secret |
+| OpenEverest | Standalone components plus optional plugin backend/frontend | Managed UI and OpenEverest target discovery |
+
+The Kubernetes API is the source of truth in both modes. The UI is optional
+convenience and never stores authoritative endpoint desired state.
+
+## Phase 0 status
+
+Phase 0 defines the architecture, API, and scaffold. The controller resolves and
+validates connection Secrets but intentionally does not create endpoint
+workloads yet. Workload reconciliation begins in Phase 1.
+
+See [the architecture](docs/architecture.md) and the
+[connection contract](docs/connection-contract.md).
+
+## Development
+
+```bash
+make generate
+make test
+make lint
+make build
+make helm-template
+```
+
+## Example
+
+```yaml
+apiVersion: duckdb.openeverest.io/v1alpha1
+kind: DuckDBEndpoint
+metadata:
+  name: analytics
+spec:
+  target:
+    adapter: generic
+    connectionSecretRef:
+      name: analytics-connection
+  accessMode: ReadOnly
+  replicas: 1
+```
+
+The referenced Secret is described in
+[docs/connection-contract.md](docs/connection-contract.md). OpenEverest and
+DuckLake-specific resolution is tracked in the Phase 2 backlog.

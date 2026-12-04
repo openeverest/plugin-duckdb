@@ -1,0 +1,181 @@
+package controller
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
+	"github.com/openeverest/plugin-duckdb/internal/connection"
+)
+
+const (
+	conditionTargetResolved  = "TargetResolved"
+	conditionReady           = "Ready"
+	reasonResolved           = "Resolved"
+	reasonInvalidContract    = "InvalidConnectionContract"
+	reasonSecretNotFound     = "ConnectionSecretNotFound"
+	reasonUnsupportedAdapter = "UnsupportedAdapter"
+	connectionSecretIndex    = ".spec.target.connectionSecretRef.name"
+)
+
+// EndpointReconciler resolves the connection contract in Phase 0. Workload
+// reconciliation intentionally begins in Phase 1.
+type EndpointReconciler struct {
+	client.Client
+	Scheme   *runtime.Scheme
+	Recorder record.EventRecorder
+}
+
+// +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbendpoints,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbendpoints/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch
+
+func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+	endpoint := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := r.Get(ctx, req.NamespacedName, endpoint); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	original := endpoint.DeepCopy()
+
+	adapter := endpoint.Spec.Target.Adapter
+	if adapter == "" {
+		adapter = "generic"
+	}
+	if adapter != "generic" {
+		r.recordFailure(endpoint, reasonUnsupportedAdapter, fmt.Sprintf("adapter %q is not available yet", adapter))
+		return ctrl.Result{}, r.statusPatch(ctx, original, endpoint)
+	}
+
+	secretName := endpoint.Spec.Target.ConnectionSecretRef.Name
+	secret := &corev1.Secret{}
+	err := r.Get(ctx, types.NamespacedName{Namespace: endpoint.Namespace, Name: secretName}, secret)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			r.recordFailure(endpoint, reasonSecretNotFound, fmt.Sprintf("connection Secret %q was not found", secretName))
+			return ctrl.Result{RequeueAfter: 30 * time.Second}, r.statusPatch(ctx, original, endpoint)
+		}
+		return ctrl.Result{}, fmt.Errorf("get connection Secret %q: %w", secretName, err)
+	}
+
+	resolved, err := connection.Resolve(secret, endpoint)
+	if err != nil {
+		r.recordFailure(endpoint, reasonInvalidContract, err.Error())
+		if r.Recorder != nil {
+			r.Recorder.Event(endpoint, corev1.EventTypeWarning, reasonInvalidContract, err.Error())
+		}
+		return ctrl.Result{}, r.statusPatch(ctx, original, endpoint)
+	}
+
+	endpoint.Status.ObservedGeneration = endpoint.Generation
+	endpoint.Status.ResolvedTarget = &duckdbv1alpha1.ResolvedTarget{
+		Type:                  resolved.TargetType,
+		DuckDBVersion:         resolved.DuckDBVersion,
+		Capabilities:          resolved.Capabilities,
+		Revision:              resolved.Revision,
+		SecretResourceVersion: resolved.SecretResourceVersion,
+	}
+	meta.SetStatusCondition(&endpoint.Status.Conditions, metav1.Condition{
+		Type:               conditionTargetResolved,
+		Status:             metav1.ConditionTrue,
+		ObservedGeneration: endpoint.Generation,
+		Reason:             reasonResolved,
+		Message:            fmt.Sprintf("connection Secret %q satisfies the %s contract", secret.Name, resolved.ContractVersion),
+	})
+	meta.SetStatusCondition(&endpoint.Status.Conditions, metav1.Condition{
+		Type:               conditionReady,
+		Status:             metav1.ConditionFalse,
+		ObservedGeneration: endpoint.Generation,
+		Reason:             "WorkloadReconciliationPending",
+		Message:            "target contract is resolved; workload reconciliation begins in Phase 1",
+	})
+	logger.Info("resolved DuckDB endpoint target", "endpoint", req.NamespacedName, "targetType", resolved.TargetType)
+	return ctrl.Result{}, r.statusPatch(ctx, original, endpoint)
+}
+
+func (r *EndpointReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := mgr.GetFieldIndexer().IndexField(
+		context.Background(),
+		&duckdbv1alpha1.DuckDBEndpoint{},
+		connectionSecretIndex,
+		func(object client.Object) []string {
+			endpoint, ok := object.(*duckdbv1alpha1.DuckDBEndpoint)
+			if !ok || endpoint.Spec.Target.ConnectionSecretRef.Name == "" {
+				return nil
+			}
+			return []string{endpoint.Spec.Target.ConnectionSecretRef.Name}
+		},
+	); err != nil {
+		return fmt.Errorf("index connection Secret references: %w", err)
+	}
+
+	return ctrl.NewControllerManagedBy(mgr).
+		For(&duckdbv1alpha1.DuckDBEndpoint{}).
+		Watches(
+			&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(r.endpointsForSecret),
+		).
+		Complete(r)
+}
+
+func (r *EndpointReconciler) endpointsForSecret(ctx context.Context, object client.Object) []reconcile.Request {
+	endpoints := &duckdbv1alpha1.DuckDBEndpointList{}
+	if err := r.List(
+		ctx,
+		endpoints,
+		client.InNamespace(object.GetNamespace()),
+		client.MatchingFields{connectionSecretIndex: object.GetName()},
+	); err != nil {
+		log.FromContext(ctx).Error(err, "list endpoints for connection Secret")
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(endpoints.Items))
+	for i := range endpoints.Items {
+		requests = append(requests, reconcile.Request{
+			NamespacedName: client.ObjectKeyFromObject(&endpoints.Items[i]),
+		})
+	}
+	return requests
+}
+
+func (r *EndpointReconciler) recordFailure(endpoint *duckdbv1alpha1.DuckDBEndpoint, reason, message string) {
+	endpoint.Status.ObservedGeneration = endpoint.Generation
+	endpoint.Status.ResolvedTarget = nil
+	meta.SetStatusCondition(&endpoint.Status.Conditions, metav1.Condition{
+		Type:               conditionTargetResolved,
+		Status:             metav1.ConditionFalse,
+		ObservedGeneration: endpoint.Generation,
+		Reason:             reason,
+		Message:            message,
+	})
+	meta.SetStatusCondition(&endpoint.Status.Conditions, metav1.Condition{
+		Type:               conditionReady,
+		Status:             metav1.ConditionFalse,
+		ObservedGeneration: endpoint.Generation,
+		Reason:             reason,
+		Message:            message,
+	})
+}
+
+func (r *EndpointReconciler) statusPatch(
+	ctx context.Context,
+	original *duckdbv1alpha1.DuckDBEndpoint,
+	endpoint *duckdbv1alpha1.DuckDBEndpoint,
+) error {
+	patch := client.MergeFrom(original)
+	return r.Status().Patch(ctx, endpoint, patch)
+}
