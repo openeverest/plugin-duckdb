@@ -1,0 +1,183 @@
+// +kubebuilder:object:generate=true
+// +groupName=duckdb.openeverest.io
+package v1alpha1
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+type AccessMode string
+
+const (
+	AccessModeReadOnly  AccessMode = "ReadOnly"
+	AccessModeReadWrite AccessMode = "ReadWrite"
+)
+
+// DuckDBEndpointSpec defines desired query compute. It intentionally contains
+// no credentials or durable target ownership controls.
+type DuckDBEndpointSpec struct {
+	// Target selects a connection adapter and its referenced contract.
+	Target TargetReference `json:"target"`
+
+	// AccessMode defaults to ReadOnly.
+	// +kubebuilder:default=ReadOnly
+	// +kubebuilder:validation:Enum=ReadOnly;ReadWrite
+	AccessMode AccessMode `json:"accessMode,omitempty"`
+
+	// Replicas is the fixed worker count until autoscaling is introduced.
+	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	Replicas int32 `json:"replicas,omitempty"`
+
+	// Runtime controls the DuckDB runtime expected by the endpoint.
+	Runtime RuntimeSpec `json:"runtime,omitempty"`
+
+	// Query defines transport-neutral server-side limits.
+	Query QueryLimits `json:"query,omitempty"`
+
+	// Exposure defaults to a cluster-internal endpoint.
+	Exposure ExposureSpec `json:"exposure,omitempty"`
+
+	// PodTemplate permits narrow scheduling and security primitives without
+	// exposing arbitrary controller-owned pod fields.
+	PodTemplate PodTemplateSpec `json:"podTemplate,omitempty"`
+}
+
+type TargetReference struct {
+	// Adapter identifies how the connection Secret is interpreted. The core
+	// currently supports the generic adapter.
+	// +kubebuilder:default=generic
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Adapter string `json:"adapter,omitempty"`
+
+	// ConnectionSecretRef must be in the endpoint namespace.
+	ConnectionSecretRef corev1.LocalObjectReference `json:"connectionSecretRef"`
+}
+
+type RuntimeSpec struct {
+	// Image is an optional runtime image override.
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// Version pins the DuckDB version advertised by the target contract.
+	// +optional
+	Version string `json:"version,omitempty"`
+
+	// Extensions is a list of adapter-approved extension identifiers.
+	// +optional
+	Extensions []string `json:"extensions,omitempty"`
+}
+
+type QueryLimits struct {
+	// Timeout is the maximum wall-clock execution time.
+	// +kubebuilder:default="30s"
+	// +optional
+	Timeout metav1.Duration `json:"timeout,omitempty"`
+
+	// MaxResultRows bounds one query result.
+	// +kubebuilder:default=1000
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1000000
+	MaxResultRows int64 `json:"maxResultRows,omitempty"`
+
+	// MaxConcurrent is the endpoint-wide in-flight query bound.
+	// +kubebuilder:default=4
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1000
+	MaxConcurrent int32 `json:"maxConcurrent,omitempty"`
+}
+
+type ExposureSpec struct {
+	// Port is the internal query API port.
+	// +kubebuilder:default=8080
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	Port int32 `json:"port,omitempty"`
+
+	// ServiceType is restricted to cluster-internal exposure in Phase 0.
+	// +kubebuilder:default=ClusterIP
+	// +kubebuilder:validation:Enum=ClusterIP
+	ServiceType corev1.ServiceType `json:"serviceType,omitempty"`
+}
+
+type PodTemplateSpec struct {
+	// NodeSelector is copied to endpoint pods.
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+
+	// Tolerations are copied to endpoint pods.
+	// +optional
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+
+	// Resources apply to each DuckDB worker.
+	// +optional
+	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// ServiceAccountName identifies an existing service account.
+	// +optional
+	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+}
+
+type ResolvedTarget struct {
+	// Type is the non-secret stable target identity from the connection
+	// contract.
+	Type string `json:"type,omitempty"`
+
+	// DuckDBVersion is the target's required runtime version.
+	DuckDBVersion string `json:"duckdbVersion,omitempty"`
+
+	// Capabilities are normalized from the contract.
+	Capabilities []string `json:"capabilities,omitempty"`
+
+	// Revision is an opaque non-secret target revision.
+	Revision string `json:"revision,omitempty"`
+
+	// SecretResourceVersion is used to observe target contract rotation.
+	SecretResourceVersion string `json:"secretResourceVersion,omitempty"`
+}
+
+type DuckDBEndpointStatus struct {
+	// ObservedGeneration is the generation most recently processed.
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// ResolvedTarget contains non-secret target metadata.
+	ResolvedTarget *ResolvedTarget `json:"resolvedTarget,omitempty"`
+
+	// Endpoint is the internal address once a workload exists.
+	Endpoint string `json:"endpoint,omitempty"`
+
+	// ReadyReplicas mirrors the managed endpoint rollout.
+	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
+
+	// Conditions describe target resolution and rollout state.
+	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="Adapter",type=string,JSONPath=`.spec.target.adapter`
+// +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.accessMode`
+// +kubebuilder:printcolumn:name="Replicas",type=integer,JSONPath=`.spec.replicas`
+// +kubebuilder:printcolumn:name="Ready",type=integer,JSONPath=`.status.readyReplicas`
+// +kubebuilder:resource:shortName=duckendpoint;duckendpoints,categories=openeverest;duckdb
+type DuckDBEndpoint struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   DuckDBEndpointSpec   `json:"spec,omitempty"`
+	Status DuckDBEndpointStatus `json:"status,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+type DuckDBEndpointList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []DuckDBEndpoint `json:"items"`
+}
+
+func init() {
+	SchemeBuilder.Register(&DuckDBEndpoint{}, &DuckDBEndpointList{})
+}

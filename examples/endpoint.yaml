@@ -1,0 +1,31 @@
+apiVersion: duckdb.openeverest.io/v1alpha1
+kind: DuckDBEndpoint
+metadata:
+  name: analytics
+  namespace: default
+spec:
+  target:
+    adapter: generic
+    connectionSecretRef:
+      name: analytics-connection
+  accessMode: ReadOnly
+  replicas: 1
+  runtime:
+    version: "1.5.6"
+  query:
+    timeout: 30s
+    maxResultRows: 1000
+    maxConcurrent: 4
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: analytics-connection
+  namespace: default
+type: Opaque
+stringData:
+  contractVersion: v1
+  targetType: duckdb
+  duckdbVersion: "1.5.6"
+  capabilities: read
+  revision: initial

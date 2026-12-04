@@ -1,0 +1,57 @@
+SHELL := /bin/bash
+
+IMG ?= ghcr.io/openeverest/plugin-duckdb:dev
+CONTROLLER_GEN_VERSION ?= v0.23.0
+CONTROLLER_GEN ?= $(CURDIR)/bin/controller-gen-$(CONTROLLER_GEN_VERSION)
+CHART_DIR ?= charts/plugin-duckdb
+
+.PHONY: help
+help: ## Display this help.
+	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z0-9-]+:.*?##/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+
+$(CONTROLLER_GEN):
+	@mkdir -p $(dir $@)
+	GOBIN=$(dir $@) go install sigs.k8s.io/controller-tools/cmd/controller-gen@$(CONTROLLER_GEN_VERSION)
+	@mv $(dir $@)/controller-gen $@
+
+.PHONY: generate
+generate: $(CONTROLLER_GEN) ## Generate DeepCopy code, CRD, and RBAC.
+	$(CONTROLLER_GEN) object paths="./api/..."
+	$(CONTROLLER_GEN) crd paths="./api/..." output:crd:artifacts:config=$(CHART_DIR)/crds
+	$(CONTROLLER_GEN) rbac:roleName=plugin-duckdb-controller paths="./..." output:rbac:dir=config/rbac
+
+.PHONY: fmt
+fmt: ## Format Go code.
+	gofmt -w api cmd internal
+
+.PHONY: test
+test: ## Run Go tests.
+	go test -race ./...
+
+.PHONY: lint
+lint: ## Run vet, generated frontend type checks, and Helm lint.
+	go vet ./...
+	npm run build
+	helm lint $(CHART_DIR)
+
+.PHONY: build
+build: generate ## Build controller and optional plugin backend.
+	go build -o bin/plugin-duckdb-controller ./cmd/controller
+	go build -o bin/plugin-duckdb-backend ./cmd/plugin-backend
+
+.PHONY: helm-template
+helm-template: generate ## Render the chart in standalone and OpenEverest modes.
+	helm template plugin-duckdb $(CHART_DIR) \
+		--set openeverest.enabled=false > /tmp/plugin-duckdb-standalone.yaml
+	helm template plugin-duckdb $(CHART_DIR) \
+		--set openeverest.enabled=true > /tmp/plugin-duckdb-openeverest.yaml
+	rm /tmp/plugin-duckdb-standalone.yaml /tmp/plugin-duckdb-openeverest.yaml
+
+.PHONY: docker-build
+docker-build: ## Build the container image.
+	docker build -t $(IMG) .
+
+.PHONY: verify
+verify: generate ## Verify generated artifacts and formatting.
+	@test -z "$$(gofmt -l api cmd internal)" || (echo "Go files need gofmt"; gofmt -l api cmd internal; exit 1)
+	@git diff --exit-code -- api $(CHART_DIR)/crds config/rbac

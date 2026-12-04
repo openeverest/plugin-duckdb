@@ -1,0 +1,8 @@
+bin/
+dist/
+!cmd/plugin-backend/dist/
+!cmd/plugin-backend/dist/main.js
+cover.out
+backend/dist/
+node_modules/
+.DS_Store
