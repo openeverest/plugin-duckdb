@@ -1,0 +1,16 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "plugin-duckdb.fullname" . }}
+  labels:
+    {{- include "plugin-duckdb.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["duckdb.openeverest.io"]
+    resources: ["duckdbendpoints"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["duckdb.openeverest.io"]
+    resources: ["duckdbendpoints/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch"]

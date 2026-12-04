@@ -1,0 +1,31 @@
+{{- if .Values.openeverest.enabled }}
+apiVersion: extensions.openeverest.io/v1alpha1
+kind: Plugin
+metadata:
+  name: {{ .Chart.Name }}
+  labels:
+    {{- include "plugin-duckdb.labels" . | nindent 4 }}
+spec:
+  displayName: {{ .Values.openeverest.displayName | quote }}
+  description: {{ .Values.openeverest.description | quote }}
+  version: {{ .Chart.AppVersion | quote }}
+  compatibleHostVersions: {{ .Values.openeverest.compatibleHostVersions | quote }}
+  compatibleUiContractVersions: {{ .Values.openeverest.compatibleUiContractVersions | quote }}
+  vendor: OpenEverest
+  enabled: true
+  frontend:
+    bundlePath: /main.js
+    extensionPoints:
+      - type: route
+        label: DuckDB
+      - type: sidebarItem
+        label: DuckDB
+  backend:
+    serviceRef:
+      namespace: {{ .Release.Namespace }}
+      name: {{ include "plugin-duckdb.fullname" . }}-backend
+      port: {{ .Values.openeverest.service.port }}
+  permissions:
+    - verb: read
+      resource: database-clusters
+{{- end }}
