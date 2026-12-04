@@ -6,6 +6,8 @@ COPY tsconfig.json vite.config.ts ./
 COPY src ./src
 RUN npm run build
 
+FROM duckdb/duckdb@sha256:6f42e04517e2445b525d105dcfd12ef774c30d29f7e124c72daaf655fcffc0bb AS duckdb
+
 FROM golang:1.27 AS backend
 WORKDIR /src
 COPY go.mod go.sum* ./
@@ -15,10 +17,12 @@ COPY cmd ./cmd
 COPY internal ./internal
 COPY --from=frontend /src/cmd/plugin-backend/dist/main.js ./cmd/plugin-backend/dist/main.js
 RUN CGO_ENABLED=0 go build -trimpath -o /controller ./cmd/controller && \
-    CGO_ENABLED=0 go build -trimpath -o /plugin-backend ./cmd/plugin-backend
+    CGO_ENABLED=0 go build -trimpath -o /plugin-backend ./cmd/plugin-backend && \
+    CGO_ENABLED=0 go build -trimpath -o /runtime ./cmd/runtime
 
-FROM gcr.io/distroless/static:nonroot
+FROM duckdb
 COPY --from=backend /controller /controller
 COPY --from=backend /plugin-backend /plugin-backend
+COPY --from=backend /runtime /runtime
 USER 65532:65532
 ENTRYPOINT ["/controller"]

@@ -1,0 +1,79 @@
+package duckruntime
+
+import (
+	"fmt"
+
+	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
+	"github.com/openeverest/plugin-duckdb/internal/connection"
+)
+
+const (
+	SupportedDuckDBVersion = "1.5.6"
+	SourceImage            = "docker.io/duckdb/duckdb@sha256:6f42e04517e2445b525d105dcfd12ef774c30d29f7e124c72daaf655fcffc0bb"
+)
+
+type Config struct {
+	Image      string
+	Version    string
+	Access     duckdbv1alpha1.AccessMode
+	Timeout    string
+	MaxRows    int64
+	MaxQueries int32
+}
+
+func Resolve(
+	endpoint *duckdbv1alpha1.DuckDBEndpoint,
+	resolved connection.ResolvedConnection,
+	defaultRuntimeImage string,
+) (Config, error) {
+	if endpoint == nil {
+		return Config{}, fmt.Errorf("DuckDBEndpoint is nil")
+	}
+	if resolved.DuckDBVersion != SupportedDuckDBVersion {
+		return Config{}, fmt.Errorf(
+			"DuckDB version %q is unsupported; supported version is %q",
+			resolved.DuckDBVersion,
+			SupportedDuckDBVersion,
+		)
+	}
+	if len(endpoint.Spec.Runtime.Extensions) != 0 {
+		return Config{}, fmt.Errorf(
+			"runtime extension initialization is not available yet: %v",
+			endpoint.Spec.Runtime.Extensions,
+		)
+	}
+
+	image := endpoint.Spec.Runtime.Image
+	if image == "" {
+		image = defaultRuntimeImage
+	}
+	if image == "" {
+		return Config{}, fmt.Errorf("no runtime image is configured")
+	}
+
+	access := endpoint.Spec.AccessMode
+	if access == "" {
+		access = duckdbv1alpha1.AccessModeReadOnly
+	}
+	timeout := endpoint.Spec.Query.Timeout.Duration.String()
+	if endpoint.Spec.Query.Timeout.Duration == 0 {
+		timeout = "30s"
+	}
+	maxRows := endpoint.Spec.Query.MaxResultRows
+	if maxRows == 0 {
+		maxRows = 1000
+	}
+	maxQueries := endpoint.Spec.Query.MaxConcurrent
+	if maxQueries == 0 {
+		maxQueries = 4
+	}
+
+	return Config{
+		Image:      image,
+		Version:    resolved.DuckDBVersion,
+		Access:     access,
+		Timeout:    timeout,
+		MaxRows:    maxRows,
+		MaxQueries: maxQueries,
+	}, nil
+}

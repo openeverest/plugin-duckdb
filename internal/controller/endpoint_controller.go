@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -20,29 +21,35 @@ import (
 
 	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
 	"github.com/openeverest/plugin-duckdb/internal/connection"
+	"github.com/openeverest/plugin-duckdb/internal/duckruntime"
 )
 
 const (
-	conditionTargetResolved  = "TargetResolved"
-	conditionReady           = "Ready"
-	reasonResolved           = "Resolved"
-	reasonInvalidContract    = "InvalidConnectionContract"
-	reasonSecretNotFound     = "ConnectionSecretNotFound"
-	reasonUnsupportedAdapter = "UnsupportedAdapter"
-	connectionSecretIndex    = ".spec.target.connectionSecretRef.name"
+	conditionTargetResolved   = "TargetResolved"
+	conditionReady            = "Ready"
+	reasonResolved            = "Resolved"
+	reasonInvalidContract     = "InvalidConnectionContract"
+	reasonSecretNotFound      = "ConnectionSecretNotFound"
+	reasonUnsupportedAdapter  = "UnsupportedAdapter"
+	reasonUnsupportedRuntime  = "UnsupportedRuntime"
+	reasonWorkloadReady       = "WorkloadReady"
+	reasonWorkloadProgressing = "WorkloadProgressing"
+	connectionSecretIndex     = ".spec.target.connectionSecretRef.name"
 )
 
-// EndpointReconciler resolves the connection contract in Phase 0. Workload
-// reconciliation intentionally begins in Phase 1.
+// EndpointReconciler reconciles endpoint-owned DuckDB compute workloads.
 type EndpointReconciler struct {
 	client.Client
-	Scheme   *runtime.Scheme
-	Recorder record.EventRecorder
+	Scheme              *runtime.Scheme
+	Recorder            record.EventRecorder
+	DefaultRuntimeImage string
 }
 
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbendpoints,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbendpoints/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;update;patch;delete
 
 func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
@@ -58,6 +65,9 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	if adapter != "generic" {
 		r.recordFailure(endpoint, reasonUnsupportedAdapter, fmt.Sprintf("adapter %q is not available yet", adapter))
+		if err := r.deleteManagedWorkloads(ctx, endpoint); err != nil {
+			return ctrl.Result{}, err
+		}
 		return ctrl.Result{}, r.statusPatch(ctx, original, endpoint)
 	}
 
@@ -67,6 +77,9 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			r.recordFailure(endpoint, reasonSecretNotFound, fmt.Sprintf("connection Secret %q was not found", secretName))
+			if err := r.deleteManagedWorkloads(ctx, endpoint); err != nil {
+				return ctrl.Result{}, err
+			}
 			return ctrl.Result{RequeueAfter: 30 * time.Second}, r.statusPatch(ctx, original, endpoint)
 		}
 		return ctrl.Result{}, fmt.Errorf("get connection Secret %q: %w", secretName, err)
@@ -75,10 +88,30 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	resolved, err := connection.Resolve(secret, endpoint)
 	if err != nil {
 		r.recordFailure(endpoint, reasonInvalidContract, err.Error())
+		if deleteErr := r.deleteManagedWorkloads(ctx, endpoint); deleteErr != nil {
+			return ctrl.Result{}, deleteErr
+		}
 		if r.Recorder != nil {
 			r.Recorder.Event(endpoint, corev1.EventTypeWarning, reasonInvalidContract, err.Error())
 		}
 		return ctrl.Result{}, r.statusPatch(ctx, original, endpoint)
+	}
+
+	runtimeConfig, err := duckruntime.Resolve(endpoint, resolved, r.DefaultRuntimeImage)
+	if err != nil {
+		r.recordFailure(endpoint, reasonUnsupportedRuntime, err.Error())
+		if deleteErr := r.deleteManagedWorkloads(ctx, endpoint); deleteErr != nil {
+			return ctrl.Result{}, deleteErr
+		}
+		if r.Recorder != nil {
+			r.Recorder.Event(endpoint, corev1.EventTypeWarning, reasonUnsupportedRuntime, err.Error())
+		}
+		return ctrl.Result{}, r.statusPatch(ctx, original, endpoint)
+	}
+
+	deployment, err := r.reconcileWorkloads(ctx, endpoint, runtimeConfig)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 
 	endpoint.Status.ObservedGeneration = endpoint.Generation
@@ -96,15 +129,44 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		Reason:             reasonResolved,
 		Message:            fmt.Sprintf("connection Secret %q satisfies the %s contract", secret.Name, resolved.ContractVersion),
 	})
+	endpoint.Status.Endpoint = endpointAddress(endpoint)
+	endpoint.Status.ReadyReplicas = deployment.Status.ReadyReplicas
+	rolloutObserved := deployment.Status.ObservedGeneration >= deployment.Generation
+	ready := rolloutObserved && deployment.Status.ReadyReplicas >= desiredReplicas(endpoint)
+	conditionStatus := metav1.ConditionFalse
+	reason := reasonWorkloadProgressing
+	message := fmt.Sprintf("%d/%d endpoint replicas are ready",
+		deployment.Status.ReadyReplicas, desiredReplicas(endpoint))
+	if !rolloutObserved {
+		message = fmt.Sprintf(
+			"waiting for rollout generation %d; observed %d",
+			deployment.Generation,
+			deployment.Status.ObservedGeneration,
+		)
+	}
+	if ready {
+		conditionStatus = metav1.ConditionTrue
+		reason = reasonWorkloadReady
+		message = "endpoint workers are ready"
+	}
 	meta.SetStatusCondition(&endpoint.Status.Conditions, metav1.Condition{
 		Type:               conditionReady,
-		Status:             metav1.ConditionFalse,
+		Status:             conditionStatus,
 		ObservedGeneration: endpoint.Generation,
-		Reason:             "WorkloadReconciliationPending",
-		Message:            "target contract is resolved; workload reconciliation begins in Phase 1",
+		Reason:             reason,
+		Message:            message,
 	})
-	logger.Info("resolved DuckDB endpoint target", "endpoint", req.NamespacedName, "targetType", resolved.TargetType)
-	return ctrl.Result{}, r.statusPatch(ctx, original, endpoint)
+	logger.Info(
+		"reconciled DuckDB endpoint workload",
+		"endpoint", req.NamespacedName,
+		"targetType", resolved.TargetType,
+		"readyReplicas", deployment.Status.ReadyReplicas,
+	)
+	result := ctrl.Result{}
+	if !ready {
+		result.RequeueAfter = 5 * time.Second
+	}
+	return result, r.statusPatch(ctx, original, endpoint)
 }
 
 func (r *EndpointReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -125,6 +187,8 @@ func (r *EndpointReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&duckdbv1alpha1.DuckDBEndpoint{}).
+		Owns(&appsv1.Deployment{}).
+		Owns(&corev1.Service{}).
 		Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(r.endpointsForSecret),
@@ -155,6 +219,8 @@ func (r *EndpointReconciler) endpointsForSecret(ctx context.Context, object clie
 func (r *EndpointReconciler) recordFailure(endpoint *duckdbv1alpha1.DuckDBEndpoint, reason, message string) {
 	endpoint.Status.ObservedGeneration = endpoint.Generation
 	endpoint.Status.ResolvedTarget = nil
+	endpoint.Status.Endpoint = ""
+	endpoint.Status.ReadyReplicas = 0
 	meta.SetStatusCondition(&endpoint.Status.Conditions, metav1.Condition{
 		Type:               conditionTargetResolved,
 		Status:             metav1.ConditionFalse,

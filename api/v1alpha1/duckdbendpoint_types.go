@@ -58,7 +58,8 @@ type TargetReference struct {
 }
 
 type RuntimeSpec struct {
-	// Image is an optional runtime image override.
+	// Image is an optional plugin runtime image override. The image must
+	// contain /runtime and the supported pinned /duckdb executable.
 	// +optional
 	Image string `json:"image,omitempty"`
 

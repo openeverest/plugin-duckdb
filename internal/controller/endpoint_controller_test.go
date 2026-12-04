@@ -4,7 +4,9 @@ import (
 	"context"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -38,11 +40,53 @@ func TestReconcileResolvesValidConnectionContract(t *testing.T) {
 		t.Fatalf("target resolved condition = %#v", condition)
 	}
 	ready := meta.FindStatusCondition(updated.Status.Conditions, conditionReady)
-	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != "WorkloadReconciliationPending" {
+	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != reasonWorkloadProgressing {
 		t.Fatalf("ready condition = %#v", ready)
 	}
 	if updated.Status.ResolvedTarget == nil || updated.Status.ResolvedTarget.Type != "duckdb" {
 		t.Fatalf("resolved target = %#v", updated.Status.ResolvedTarget)
+	}
+	if updated.Status.Endpoint != "analytics-duckdb.data.svc:8080" {
+		t.Fatalf("endpoint = %q", updated.Status.Endpoint)
+	}
+
+	deployment := &appsv1.Deployment{}
+	if err := kubeClient.Get(context.Background(), deploymentKey(endpoint), deployment); err != nil {
+		t.Fatal(err)
+	}
+	if !metav1.IsControlledBy(deployment, updated) {
+		t.Fatalf("deployment owner references = %#v", deployment.OwnerReferences)
+	}
+	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 1 {
+		t.Fatalf("deployment replicas = %v", deployment.Spec.Replicas)
+	}
+	container := deployment.Spec.Template.Spec.Containers[0]
+	if container.Image != "ghcr.io/openeverest/plugin-duckdb:test" {
+		t.Fatalf("runtime image = %q", container.Image)
+	}
+	if len(container.Command) != 1 || container.Command[0] != "/runtime" {
+		t.Fatalf("runtime command = %#v", container.Command)
+	}
+	if len(container.VolumeMounts) != 1 ||
+		container.VolumeMounts[0].MountPath != connectionMountPath ||
+		!container.VolumeMounts[0].ReadOnly {
+		t.Fatalf("runtime volume mounts = %#v", container.VolumeMounts)
+	}
+	if len(deployment.Spec.Template.Spec.Volumes) != 1 ||
+		deployment.Spec.Template.Spec.Volumes[0].Secret == nil ||
+		deployment.Spec.Template.Spec.Volumes[0].Secret.SecretName != endpoint.Spec.Target.ConnectionSecretRef.Name {
+		t.Fatalf("runtime volumes = %#v", deployment.Spec.Template.Spec.Volumes)
+	}
+
+	service := &corev1.Service{}
+	if err := kubeClient.Get(context.Background(), deploymentKey(endpoint), service); err != nil {
+		t.Fatal(err)
+	}
+	if !metav1.IsControlledBy(service, updated) {
+		t.Fatalf("service owner references = %#v", service.OwnerReferences)
+	}
+	if len(service.Spec.Ports) != 1 || service.Spec.Ports[0].Port != 8080 {
+		t.Fatalf("service ports = %#v", service.Spec.Ports)
 	}
 }
 
@@ -97,6 +141,153 @@ func TestReconcileRejectsUnsupportedAdapter(t *testing.T) {
 	}
 }
 
+func TestReconcileReportsReadyWorkload(t *testing.T) {
+	endpoint, secret := testObjects()
+	reconciler, kubeClient := testReconciler(t, endpoint, secret)
+	request := ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: endpoint.Name, Namespace: endpoint.Namespace},
+	}
+	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	deployment := &appsv1.Deployment{}
+	if err := kubeClient.Get(context.Background(), deploymentKey(endpoint), deployment); err != nil {
+		t.Fatal(err)
+	}
+	deployment.Status.ReadyReplicas = 1
+	deployment.Status.ObservedGeneration = deployment.Generation
+	if err := kubeClient.Status().Update(context.Background(), deployment); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kubeClient.Get(context.Background(), request.NamespacedName, updated); err != nil {
+		t.Fatal(err)
+	}
+	condition := meta.FindStatusCondition(updated.Status.Conditions, conditionReady)
+	if condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != reasonWorkloadReady {
+		t.Fatalf("ready condition = %#v", condition)
+	}
+	if updated.Status.ReadyReplicas != 1 {
+		t.Fatalf("ready replicas = %d", updated.Status.ReadyReplicas)
+	}
+}
+
+func TestReconcileUpdatesEndpointWorkload(t *testing.T) {
+	endpoint, secret := testObjects()
+	reconciler, kubeClient := testReconciler(t, endpoint, secret)
+	request := ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: endpoint.Name, Namespace: endpoint.Namespace},
+	}
+	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	updatedEndpoint := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kubeClient.Get(context.Background(), request.NamespacedName, updatedEndpoint); err != nil {
+		t.Fatal(err)
+	}
+	updatedEndpoint.Spec.Replicas = 2
+	updatedEndpoint.Spec.Exposure.Port = 9090
+	updatedEndpoint.Spec.Runtime.Image = "registry.example/runtime:compatible"
+	if err := kubeClient.Update(context.Background(), updatedEndpoint); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	deployment := &appsv1.Deployment{}
+	if err := kubeClient.Get(context.Background(), deploymentKey(endpoint), deployment); err != nil {
+		t.Fatal(err)
+	}
+	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 2 {
+		t.Fatalf("deployment replicas = %v", deployment.Spec.Replicas)
+	}
+	container := deployment.Spec.Template.Spec.Containers[0]
+	if container.Image != updatedEndpoint.Spec.Runtime.Image {
+		t.Fatalf("runtime image = %q", container.Image)
+	}
+	if len(container.Args) != 2 || container.Args[0] != "--listen-address=:9090" {
+		t.Fatalf("runtime args = %#v", container.Args)
+	}
+	service := &corev1.Service{}
+	if err := kubeClient.Get(context.Background(), deploymentKey(endpoint), service); err != nil {
+		t.Fatal(err)
+	}
+	if len(service.Spec.Ports) != 1 || service.Spec.Ports[0].Port != 9090 {
+		t.Fatalf("service ports = %#v", service.Spec.Ports)
+	}
+}
+
+func TestReconcileDeletesWorkloadsForInvalidContract(t *testing.T) {
+	endpoint, secret := testObjects()
+	reconciler, kubeClient := testReconciler(t, endpoint, secret)
+	request := ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: endpoint.Name, Namespace: endpoint.Namespace},
+	}
+	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	updatedSecret := &corev1.Secret{}
+	if err := kubeClient.Get(context.Background(), types.NamespacedName{
+		Name: secret.Name, Namespace: secret.Namespace,
+	}, updatedSecret); err != nil {
+		t.Fatal(err)
+	}
+	delete(updatedSecret.Data, "capabilities")
+	if err := kubeClient.Update(context.Background(), updatedSecret); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	deployment := &appsv1.Deployment{}
+	err := kubeClient.Get(context.Background(), deploymentKey(endpoint), deployment)
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("deployment get error = %v", err)
+	}
+	service := &corev1.Service{}
+	err = kubeClient.Get(context.Background(), deploymentKey(endpoint), service)
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("service get error = %v", err)
+	}
+	remainingSecret := &corev1.Secret{}
+	if err := kubeClient.Get(context.Background(), types.NamespacedName{
+		Name: secret.Name, Namespace: secret.Namespace,
+	}, remainingSecret); err != nil {
+		t.Fatalf("target Secret was removed: %v", err)
+	}
+}
+
+func TestReconcileRefusesUnownedWorkloadName(t *testing.T) {
+	endpoint, secret := testObjects()
+	conflict := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+		Name: workloadName(endpoint.Name), Namespace: endpoint.Namespace,
+	}}
+	reconciler, kubeClient := testReconciler(t, endpoint, secret, conflict)
+
+	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: endpoint.Name, Namespace: endpoint.Namespace},
+	})
+	if err == nil {
+		t.Fatal("expected unowned workload conflict")
+	}
+	existing := &appsv1.Deployment{}
+	if getErr := kubeClient.Get(context.Background(), deploymentKey(endpoint), existing); getErr != nil {
+		t.Fatal(getErr)
+	}
+	if len(existing.OwnerReferences) != 0 {
+		t.Fatalf("conflicting workload was adopted: %#v", existing.OwnerReferences)
+	}
+}
+
 func testReconciler(
 	t *testing.T,
 	objects ...runtime.Object,
@@ -106,15 +297,25 @@ func testReconciler(
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
+	if err := appsv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	if err := duckdbv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	builder := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithStatusSubresource(&duckdbv1alpha1.DuckDBEndpoint{}).
+		WithStatusSubresource(
+			&duckdbv1alpha1.DuckDBEndpoint{},
+			&appsv1.Deployment{},
+		).
 		WithRuntimeObjects(objects...)
 	kubeClient := builder.Build()
-	return &EndpointReconciler{Client: kubeClient, Scheme: scheme}, kubeClient
+	return &EndpointReconciler{
+		Client:              kubeClient,
+		Scheme:              scheme,
+		DefaultRuntimeImage: "ghcr.io/openeverest/plugin-duckdb:test",
+	}, kubeClient
 }
 
 func testObjects() (*duckdbv1alpha1.DuckDBEndpoint, *corev1.Secret) {
