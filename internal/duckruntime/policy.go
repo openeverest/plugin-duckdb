@@ -13,12 +13,15 @@ const (
 )
 
 type Config struct {
-	Image      string
-	Version    string
-	Access     duckdbv1alpha1.AccessMode
-	Timeout    string
-	MaxRows    int64
-	MaxQueries int32
+	Image           string
+	Version         string
+	Access          duckdbv1alpha1.AccessMode
+	Timeout         string
+	MaxRows         int64
+	MaxQueries      int32
+	StartupSQL      string
+	SecretMountName string
+	SecretRevision  string
 }
 
 func Resolve(
@@ -35,6 +38,9 @@ func Resolve(
 			resolved.DuckDBVersion,
 			SupportedDuckDBVersion,
 		)
+	}
+	if resolved.SecretMount.Name == "" {
+		return Config{}, fmt.Errorf("connection adapter did not provide a Secret mount reference")
 	}
 	if len(endpoint.Spec.Runtime.Extensions) != 0 {
 		return Config{}, fmt.Errorf(
@@ -69,11 +75,14 @@ func Resolve(
 	}
 
 	return Config{
-		Image:      image,
-		Version:    resolved.DuckDBVersion,
-		Access:     access,
-		Timeout:    timeout,
-		MaxRows:    maxRows,
-		MaxQueries: maxQueries,
+		Image:           image,
+		Version:         resolved.DuckDBVersion,
+		Access:          access,
+		Timeout:         timeout,
+		MaxRows:         maxRows,
+		MaxQueries:      maxQueries,
+		StartupSQL:      resolved.Startup.SQL,
+		SecretMountName: resolved.SecretMount.Name,
+		SecretRevision:  resolved.SecretResourceVersion,
 	}, nil
 }

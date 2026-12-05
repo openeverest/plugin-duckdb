@@ -36,11 +36,12 @@ type ResolvedConnection struct {
 	DuckDBVersion         string
 	Capabilities          []string
 	Revision              string
-	SecretName            string
 	SecretResourceVersion string
+	Startup               StartupConfig
+	SecretMount           SecretMountReference
 }
 
-func Resolve(secret *corev1.Secret, endpoint *duckdbv1alpha1.DuckDBEndpoint) (ResolvedConnection, error) {
+func resolveCommon(secret *corev1.Secret, endpoint *duckdbv1alpha1.DuckDBEndpoint) (ResolvedConnection, error) {
 	if secret == nil {
 		return ResolvedConnection{}, fmt.Errorf("connection Secret is nil")
 	}
@@ -105,7 +106,6 @@ func Resolve(secret *corev1.Secret, endpoint *duckdbv1alpha1.DuckDBEndpoint) (Re
 		DuckDBVersion:         required[keyDuckDBVersion],
 		Capabilities:          capabilities,
 		Revision:              strings.TrimSpace(string(secret.Data[keyRevision])),
-		SecretName:            secret.Name,
 		SecretResourceVersion: secret.ResourceVersion,
 	}, nil
 }

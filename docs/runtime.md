@@ -46,7 +46,19 @@ The endpoint runtime exposes:
 
 - `GET /healthz` — process liveness;
 - `GET /readyz` — readiness after the DuckDB version check;
-- `GET /api/v1/info` — non-secret endpoint, runtime, and access-mode metadata.
+- `GET /api/v1/info` — non-secret endpoint, runtime, and access-mode metadata;
+- `POST /api/v1/query` — authenticated, bounded query execution.
 
-Query execution is added in Phase 1B. The stable runtime process and health
-surface intentionally exist before query transport is implemented.
+The runtime starts one `/duckdb -json -batch -no-init` process and keeps it for
+the lifetime of the replica. Each row-producing query is prepared and executed
+inside a transaction; `ReadOnly` endpoints use a DuckDB read-only transaction.
+The gateway adds a random response marker and reads only that bounded command
+result. Client cancellation terminates and recreates the DuckDB session.
+
+The controller creates an endpoint-owned query token Secret. The runtime mounts
+the token and requires a matching bearer token for every query. The connection
+Secret remains a separate read-only mount consumed only by adapter-approved
+startup SQL. Immediately after adapter startup, the runtime disables DuckDB's
+local filesystem, persistent-secret storage, and unredacted-secret output before
+accepting user queries. Remote target access through configured DuckDB
+extensions and secrets remains available.

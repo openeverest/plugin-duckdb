@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -43,11 +44,12 @@ type EndpointReconciler struct {
 	Scheme              *runtime.Scheme
 	Recorder            record.EventRecorder
 	DefaultRuntimeImage string
+	Adapters            *connection.Registry
 }
 
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbendpoints,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbendpoints/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch
+// +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;update;patch;delete
 
@@ -59,12 +61,16 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	original := endpoint.DeepCopy()
 
-	adapter := endpoint.Spec.Target.Adapter
-	if adapter == "" {
-		adapter = "generic"
+	adapters := r.Adapters
+	if adapters == nil {
+		adapters = connection.DefaultRegistry()
 	}
-	if adapter != "generic" {
-		r.recordFailure(endpoint, reasonUnsupportedAdapter, fmt.Sprintf("adapter %q is not available yet", adapter))
+	if !adapters.Has(endpoint.Spec.Target.Adapter) {
+		adapter := endpoint.Spec.Target.Adapter
+		if adapter == "" {
+			adapter = connection.DefaultAdapter
+		}
+		r.recordFailure(endpoint, reasonUnsupportedAdapter, fmt.Sprintf("adapter %q is not available", adapter))
 		if err := r.deleteManagedWorkloads(ctx, endpoint); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -85,14 +91,19 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, fmt.Errorf("get connection Secret %q: %w", secretName, err)
 	}
 
-	resolved, err := connection.Resolve(secret, endpoint)
+	resolved, err := adapters.Resolve(endpoint.Spec.Target.Adapter, secret, endpoint)
 	if err != nil {
-		r.recordFailure(endpoint, reasonInvalidContract, err.Error())
+		reason := reasonInvalidContract
+		var unknownAdapter connection.UnknownAdapterError
+		if errors.As(err, &unknownAdapter) {
+			reason = reasonUnsupportedAdapter
+		}
+		r.recordFailure(endpoint, reason, err.Error())
 		if deleteErr := r.deleteManagedWorkloads(ctx, endpoint); deleteErr != nil {
 			return ctrl.Result{}, deleteErr
 		}
 		if r.Recorder != nil {
-			r.Recorder.Event(endpoint, corev1.EventTypeWarning, reasonInvalidContract, err.Error())
+			r.Recorder.Event(endpoint, corev1.EventTypeWarning, reason, err.Error())
 		}
 		return ctrl.Result{}, r.statusPatch(ctx, original, endpoint)
 	}
@@ -197,6 +208,18 @@ func (r *EndpointReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 func (r *EndpointReconciler) endpointsForSecret(ctx context.Context, object client.Object) []reconcile.Request {
+	requests := make([]reconcile.Request, 0)
+	if owner := metav1.GetControllerOf(object); owner != nil &&
+		owner.APIVersion == duckdbv1alpha1.GroupVersion.String() &&
+		owner.Kind == "DuckDBEndpoint" {
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{
+				Namespace: object.GetNamespace(),
+				Name:      owner.Name,
+			},
+		})
+	}
+
 	endpoints := &duckdbv1alpha1.DuckDBEndpointList{}
 	if err := r.List(
 		ctx,
@@ -205,13 +228,22 @@ func (r *EndpointReconciler) endpointsForSecret(ctx context.Context, object clie
 		client.MatchingFields{connectionSecretIndex: object.GetName()},
 	); err != nil {
 		log.FromContext(ctx).Error(err, "list endpoints for connection Secret")
-		return nil
+		return requests
 	}
-	requests := make([]reconcile.Request, 0, len(endpoints.Items))
 	for i := range endpoints.Items {
-		requests = append(requests, reconcile.Request{
+		request := reconcile.Request{
 			NamespacedName: client.ObjectKeyFromObject(&endpoints.Items[i]),
-		})
+		}
+		found := false
+		for _, existing := range requests {
+			if existing == request {
+				found = true
+				break
+			}
+		}
+		if !found {
+			requests = append(requests, request)
+		}
 	}
 	return requests
 }

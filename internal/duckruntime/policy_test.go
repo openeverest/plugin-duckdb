@@ -10,7 +10,7 @@ import (
 
 func TestResolveDefaults(t *testing.T) {
 	endpoint := &duckdbv1alpha1.DuckDBEndpoint{}
-	resolved := connection.ResolvedConnection{DuckDBVersion: SupportedDuckDBVersion}
+	resolved := validResolvedConnection()
 
 	config, err := Resolve(endpoint, resolved, "ghcr.io/openeverest/plugin-duckdb:test")
 	if err != nil {
@@ -30,7 +30,10 @@ func TestResolveDefaults(t *testing.T) {
 func TestResolveRejectsUnsupportedDuckDBVersion(t *testing.T) {
 	_, err := Resolve(
 		&duckdbv1alpha1.DuckDBEndpoint{},
-		connection.ResolvedConnection{DuckDBVersion: "1.5.5"},
+		connection.ResolvedConnection{
+			DuckDBVersion: "1.5.5",
+			SecretMount:   connection.SecretMountReference{Name: "connection"},
+		},
 		"runtime:test",
 	)
 	if err == nil || !strings.Contains(err.Error(), "unsupported") {
@@ -47,7 +50,7 @@ func TestResolveRejectsRuntimeExtensions(t *testing.T) {
 
 	_, err := Resolve(
 		endpoint,
-		connection.ResolvedConnection{DuckDBVersion: SupportedDuckDBVersion},
+		validResolvedConnection(),
 		"runtime:test",
 	)
 	if err == nil || !strings.Contains(err.Error(), "extension initialization") {
@@ -68,7 +71,7 @@ func TestResolveUsesExplicitCompatibleRuntime(t *testing.T) {
 
 	config, err := Resolve(
 		endpoint,
-		connection.ResolvedConnection{DuckDBVersion: SupportedDuckDBVersion},
+		validResolvedConnection(),
 		"default:test",
 	)
 	if err != nil {
@@ -76,5 +79,23 @@ func TestResolveUsesExplicitCompatibleRuntime(t *testing.T) {
 	}
 	if config.Image != endpoint.Spec.Runtime.Image || config.Access != endpoint.Spec.AccessMode {
 		t.Fatalf("config = %#v", config)
+	}
+}
+
+func TestResolveRejectsMissingSecretMount(t *testing.T) {
+	_, err := Resolve(
+		&duckdbv1alpha1.DuckDBEndpoint{},
+		connection.ResolvedConnection{DuckDBVersion: SupportedDuckDBVersion},
+		"runtime:test",
+	)
+	if err == nil || !strings.Contains(err.Error(), "Secret mount") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func validResolvedConnection() connection.ResolvedConnection {
+	return connection.ResolvedConnection{
+		DuckDBVersion: SupportedDuckDBVersion,
+		SecretMount:   connection.SecretMountReference{Name: "connection"},
 	}
 }

@@ -79,6 +79,9 @@ Adapters return one normalized `ResolvedConnection`. The core may consume only:
 
 Adapters may be strict about their own Secret shape. The controller does not
 infer CNPG, BackupStorage, or provider-owned resource names.
+The registry rejects an unknown adapter before reading or mounting any target
+Secret. Adapter output is deliberately split into non-secret startup
+configuration and a Secret mount reference; status receives neither.
 
 ## Safety defaults
 
