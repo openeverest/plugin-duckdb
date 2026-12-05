@@ -28,7 +28,10 @@ endpoint spec, status, logs, or events.
 Startup SQL can consume mounted values with DuckDB's file functions. For
 example, a trusted adapter may read
 `/var/run/plugin-duckdb/connection/catalogPassword` without embedding its
-contents into the SQL string.
+contents into the SQL string. Credential-shaped Secret keys must not appear
+as SQL literals. Validation ignores identifiers, comments, and mounted-file
+paths so short credential values do not conflict with extension names or
+provider-owned initialization keywords.
 
 ## Example
 

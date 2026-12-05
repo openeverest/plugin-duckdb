@@ -46,6 +46,11 @@ helm-template: generate ## Render the chart in standalone and OpenEverest modes.
 		--set openeverest.enabled=false > /tmp/plugin-duckdb-standalone.yaml
 	helm template plugin-duckdb $(CHART_DIR) \
 		--set openeverest.enabled=true > /tmp/plugin-duckdb-openeverest.yaml
+	@for manifest in /tmp/plugin-duckdb-standalone.yaml /tmp/plugin-duckdb-openeverest.yaml; do \
+		grep -A1 'resources: \["secrets"\]' $$manifest | \
+			grep -q 'verbs: \["get", "list", "watch", "create", "update", "patch", "delete"\]' || \
+			{ echo "controller Secret RBAC is incomplete in $$manifest"; exit 1; }; \
+	done
 	rm /tmp/plugin-duckdb-standalone.yaml /tmp/plugin-duckdb-openeverest.yaml
 
 .PHONY: docker-build
