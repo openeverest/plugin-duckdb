@@ -239,7 +239,9 @@ spec:
                       type: string
                     type: array
                   image:
-                    description: Image is an optional runtime image override.
+                    description: |-
+                      Image is an optional plugin runtime image override. The image must
+                      contain /runtime and the supported pinned /duckdb executable.
                     type: string
                   version:
                     description: Version pins the DuckDB version advertised by the

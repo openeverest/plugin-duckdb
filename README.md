@@ -26,14 +26,16 @@ retention, or cleanup of data referenced by an endpoint.
 The Kubernetes API is the source of truth in both modes. The UI is optional
 convenience and never stores authoritative endpoint desired state.
 
-## Phase 0 status
+## Phase 1A status
 
-Phase 0 defines the architecture, API, and scaffold. The controller resolves and
-validates connection Secrets but intentionally does not create endpoint
-workloads yet. Workload reconciliation begins in Phase 1.
+The controller resolves and validates connection Secrets, then reconciles one
+endpoint-owned `Deployment` and `Service`. The runtime embeds the pinned DuckDB
+1.5.6 executable and currently exposes liveness, readiness, and runtime metadata.
+Query execution is added in Phase 1B.
 
 See [the architecture](docs/architecture.md) and the
-[connection contract](docs/connection-contract.md).
+[connection contract](docs/connection-contract.md). See
+[the runtime policy](docs/runtime.md) for image, version, and extension rules.
 
 ## Development
 

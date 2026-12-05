@@ -37,6 +37,7 @@ spec:
             - --leader-elect={{ .Values.controller.leaderElection }}
             - --metrics-bind-address=:8080
             - --health-probe-bind-address=:8081
+            - --default-runtime-image={{ .Values.image.repository }}:{{ default .Chart.AppVersion .Values.image.tag }}
           ports:
             - name: health
               containerPort: 8081

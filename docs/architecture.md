@@ -9,8 +9,8 @@ dependencies of it.
 ## Components
 
 1. **API** — the `DuckDBEndpoint` CRD represents desired endpoint compute.
-2. **Controller** — resolves a target contract and, in Phase 1, reconciles
-   endpoint-owned `Deployment`, `Service`, and supporting resources.
+2. **Controller** — resolves a target contract and reconciles endpoint-owned
+   `Deployment`, `Service`, and supporting resources.
 3. **Connection adapters** — normalize a referenced Secret into one internal
    contract without leaking adapter-specific types into the controller.
 4. **Query runtime/gateway** — runs DuckDB and provides a transport-neutral query

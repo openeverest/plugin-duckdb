@@ -20,9 +20,16 @@ func main() {
 	var metricsAddr string
 	var healthAddr string
 	var leaderElect bool
+	var defaultRuntimeImage string
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metrics endpoint binds to.")
 	flag.StringVar(&healthAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
 	flag.BoolVar(&leaderElect, "leader-elect", false, "Enable leader election.")
+	flag.StringVar(
+		&defaultRuntimeImage,
+		"default-runtime-image",
+		"ghcr.io/openeverest/plugin-duckdb:0.1.0",
+		"The plugin image containing the DuckDB runtime binary.",
+	)
 	opts := zap.Options{Development: false}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -44,9 +51,10 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&endpointcontroller.EndpointReconciler{
-		Client:   mgr.GetClient(),
-		Scheme:   mgr.GetScheme(),
-		Recorder: mgr.GetEventRecorderFor("duckdb-endpoint-controller"),
+		Client:              mgr.GetClient(),
+		Scheme:              mgr.GetScheme(),
+		Recorder:            mgr.GetEventRecorderFor("duckdb-endpoint-controller"),
+		DefaultRuntimeImage: defaultRuntimeImage,
 	}).SetupWithManager(mgr); err != nil {
 		ctrl.Log.Error(err, "set up endpoint controller")
 		os.Exit(1)

@@ -38,6 +38,7 @@ lint: ## Run vet, generated frontend type checks, and Helm lint.
 build: generate ## Build controller and optional plugin backend.
 	go build -o bin/plugin-duckdb-controller ./cmd/controller
 	go build -o bin/plugin-duckdb-backend ./cmd/plugin-backend
+	go build -o bin/plugin-duckdb-runtime ./cmd/runtime
 
 .PHONY: helm-template
 helm-template: generate ## Render the chart in standalone and OpenEverest modes.
