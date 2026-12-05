@@ -19,10 +19,13 @@ import (
 )
 
 const (
-	maxErrorLength     = 4096
-	maxDuckDBOutput    = 8 * 1024 * 1024
-	markerColumn       = "__plugin_duckdb_marker__"
-	runtimeLockdownSQL = "SET disabled_filesystems = 'LocalFileSystem';\n" +
+	maxErrorLength        = 4096
+	maxDuckDBOutput       = 8 * 1024 * 1024
+	markerColumn          = "__plugin_duckdb_marker__"
+	runtimeLockdownSQL    = "SET disabled_filesystems = 'LocalFileSystem';"
+	runtimeStartupPrelude = "SET temp_directory = '/tmp/duckdb';\n" +
+		"SET extension_directory = '/tmp/duckdb/extensions';\n" +
+		"SET secret_directory = '/tmp/duckdb/secrets';\n" +
 		"SET allow_persistent_secrets = false;\n" +
 		"SET allow_unredacted_secrets = false;"
 )
@@ -108,10 +111,41 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 			return Result{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 		}
 	}
+	if r.config.ReadOnly {
+		if violation := readOnlyViolation(request.SQL); violation != "" {
+			return Result{}, &ReadOnlyError{Statement: violation}
+		}
+	}
 
 	parameters, err := parameterLiterals(request.Parameters)
 	if err != nil {
 		return Result{}, &ExecutionError{Message: err.Error()}
+	}
+	script, err := buildQueryScript(
+		request.SQL,
+		parameters,
+		r.config.ReadOnly,
+		r.config.MaxResultRows,
+	)
+	if err != nil {
+		return Result{}, &ExecutionError{Message: err.Error()}
+	}
+
+	lines, err := r.run(ctx, script)
+	if err != nil {
+		return Result{}, err
+	}
+	return decodeResult(lines, int(r.config.MaxResultRows))
+}
+
+func buildQueryScript(
+	sql string,
+	parameters []string,
+	readOnly bool,
+	maxRows int64,
+) (string, error) {
+	if hasMultipleStatements(sql) {
+		return "", fmt.Errorf("query must contain exactly one SQL statement")
 	}
 	execute := "EXECUTE plugin_query"
 	if len(parameters) != 0 {
@@ -120,23 +154,41 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 	execute += ";"
 
 	transaction := "BEGIN TRANSACTION"
-	if r.config.ReadOnly {
+	finish := "COMMIT;"
+	prepare := "PREPARE plugin_query AS " + strings.TrimSpace(sql) + ";"
+	deallocate := "DEALLOCATE PREPARE plugin_query;"
+	if requiresDirectExecution(sql) {
+		if len(parameters) != 0 {
+			return "", fmt.Errorf("parameters are not supported for this statement type")
+		}
+		prepare = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(sql), ";")) + ";"
+		execute = ""
+		deallocate = ""
+	}
+	if readOnly || isRowQuery(sql) {
 		transaction += " READ ONLY"
+		finish = "ROLLBACK;"
+		prepare = "PREPARE plugin_query AS SELECT * FROM (" + sql + ") AS plugin_result LIMIT " +
+			strconv.FormatInt(maxRows+1, 10) + ";"
 	}
-	script := strings.Join([]string{
+	statements := []string{
 		transaction + ";",
-		"PREPARE plugin_query AS SELECT * FROM (" + request.SQL + ") AS plugin_result LIMIT " +
-			strconv.FormatInt(r.config.MaxResultRows+1, 10) + ";",
+		prepare,
 		execute,
-		"DEALLOCATE PREPARE plugin_query;",
-		"ROLLBACK;",
-	}, "\n")
-
-	lines, err := r.run(ctx, script)
-	if err != nil {
-		return Result{}, err
+		deallocate,
+		finish,
 	}
-	return decodeResult(lines, int(r.config.MaxResultRows))
+	return strings.Join(compactStatements(statements), "\n"), nil
+}
+
+func compactStatements(statements []string) []string {
+	result := make([]string, 0, len(statements))
+	for _, statement := range statements {
+		if strings.TrimSpace(statement) != "" {
+			result = append(result, statement)
+		}
+	}
+	return result
 }
 
 func (r *Runner) Close() error {
@@ -163,9 +215,9 @@ func (r *Runner) restartLocked() error {
 
 	startup := strings.TrimSpace(r.config.StartupSQL)
 	if startup != "" {
-		startup = ensureStatement(startup) + "\n" + runtimeLockdownSQL
+		startup = runtimeStartupPrelude + "\n" + ensureStatement(startup) + "\n" + runtimeLockdownSQL
 	} else {
-		startup = runtimeLockdownSQL
+		startup = runtimeStartupPrelude + "\n" + runtimeLockdownSQL
 	}
 	lines, err := r.runProcess(context.Background(), process, startup)
 	if err == nil {

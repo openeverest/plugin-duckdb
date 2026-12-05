@@ -63,14 +63,26 @@ stringData:
 
 ## DuckLake compatibility
 
-The DuckLake adapter will map the provider's published `Instance` connection
-Secret into this envelope. Provider-specific keys such as catalog and storage
-credentials are adapter data and are not modeled in the endpoint API.
+The `ducklake` adapter validates the provider's complete v1 consumer contract:
+it requires `targetType=ducklake`, the provider revision, canonical `attachSpec`,
+catalog connection fields, object-storage endpoint fields, mounted credential
+keys, and the supported DuckDB version. It requires `read` for `ReadOnly` and
+both `read` and `write` for `ReadWrite`.
+
+If the provider publishes non-empty `startupSQL`, the adapter executes that
+startup program. Otherwise it builds startup SQL only from the provider's
+validated structured fields: it never infers CNPG cluster names, databases,
+S3 identities, prefixes, or other resource references. Credential values are
+read from the Secret volume during startup and are not embedded in SQL strings,
+the endpoint spec, status, logs, or Deployment environment variables. The
+provider `attachSpec` must exactly match the canonical attach statement derived
+from its `dataPath` and `metadataSchema` fields.
 
 The existing DuckLake prototype may publish its type through OpenEverest's
 connection-details envelope rather than every internal Secret. Phase 2 must
-therefore resolve the consumer-facing Secret, not infer CNPG or BackupStorage
-resources.
+therefore resolves the consumer-facing Secret, not CNPG or BackupStorage
+resources. Secret `revision` and `resourceVersion` both contribute to the
+managed Deployment rollout checksum.
 
 ## Evolution
 

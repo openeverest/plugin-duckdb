@@ -58,16 +58,18 @@ metadata:
   name: analytics
 spec:
   target:
-    adapter: generic
+      adapter: ducklake
     connectionSecretRef:
       name: analytics-connection
   accessMode: ReadOnly
   replicas: 1
 ```
 
-The referenced Secret is described in
+Use `generic` for the common envelope or `ducklake` for the v1 contract
+published by provider-ducklake. The referenced Secret is described in
 [docs/connection-contract.md](docs/connection-contract.md). OpenEverest and
-DuckLake-specific resolution is tracked in the Phase 2 backlog.
+provider resource discovery remain out of scope: the adapter consumes only the
+referenced consumer-facing Secret.
 
 The endpoint query token is stored in the endpoint-owned Secret
 `<endpoint>-duckdb-auth` under key `token`. Retrieve it only through a

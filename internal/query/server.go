@@ -120,6 +120,16 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusUnprocessableEntity, "query_failed", executionError.Message)
 				return
 			}
+			var readOnlyError *ReadOnlyError
+			if errors.As(err, &readOnlyError) {
+				writeError(
+					w,
+					http.StatusForbidden,
+					"read_only",
+					fmt.Sprintf("read-only endpoints reject %s statements", readOnlyError.Statement),
+				)
+				return
+			}
 			writeError(w, http.StatusInternalServerError, "query_failed", "query execution failed")
 		}
 		return

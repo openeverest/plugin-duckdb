@@ -52,6 +52,10 @@ The endpoint runtime exposes:
 The runtime starts one `/duckdb -json -batch -no-init` process and keeps it for
 the lifetime of the replica. Each row-producing query is prepared and executed
 inside a transaction; `ReadOnly` endpoints use a DuckDB read-only transaction.
+Before execution, read-only endpoints reject obvious mutating and
+session-changing SQL, including `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `COPY`,
+`ATTACH`, `SET`, `INSTALL`, and `LOAD`. `ReadWrite` endpoints require the target
+contract to advertise both `read` and `write`.
 The gateway adds a random response marker and reads only that bounded command
 result. Client cancellation terminates and recreates the DuckDB session.
 
@@ -62,3 +66,7 @@ startup SQL. Immediately after adapter startup, the runtime disables DuckDB's
 local filesystem, persistent-secret storage, and unredacted-secret output before
 accepting user queries. Remote target access through configured DuckDB
 extensions and secrets remains available.
+
+DuckDB's writable temp and extension directories are fixed under the pod's
+ephemeral `/tmp` volume so the production runtime keeps a read-only root
+filesystem.

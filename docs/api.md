@@ -7,7 +7,8 @@
 
 ### Core fields
 
-- `spec.target.adapter` names the target adapter. Phase 1 supports `generic`.
+- `spec.target.adapter` names the target adapter. Supported values are `generic`
+  and `ducklake`.
 - `spec.target.connectionSecretRef` points to the normalized target Secret in
   the same namespace.
 - `spec.accessMode` is `ReadOnly` (default) or `ReadWrite`.
@@ -89,4 +90,9 @@ Secret validation because Kubernetes schema validation cannot safely inspect a
 referenced Secret.
 
 `ReadWrite` is accepted structurally in Phase 1 but the target must advertise
-the `write` capability. Runtime writer coordination is deferred to Phase 4.
+the `write` capability. This mode accepts a single DDL or DML statement and
+returns any bounded result metadata DuckDB emits. Runtime writer coordination
+is deferred to Phase 4.
+Read-only requests reject obvious mutating, session-changing, and extension
+install/loading statements before DuckDB execution and additionally run inside
+a read-only transaction.

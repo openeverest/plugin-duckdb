@@ -13,15 +13,16 @@ const (
 )
 
 type Config struct {
-	Image           string
-	Version         string
-	Access          duckdbv1alpha1.AccessMode
-	Timeout         string
-	MaxRows         int64
-	MaxQueries      int32
-	StartupSQL      string
-	SecretMountName string
-	SecretRevision  string
+	Image            string
+	Version          string
+	Access           duckdbv1alpha1.AccessMode
+	Timeout          string
+	MaxRows          int64
+	MaxQueries       int32
+	StartupSQL       string
+	SecretMountName  string
+	SecretRevision   string
+	ContractRevision string
 }
 
 func Resolve(
@@ -75,14 +76,15 @@ func Resolve(
 	}
 
 	return Config{
-		Image:           image,
-		Version:         resolved.DuckDBVersion,
-		Access:          access,
-		Timeout:         timeout,
-		MaxRows:         maxRows,
-		MaxQueries:      maxQueries,
-		StartupSQL:      resolved.Startup.SQL,
-		SecretMountName: resolved.SecretMount.Name,
-		SecretRevision:  resolved.SecretResourceVersion,
+		Image:            image,
+		Version:          resolved.DuckDBVersion,
+		Access:           access,
+		Timeout:          timeout,
+		MaxRows:          maxRows,
+		MaxQueries:       maxQueries,
+		StartupSQL:       resolved.Startup.SQL,
+		SecretMountName:  resolved.SecretMount.Name,
+		SecretRevision:   resolved.SecretResourceVersion,
+		ContractRevision: resolved.Revision,
 	}, nil
 }
