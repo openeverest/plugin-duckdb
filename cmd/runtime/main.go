@@ -4,17 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
 	"github.com/openeverest/plugin-duckdb/internal/duckruntime"
+	"github.com/openeverest/plugin-duckdb/internal/query"
 )
 
 type infoResponse struct {
@@ -44,15 +47,61 @@ func main() {
 	if !matchesDuckDBVersion(actualVersion, expectedVersion) {
 		log.Fatalf("runtime DuckDB version %q does not match configured version %q", actualVersion, expectedVersion)
 	}
-	access := os.Getenv("DUCKDB_ACCESS_MODE")
+	access := requiredEnv("DUCKDB_ACCESS_MODE")
 	if access != string(duckdbv1alpha1.AccessModeReadOnly) &&
 		access != string(duckdbv1alpha1.AccessModeReadWrite) {
-		access = string(duckdbv1alpha1.AccessModeReadOnly)
+		log.Fatalf("DUCKDB_ACCESS_MODE %q is unsupported", access)
+	}
+	timeout, err := time.ParseDuration(requiredEnv("DUCKDB_QUERY_TIMEOUT"))
+	if err != nil {
+		log.Fatalf("parse DUCKDB_QUERY_TIMEOUT: %v", err)
+	}
+	maxRows, err := parsePositiveInt64("DUCKDB_MAX_RESULT_ROWS")
+	if err != nil {
+		log.Fatal(err)
+	}
+	maxConcurrent, err := parsePositiveInt("DUCKDB_MAX_CONCURRENT")
+	if err != nil {
+		log.Fatal(err)
+	}
+	authToken, err := os.ReadFile(requiredEnv("DUCKDB_AUTH_TOKEN_FILE"))
+	if err != nil {
+		log.Fatalf("read query authentication token: %v", err)
+	}
+	token := strings.TrimSpace(string(authToken))
+	if token == "" {
+		log.Fatal("query authentication token is empty")
+	}
+
+	runner, err := query.NewRunner(query.RunnerConfig{
+		DuckDBPath:    duckdbPath,
+		StartupSQL:    os.Getenv("DUCKDB_STARTUP_SQL"),
+		ReadOnly:      access == string(duckdbv1alpha1.AccessModeReadOnly),
+		MaxResultRows: maxRows,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() {
+		if err := runner.Close(); err != nil {
+			log.Printf("close DuckDB session: %v", err)
+		}
+	}()
+	queryHandler, err := query.NewHandler(query.ServerConfig{
+		Executor:      runner,
+		Token:         token,
+		Timeout:       timeout,
+		MaxRows:       maxRows,
+		MaxConcurrent: maxConcurrent,
+	})
+	if err != nil {
+		log.Fatalf("configure query handler: %v", err)
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
 	mux.HandleFunc("GET /readyz", healthz)
+	mux.Handle("POST /api/v1/query", queryHandler)
 	mux.HandleFunc("GET /api/v1/info", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, infoResponse{
 			Name:          "plugin-duckdb-runtime",
@@ -110,4 +159,28 @@ func matchesDuckDBVersion(output, expected string) bool {
 	fields := strings.Fields(output)
 	return len(fields) > 0 &&
 		strings.TrimPrefix(fields[0], "v") == strings.TrimPrefix(expected, "v")
+}
+
+func requiredEnv(name string) string {
+	value := os.Getenv(name)
+	if value == "" {
+		log.Fatalf("%s is required", name)
+	}
+	return value
+}
+
+func parsePositiveInt(name string) (int, error) {
+	value, err := strconv.Atoi(requiredEnv(name))
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", name)
+	}
+	return value, nil
+}
+
+func parsePositiveInt64(name string) (int64, error) {
+	value, err := strconv.ParseInt(requiredEnv(name), 10, 64)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("%s must be a positive integer", name)
+	}
+	return value, nil
 }

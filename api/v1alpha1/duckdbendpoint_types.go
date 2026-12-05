@@ -84,7 +84,7 @@ type QueryLimits struct {
 	// +kubebuilder:validation:Maximum=1000000
 	MaxResultRows int64 `json:"maxResultRows,omitempty"`
 
-	// MaxConcurrent is the endpoint-wide in-flight query bound.
+	// MaxConcurrent is the per-replica in-flight query bound.
 	// +kubebuilder:default=4
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=1000

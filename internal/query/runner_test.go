@@ -1,0 +1,46 @@
+package query
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestDecodeResultBoundsRows(t *testing.T) {
+	result, err := decodeResult([]string{`[{"n":1},`, `{"n":2},`, `{"n":3}]`}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Rows) != 2 || result.RowCount != 2 || !result.Truncated {
+		t.Fatalf("result = %#v", result)
+	}
+	if len(result.Columns) != 1 || result.Columns[0] != "n" {
+		t.Fatalf("columns = %#v", result.Columns)
+	}
+}
+
+func TestDecodeResultReturnsBoundedDuckDBError(t *testing.T) {
+	_, err := decodeResult([]string{
+		"Parser Error: bad SQL",
+		strings.Repeat("detail", 1000),
+	}, 10)
+	executionError, ok := err.(*ExecutionError)
+	if !ok {
+		t.Fatalf("error = %T %v", err, err)
+	}
+	if len(executionError.Message) > maxErrorLength+3 {
+		t.Fatalf("error length = %d", len(executionError.Message))
+	}
+}
+
+func TestParameterLiterals(t *testing.T) {
+	values, err := parameterLiterals([]any{nil, "O'Reilly", true, []any{1.0, 2.0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"NULL", "'O''Reilly'", "true", "[1, 2]"}
+	for i := range want {
+		if values[i] != want[i] {
+			t.Fatalf("literal %d = %q, want %q", i, values[i], want[i])
+		}
+	}
+}

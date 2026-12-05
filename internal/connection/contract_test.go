@@ -1,6 +1,7 @@
 package connection
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 func TestResolveGenericConnection(t *testing.T) {
 	secret := testSecret()
 	secret.ResourceVersion = "42"
+	secret.Data["startupSQL"] = []byte("CREATE SECRET runtime_secret (TYPE duckdb);")
 	endpoint := testEndpoint()
 
 	resolved, err := Resolve(secret, endpoint)
@@ -27,6 +29,20 @@ func TestResolveGenericConnection(t *testing.T) {
 	}
 	if len(resolved.Capabilities) != 2 || resolved.Capabilities[0] != "read" || resolved.Capabilities[1] != "write" {
 		t.Fatalf("capabilities = %#v", resolved.Capabilities)
+	}
+	if resolved.Startup.SQL != "CREATE SECRET runtime_secret (TYPE duckdb);" {
+		t.Fatalf("startup SQL = %q", resolved.Startup.SQL)
+	}
+	if resolved.SecretMount.Name != secret.Name {
+		t.Fatalf("Secret mount = %q, want %q", resolved.SecretMount.Name, secret.Name)
+	}
+}
+
+func TestRegistryRejectsUnknownAdapter(t *testing.T) {
+	_, err := DefaultRegistry().Resolve("ducklake", testSecret(), testEndpoint())
+	var unknown UnknownAdapterError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("error = %v, want UnknownAdapterError", err)
 	}
 }
 
