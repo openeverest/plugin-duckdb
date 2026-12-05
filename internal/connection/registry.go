@@ -11,6 +11,7 @@ import (
 
 const (
 	DefaultAdapter   = "generic"
+	DuckLakeAdapter  = "ducklake"
 	maxStartupSQLLen = 64 * 1024
 	keyStartupSQL    = "startupSQL"
 )
@@ -59,7 +60,7 @@ func NewRegistry(adapters ...Adapter) (*Registry, error) {
 }
 
 func DefaultRegistry() *Registry {
-	registry, err := NewRegistry(GenericAdapter{})
+	registry, err := NewRegistry(GenericAdapter{}, DucklakeAdapter{})
 	if err != nil {
 		panic(err)
 	}
@@ -107,21 +108,29 @@ func (GenericAdapter) Resolve(
 	if err != nil {
 		return ResolvedConnection{}, err
 	}
+	startupSQL, err := validatedStartupSQL(secret)
+	if err != nil {
+		return ResolvedConnection{}, err
+	}
+	resolved.Startup.SQL = startupSQL
+	resolved.SecretMount.Name = secret.Name
+	return resolved, nil
+}
+
+func validatedStartupSQL(secret *corev1.Secret) (string, error) {
 	startupSQL := strings.TrimSpace(string(secret.Data[keyStartupSQL]))
 	if len(startupSQL) > maxStartupSQLLen {
-		return ResolvedConnection{}, fmt.Errorf(
+		return "", fmt.Errorf(
 			"connection Secret %q startup SQL exceeds %d bytes",
 			secret.Name,
 			maxStartupSQLLen,
 		)
 	}
 	if strings.IndexByte(startupSQL, 0) >= 0 {
-		return ResolvedConnection{}, fmt.Errorf(
+		return "", fmt.Errorf(
 			"connection Secret %q startup SQL contains a NUL byte",
 			secret.Name,
 		)
 	}
-	resolved.Startup.SQL = startupSQL
-	resolved.SecretMount.Name = secret.Name
-	return resolved, nil
+	return startupSQL, nil
 }

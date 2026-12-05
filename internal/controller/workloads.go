@@ -83,7 +83,12 @@ func (r *EndpointReconciler) reconcileWorkloads(
 		deployment.Spec.Template.ObjectMeta.Labels = labels
 		deployment.Spec.Template.Annotations = mergeStringMap(
 			deployment.Spec.Template.Annotations,
-			map[string]string{"duckdb.openeverest.io/connection-revision": runtime.SecretRevision},
+			map[string]string{
+				"duckdb.openeverest.io/connection-revision": connectionRolloutRevision(
+					runtime.ContractRevision,
+					runtime.SecretRevision,
+				),
+			},
 		)
 		deployment.Spec.Template.Spec.ServiceAccountName = endpoint.Spec.PodTemplate.ServiceAccountName
 		deployment.Spec.Template.Spec.NodeSelector = endpoint.Spec.PodTemplate.NodeSelector
@@ -311,6 +316,11 @@ func mergeStringMap(current, additions map[string]string) map[string]string {
 		result[key] = value
 	}
 	return result
+}
+
+func connectionRolloutRevision(contractRevision, resourceVersion string) string {
+	sum := sha256.Sum256([]byte(contractRevision + "\x00" + resourceVersion))
+	return hex.EncodeToString(sum[:6])
 }
 
 func deploymentKey(endpoint *duckdbv1alpha1.DuckDBEndpoint) types.NamespacedName {

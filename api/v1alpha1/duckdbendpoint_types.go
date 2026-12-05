@@ -46,8 +46,8 @@ type DuckDBEndpointSpec struct {
 }
 
 type TargetReference struct {
-	// Adapter identifies how the connection Secret is interpreted. The core
-	// currently supports the generic adapter.
+	// Adapter identifies how the connection Secret is interpreted. Supported
+	// values are generic and ducklake.
 	// +kubebuilder:default=generic
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63

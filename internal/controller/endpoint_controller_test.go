@@ -243,6 +243,63 @@ func TestReconcileUpdatesEndpointWorkload(t *testing.T) {
 	}
 }
 
+func TestReconcileRollsWorkloadOnConnectionRevision(t *testing.T) {
+	endpoint, secret := testObjects()
+	reconciler, kubeClient := testReconciler(t, endpoint, secret)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(endpoint)}
+	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	first := &appsv1.Deployment{}
+	if err := kubeClient.Get(context.Background(), deploymentKey(endpoint), first); err != nil {
+		t.Fatal(err)
+	}
+	firstRevision := first.Spec.Template.Annotations["duckdb.openeverest.io/connection-revision"]
+	if firstRevision == "" {
+		t.Fatal("connection rollout revision annotation is empty")
+	}
+
+	updatedSecret := &corev1.Secret{}
+	if err := kubeClient.Get(context.Background(), client.ObjectKeyFromObject(secret), updatedSecret); err != nil {
+		t.Fatal(err)
+	}
+	updatedSecret.Annotations = map[string]string{"rotation-test": "resource-version"}
+	if err := kubeClient.Update(context.Background(), updatedSecret); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	second := &appsv1.Deployment{}
+	if err := kubeClient.Get(context.Background(), deploymentKey(endpoint), second); err != nil {
+		t.Fatal(err)
+	}
+	secondRevision := second.Spec.Template.Annotations["duckdb.openeverest.io/connection-revision"]
+	if secondRevision == firstRevision {
+		t.Fatalf("resourceVersion did not roll: %q", secondRevision)
+	}
+
+	if err := kubeClient.Get(context.Background(), client.ObjectKeyFromObject(secret), updatedSecret); err != nil {
+		t.Fatal(err)
+	}
+	updatedSecret.Data["revision"] = []byte("rotated")
+	if err := kubeClient.Update(context.Background(), updatedSecret); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	third := &appsv1.Deployment{}
+	if err := kubeClient.Get(context.Background(), deploymentKey(endpoint), third); err != nil {
+		t.Fatal(err)
+	}
+	thirdRevision := third.Spec.Template.Annotations["duckdb.openeverest.io/connection-revision"]
+	if thirdRevision == secondRevision {
+		t.Fatalf("contract revision did not roll: %q", thirdRevision)
+	}
+}
+
 func TestReconcileDeletesWorkloadsForInvalidContract(t *testing.T) {
 	endpoint, secret := testObjects()
 	reconciler, kubeClient := testReconciler(t, endpoint, secret)

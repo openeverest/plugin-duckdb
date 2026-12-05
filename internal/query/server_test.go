@@ -134,6 +134,19 @@ func TestQueryHandlerBoundsRowsAndConcurrency(t *testing.T) {
 	}
 }
 
+func TestQueryHandlerRejectsReadOnlyViolation(t *testing.T) {
+	handler := testHandler(t, executorFunc(func(context.Context, Request) (Result, error) {
+		return Result{}, &ReadOnlyError{Statement: "DELETE"}
+	}))
+	response := performRequest(handler, "secret", `{"sql":"DELETE FROM records"}`)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), `"code":"read_only"`) {
+		t.Fatalf("body = %s", response.Body.String())
+	}
+}
+
 func testHandler(t *testing.T, executor Executor) http.Handler {
 	t.Helper()
 	handler, err := NewHandler(ServerConfig{
