@@ -25,6 +25,49 @@ Instance types.
 `/runtime` and the supported `/duckdb` executable. The chart normally supplies
 the same pinned plugin image to the controller and each endpoint.
 
+## `POST /api/v1/query`
+
+The endpoint Service exposes an internal query API. Every query request requires
+the endpoint-owned bearer token from the `<endpoint>-duckdb-auth` Secret:
+
+```http
+POST /api/v1/query
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"sql":"SELECT $1 AS value","parameters":[42]}
+```
+
+Successful responses contain ordered column names and JSON rows:
+
+```json
+{
+  "columns": ["value"],
+  "rows": [{"value": 42}],
+  "rowCount": 1,
+  "truncated": false
+}
+```
+
+The server caps request size, wraps row-producing queries in prepared
+statements, applies the CRD row limit plus one-row truncation detection, and
+uses the configured wall-clock timeout. `ReadOnly` endpoints execute queries in
+a DuckDB read-only transaction. One long-lived DuckDB process is reused for
+that replica's queries; cancellation terminates and recreates the session.
+
+Stable statuses are:
+
+| Status | Meaning |
+| --- | --- |
+| `200` | Query completed |
+| `400` | Invalid JSON shape or missing SQL |
+| `401` | Missing or invalid bearer token |
+| `413` | Request exceeds 1 MiB |
+| `422` | DuckDB rejected the SQL or a parameter |
+| `429` | Endpoint concurrency bound reached |
+| `504` | Query timeout |
+| `503` | DuckDB process unavailable |
+
 ### Status
 
 Status contains:

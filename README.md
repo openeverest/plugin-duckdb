@@ -26,12 +26,14 @@ retention, or cleanup of data referenced by an endpoint.
 The Kubernetes API is the source of truth in both modes. The UI is optional
 convenience and never stores authoritative endpoint desired state.
 
-## Phase 1A status
+## Phase 1B status
 
 The controller resolves and validates connection Secrets, then reconciles one
 endpoint-owned `Deployment` and `Service`. The runtime embeds the pinned DuckDB
-1.5.6 executable and currently exposes liveness, readiness, and runtime metadata.
-Query execution is added in Phase 1B.
+1.5.6 executable and exposes a bearer-authenticated query API backed by one
+long-lived DuckDB process per replica. Queries use prepared statements,
+server-enforced timeouts, row limits, read-only transactions, and concurrency
+admission.
 
 See [the architecture](docs/architecture.md) and the
 [connection contract](docs/connection-contract.md). See
@@ -66,3 +68,8 @@ spec:
 The referenced Secret is described in
 [docs/connection-contract.md](docs/connection-contract.md). OpenEverest and
 DuckLake-specific resolution is tracked in the Phase 2 backlog.
+
+The endpoint query token is stored in the endpoint-owned Secret
+`<endpoint>-duckdb-auth` under key `token`. Retrieve it only through a
+namespace-scoped client that is authorized to read Secrets; the token is never
+copied into the endpoint spec or status.

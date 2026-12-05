@@ -12,10 +12,23 @@ additional Secret keys, but the core does not need to interpret them.
 | `duckdbVersion` | yes | DuckDB runtime version required by the target. |
 | `capabilities` | yes | Comma-separated subset of `read` and `write`. |
 | `revision` | no | Opaque target/credential revision used for rollout observation. |
+| `startupSQL` | no | Non-secret startup statements; may reference mounted files. |
 
 All other keys belong to the selected adapter. They may be sensitive. The
 controller validates the common envelope without copying, logging, or returning
 these values.
+
+The generic adapter interprets `startupSQL` as validated, non-secret runtime
+configuration and returns a mount reference for the referenced Secret. The
+startup SQL is limited to 64 KiB and is passed to the endpoint pod as
+configuration. Provider credentials remain only in the read-only Secret volume
+mounted at `/var/run/plugin-duckdb/connection`; they are never copied into the
+endpoint spec, status, logs, or events.
+
+Startup SQL can consume mounted values with DuckDB's file functions. For
+example, a trusted adapter may read
+`/var/run/plugin-duckdb/connection/catalogPassword` without embedding its
+contents into the SQL string.
 
 ## Example
 

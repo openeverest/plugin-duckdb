@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -20,6 +21,8 @@ import (
 
 func TestReconcileResolvesValidConnectionContract(t *testing.T) {
 	endpoint, secret := testObjects()
+	secret.Data["startupSQL"] = []byte("SET log_query_path = '';")
+	secret.Data["catalogPassword"] = []byte("do-not-copy-provider-secret")
 	reconciler, kubeClient := testReconciler(t, endpoint, secret)
 
 	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{
@@ -64,18 +67,34 @@ func TestReconcileResolvesValidConnectionContract(t *testing.T) {
 	if container.Image != "ghcr.io/openeverest/plugin-duckdb:test" {
 		t.Fatalf("runtime image = %q", container.Image)
 	}
+	for _, env := range container.Env {
+		if strings.Contains(env.Value, "do-not-copy-provider-secret") {
+			t.Fatalf("provider credential leaked into runtime environment: %s=%s", env.Name, env.Value)
+		}
+	}
 	if len(container.Command) != 1 || container.Command[0] != "/runtime" {
 		t.Fatalf("runtime command = %#v", container.Command)
 	}
-	if len(container.VolumeMounts) != 1 ||
+	if len(container.VolumeMounts) != 3 ||
 		container.VolumeMounts[0].MountPath != connectionMountPath ||
 		!container.VolumeMounts[0].ReadOnly {
 		t.Fatalf("runtime volume mounts = %#v", container.VolumeMounts)
 	}
-	if len(deployment.Spec.Template.Spec.Volumes) != 1 ||
+	if len(deployment.Spec.Template.Spec.Volumes) != 3 ||
 		deployment.Spec.Template.Spec.Volumes[0].Secret == nil ||
-		deployment.Spec.Template.Spec.Volumes[0].Secret.SecretName != endpoint.Spec.Target.ConnectionSecretRef.Name {
+		deployment.Spec.Template.Spec.Volumes[0].Secret.SecretName != endpoint.Spec.Target.ConnectionSecretRef.Name ||
+		deployment.Spec.Template.Spec.Volumes[1].Secret == nil ||
+		deployment.Spec.Template.Spec.Volumes[1].Secret.SecretName != queryAuthSecretName(endpoint.Name) {
 		t.Fatalf("runtime volumes = %#v", deployment.Spec.Template.Spec.Volumes)
+	}
+	authSecret := &corev1.Secret{}
+	if err := kubeClient.Get(context.Background(), types.NamespacedName{
+		Name: queryAuthSecretName(endpoint.Name), Namespace: endpoint.Namespace,
+	}, authSecret); err != nil {
+		t.Fatal(err)
+	}
+	if len(authSecret.Data[authTokenKey]) != 64 || !metav1.IsControlledBy(authSecret, updated) {
+		t.Fatalf("query auth Secret = %#v", authSecret)
 	}
 
 	service := &corev1.Service{}
@@ -285,6 +304,25 @@ func TestReconcileRefusesUnownedWorkloadName(t *testing.T) {
 	}
 	if len(existing.OwnerReferences) != 0 {
 		t.Fatalf("conflicting workload was adopted: %#v", existing.OwnerReferences)
+	}
+}
+
+func TestOwnedAuthSecretEnqueuesEndpoint(t *testing.T) {
+	endpoint, secret := testObjects()
+	reconciler, _ := testReconciler(t, endpoint, secret)
+	auth := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name:      queryAuthSecretName(endpoint.Name),
+		Namespace: endpoint.Namespace,
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: duckdbv1alpha1.GroupVersion.String(),
+			Kind:       "DuckDBEndpoint",
+			Name:       endpoint.Name,
+			Controller: boolPtr(true),
+		}},
+	}}
+	requests := reconciler.endpointsForSecret(context.Background(), auth)
+	if len(requests) != 1 || requests[0].NamespacedName != client.ObjectKeyFromObject(endpoint) {
+		t.Fatalf("requests = %#v", requests)
 	}
 }
 

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -23,6 +24,8 @@ import (
 const (
 	runtimeContainerName = "runtime"
 	connectionMountPath  = "/var/run/plugin-duckdb/connection"
+	authMountPath        = "/var/run/plugin-duckdb/auth"
+	authTokenKey         = "token"
 	endpointLabel        = "duckdb.openeverest.io/endpoint"
 	managedByLabel       = "app.kubernetes.io/managed-by"
 	managedByValue       = "plugin-duckdb"
@@ -34,6 +37,27 @@ func (r *EndpointReconciler) reconcileWorkloads(
 	runtime duckruntime.Config,
 ) (*appsv1.Deployment, error) {
 	name := workloadName(endpoint.Name)
+	authSecretName := queryAuthSecretName(endpoint.Name)
+	authSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: authSecretName, Namespace: endpoint.Namespace}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, authSecret, func() error {
+		if err := r.claimOwnedObject(endpoint, authSecret); err != nil {
+			return err
+		}
+		if len(authSecret.Data[authTokenKey]) != 0 {
+			return nil
+		}
+		token := make([]byte, 32)
+		if _, err := rand.Read(token); err != nil {
+			return fmt.Errorf("generate query authentication token: %w", err)
+		}
+		authSecret.Type = corev1.SecretTypeOpaque
+		authSecret.Data = map[string][]byte{authTokenKey: []byte(hex.EncodeToString(token))}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reconcile endpoint auth Secret %q: %w", authSecretName, err)
+	}
+
 	labels := map[string]string{
 		endpointLabel:  name,
 		managedByLabel: managedByValue,
@@ -48,7 +72,7 @@ func (r *EndpointReconciler) reconcileWorkloads(
 	}
 
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: endpoint.Namespace}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, deployment, func() error {
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, deployment, func() error {
 		if err := r.claimOwnedObject(endpoint, deployment); err != nil {
 			return err
 		}
@@ -57,11 +81,16 @@ func (r *EndpointReconciler) reconcileWorkloads(
 		deployment.Spec.Strategy.Type = appsv1.RollingUpdateDeploymentStrategyType
 		deployment.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
 		deployment.Spec.Template.ObjectMeta.Labels = labels
+		deployment.Spec.Template.Annotations = mergeStringMap(
+			deployment.Spec.Template.Annotations,
+			map[string]string{"duckdb.openeverest.io/connection-revision": runtime.SecretRevision},
+		)
 		deployment.Spec.Template.Spec.ServiceAccountName = endpoint.Spec.PodTemplate.ServiceAccountName
 		deployment.Spec.Template.Spec.NodeSelector = endpoint.Spec.PodTemplate.NodeSelector
 		deployment.Spec.Template.Spec.Tolerations = endpoint.Spec.PodTemplate.Tolerations
 		deployment.Spec.Template.Spec.SecurityContext = &corev1.PodSecurityContext{
 			RunAsNonRoot:   boolPtr(true),
+			FSGroup:        int64Ptr(65532),
 			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 		}
 		deployment.Spec.Template.Spec.Containers = []corev1.Container{{
@@ -80,6 +109,10 @@ func (r *EndpointReconciler) reconcileWorkloads(
 				{Name: "DUCKDB_QUERY_TIMEOUT", Value: runtime.Timeout},
 				{Name: "DUCKDB_MAX_RESULT_ROWS", Value: strconv.FormatInt(runtime.MaxRows, 10)},
 				{Name: "DUCKDB_MAX_CONCURRENT", Value: strconv.FormatInt(int64(runtime.MaxQueries), 10)},
+				{Name: "DUCKDB_STARTUP_SQL", Value: runtime.StartupSQL},
+				{Name: "DUCKDB_CONNECTION_PATH", Value: connectionMountPath},
+				{Name: "DUCKDB_AUTH_TOKEN_FILE", Value: authMountPath + "/" + authTokenKey},
+				{Name: "TMPDIR", Value: "/tmp"},
 			},
 			Ports: []corev1.ContainerPort{{
 				Name:          "http",
@@ -95,20 +128,36 @@ func (r *EndpointReconciler) reconcileWorkloads(
 				},
 				ReadOnlyRootFilesystem: boolPtr(true),
 			},
-			VolumeMounts: []corev1.VolumeMount{{
-				Name:      "connection",
-				MountPath: connectionMountPath,
-				ReadOnly:  true,
-			}},
-		}}
-		deployment.Spec.Template.Spec.Volumes = []corev1.Volume{{
-			Name: "connection",
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName: endpoint.Spec.Target.ConnectionSecretRef.Name,
-				},
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: "connection", MountPath: connectionMountPath, ReadOnly: true},
+				{Name: "auth", MountPath: authMountPath, ReadOnly: true},
+				{Name: "tmp", MountPath: "/tmp"},
 			},
 		}}
+		deployment.Spec.Template.Spec.Volumes = []corev1.Volume{
+			{
+				Name: "connection",
+				VolumeSource: corev1.VolumeSource{
+					Secret: &corev1.SecretVolumeSource{
+						SecretName: runtime.SecretMountName,
+					},
+				},
+			},
+			{
+				Name: "auth",
+				VolumeSource: corev1.VolumeSource{
+					Secret: &corev1.SecretVolumeSource{
+						SecretName: authSecretName,
+						Items: []corev1.KeyToPath{{
+							Key:  authTokenKey,
+							Path: authTokenKey,
+							Mode: int32Ptr(0o440),
+						}},
+					},
+				},
+			},
+			{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		}
 		return nil
 	})
 	if err != nil {
@@ -145,6 +194,10 @@ func (r *EndpointReconciler) deleteManagedWorkloads(
 	objects := []client.Object{
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: endpoint.Namespace}},
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: endpoint.Namespace}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name:      queryAuthSecretName(endpoint.Name),
+			Namespace: endpoint.Namespace,
+		}},
 	}
 	for _, object := range objects {
 		err := r.Get(ctx, client.ObjectKeyFromObject(object), object)
@@ -228,6 +281,36 @@ func probe(scheme corev1.URIScheme, path, port string) *corev1.Probe {
 
 func boolPtr(value bool) *bool {
 	return &value
+}
+
+func int32Ptr(value int32) *int32 {
+	return &value
+}
+
+func int64Ptr(value int64) *int64 {
+	return &value
+}
+
+func queryAuthSecretName(endpointName string) string {
+	const suffix = "-auth"
+	name := workloadName(endpointName)
+	if len(name)+len(suffix) <= 63 {
+		return name + suffix
+	}
+	sum := sha256.Sum256([]byte(name))
+	hash := hex.EncodeToString(sum[:])[:8]
+	return name[:63-len(suffix)-1-len(hash)] + "-" + hash + suffix
+}
+
+func mergeStringMap(current, additions map[string]string) map[string]string {
+	result := make(map[string]string, len(current)+len(additions))
+	for key, value := range current {
+		result[key] = value
+	}
+	for key, value := range additions {
+		result[key] = value
+	}
+	return result
 }
 
 func deploymentKey(endpoint *duckdbv1alpha1.DuckDBEndpoint) types.NamespacedName {
