@@ -283,6 +283,69 @@ func TestReconcileDeletesWorkloadsForInvalidContract(t *testing.T) {
 	}, remainingSecret); err != nil {
 		t.Fatalf("target Secret was removed: %v", err)
 	}
+	authSecret := &corev1.Secret{}
+	err = kubeClient.Get(context.Background(), types.NamespacedName{
+		Name: queryAuthSecretName(endpoint.Name), Namespace: endpoint.Namespace,
+	}, authSecret)
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("auth Secret get error = %v", err)
+	}
+}
+
+func TestReconcilePreservesOwnedAuthSecretToken(t *testing.T) {
+	endpoint, secret := testObjects()
+	reconciler, kubeClient := testReconciler(t, endpoint, secret)
+	request := ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: endpoint.Name, Namespace: endpoint.Namespace},
+	}
+	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	authKey := types.NamespacedName{
+		Name: queryAuthSecretName(endpoint.Name), Namespace: endpoint.Namespace,
+	}
+	authSecret := &corev1.Secret{}
+	if err := kubeClient.Get(context.Background(), authKey, authSecret); err != nil {
+		t.Fatal(err)
+	}
+	token := string(authSecret.Data[authTokenKey])
+
+	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	if err := kubeClient.Get(context.Background(), authKey, authSecret); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(authSecret.Data[authTokenKey]); got != token {
+		t.Fatalf("auth token changed from %q to %q", token, got)
+	}
+}
+
+func TestReconcileRefusesUnownedAuthSecret(t *testing.T) {
+	endpoint, secret := testObjects()
+	conflict := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      queryAuthSecretName(endpoint.Name),
+			Namespace: endpoint.Namespace,
+		},
+		Data: map[string][]byte{authTokenKey: []byte("keep-existing")},
+	}
+	reconciler, kubeClient := testReconciler(t, endpoint, secret, conflict)
+
+	_, err := reconciler.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: endpoint.Name, Namespace: endpoint.Namespace},
+	})
+	if err == nil || !strings.Contains(err.Error(), "already exists and is not owned") {
+		t.Fatalf("error = %v", err)
+	}
+	existing := &corev1.Secret{}
+	if getErr := kubeClient.Get(context.Background(), client.ObjectKeyFromObject(conflict), existing); getErr != nil {
+		t.Fatal(getErr)
+	}
+	if string(existing.Data[authTokenKey]) != "keep-existing" || len(existing.OwnerReferences) != 0 {
+		t.Fatalf("conflicting auth Secret was adopted or modified: %#v", existing)
+	}
 }
 
 func TestReconcileRefusesUnownedWorkloadName(t *testing.T) {
