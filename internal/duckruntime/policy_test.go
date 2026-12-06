@@ -22,8 +22,13 @@ func TestResolveDefaults(t *testing.T) {
 	if config.Access != duckdbv1alpha1.AccessModeReadOnly {
 		t.Fatalf("access = %q", config.Access)
 	}
-	if config.Timeout != "30s" || config.MaxRows != 1000 || config.MaxQueries != 4 {
-		t.Fatalf("query defaults = %q/%d/%d", config.Timeout, config.MaxRows, config.MaxQueries)
+	if config.Timeout != "30s" ||
+		config.MaxRows != 1000 ||
+		config.MaxResultBytes != 4*1024*1024 ||
+		config.MaxMemoryBytes != 512*1024*1024 ||
+		config.MaxSpillBytes != 4*1024*1024*1024 ||
+		config.MaxQueries != 4 {
+		t.Fatalf("query defaults = %#v", config)
 	}
 }
 

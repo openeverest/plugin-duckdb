@@ -60,6 +60,18 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	maxResultBytes, err := parsePositiveInt64("DUCKDB_MAX_RESULT_BYTES")
+	if err != nil {
+		log.Fatal(err)
+	}
+	maxMemoryBytes, err := parsePositiveInt64("DUCKDB_MAX_MEMORY_BYTES")
+	if err != nil {
+		log.Fatal(err)
+	}
+	maxSpillBytes, err := parsePositiveInt64("DUCKDB_MAX_SPILL_BYTES")
+	if err != nil {
+		log.Fatal(err)
+	}
 	maxConcurrent, err := parsePositiveInt("DUCKDB_MAX_CONCURRENT")
 	if err != nil {
 		log.Fatal(err)
@@ -74,10 +86,12 @@ func main() {
 	}
 
 	runner, err := query.NewRunner(query.RunnerConfig{
-		DuckDBPath:    duckdbPath,
-		StartupSQL:    os.Getenv("DUCKDB_STARTUP_SQL"),
-		ReadOnly:      access == string(duckdbv1alpha1.AccessModeReadOnly),
-		MaxResultRows: maxRows,
+		DuckDBPath:     duckdbPath,
+		StartupSQL:     os.Getenv("DUCKDB_STARTUP_SQL"),
+		ReadOnly:       access == string(duckdbv1alpha1.AccessModeReadOnly),
+		MaxResultRows:  maxRows,
+		MaxMemoryBytes: maxMemoryBytes,
+		MaxSpillBytes:  maxSpillBytes,
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -88,11 +102,12 @@ func main() {
 		}
 	}()
 	queryHandler, err := query.NewHandler(query.ServerConfig{
-		Executor:      runner,
-		Token:         token,
-		Timeout:       timeout,
-		MaxRows:       maxRows,
-		MaxConcurrent: maxConcurrent,
+		Executor:       runner,
+		Token:          token,
+		Timeout:        timeout,
+		MaxRows:        maxRows,
+		MaxResultBytes: maxResultBytes,
+		MaxConcurrent:  maxConcurrent,
 	})
 	if err != nil {
 		log.Fatalf("configure query handler: %v", err)

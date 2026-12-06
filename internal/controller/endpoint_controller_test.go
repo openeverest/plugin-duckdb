@@ -67,10 +67,24 @@ func TestReconcileResolvesValidConnectionContract(t *testing.T) {
 	if container.Image != "ghcr.io/openeverest/plugin-duckdb:test" {
 		t.Fatalf("runtime image = %q", container.Image)
 	}
+	queryLimits := map[string]string{
+		"DUCKDB_MAX_RESULT_BYTES": "4194304",
+		"DUCKDB_MAX_MEMORY_BYTES": "536870912",
+		"DUCKDB_MAX_SPILL_BYTES":  "4294967296",
+	}
 	for _, env := range container.Env {
 		if strings.Contains(env.Value, "do-not-copy-provider-secret") {
 			t.Fatalf("provider credential leaked into runtime environment: %s=%s", env.Name, env.Value)
 		}
+		if want, ok := queryLimits[env.Name]; ok {
+			if env.Value != want {
+				t.Fatalf("%s = %q, want %q", env.Name, env.Value, want)
+			}
+			delete(queryLimits, env.Name)
+		}
+	}
+	if len(queryLimits) != 0 {
+		t.Fatalf("query limit environment variables are missing: %v", queryLimits)
 	}
 	if len(container.Command) != 1 || container.Command[0] != "/runtime" {
 		t.Fatalf("runtime command = %#v", container.Command)
@@ -84,8 +98,13 @@ func TestReconcileResolvesValidConnectionContract(t *testing.T) {
 		deployment.Spec.Template.Spec.Volumes[0].Secret == nil ||
 		deployment.Spec.Template.Spec.Volumes[0].Secret.SecretName != endpoint.Spec.Target.ConnectionSecretRef.Name ||
 		deployment.Spec.Template.Spec.Volumes[1].Secret == nil ||
-		deployment.Spec.Template.Spec.Volumes[1].Secret.SecretName != queryAuthSecretName(endpoint.Name) {
+		deployment.Spec.Template.Spec.Volumes[1].Secret.SecretName != queryAuthSecretName(endpoint.Name) ||
+		deployment.Spec.Template.Spec.Volumes[2].EmptyDir == nil {
 		t.Fatalf("runtime volumes = %#v", deployment.Spec.Template.Spec.Volumes)
+	}
+	spillLimit := deployment.Spec.Template.Spec.Volumes[2].EmptyDir.SizeLimit
+	if spillLimit == nil || spillLimit.Value() != 4*1024*1024*1024 {
+		t.Fatalf("spill size limit = %v", spillLimit)
 	}
 	authSecret := &corev1.Secret{}
 	if err := kubeClient.Get(context.Background(), types.NamespacedName{

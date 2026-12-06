@@ -209,12 +209,36 @@ spec:
                     maximum: 1000
                     minimum: 1
                     type: integer
+                  maxMemoryBytes:
+                    default: 536870912
+                    description: MaxMemoryBytes bounds the DuckDB process memory used
+                      by queries.
+                    format: int64
+                    maximum: 68719476736
+                    minimum: 1048576
+                    type: integer
+                  maxResultBytes:
+                    default: 4194304
+                    description: MaxResultBytes bounds the encoded JSON result returned
+                      to a client.
+                    format: int64
+                    maximum: 8388608
+                    minimum: 1024
+                    type: integer
                   maxResultRows:
                     default: 1000
                     description: MaxResultRows bounds one query result.
                     format: int64
                     maximum: 1000000
                     minimum: 1
+                    type: integer
+                  maxSpillBytes:
+                    default: 4294967296
+                    description: MaxSpillBytes bounds DuckDB temp/spill storage for
+                      one endpoint replica.
+                    format: int64
+                    maximum: 107374182400
+                    minimum: 1048576
                     type: integer
                   timeout:
                     default: 30s

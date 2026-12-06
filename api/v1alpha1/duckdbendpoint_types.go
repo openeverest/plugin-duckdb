@@ -84,6 +84,24 @@ type QueryLimits struct {
 	// +kubebuilder:validation:Maximum=1000000
 	MaxResultRows int64 `json:"maxResultRows,omitempty"`
 
+	// MaxResultBytes bounds the encoded JSON result returned to a client.
+	// +kubebuilder:default=4194304
+	// +kubebuilder:validation:Minimum=1024
+	// +kubebuilder:validation:Maximum=8388608
+	MaxResultBytes int64 `json:"maxResultBytes,omitempty"`
+
+	// MaxMemoryBytes bounds the DuckDB process memory used by queries.
+	// +kubebuilder:default=536870912
+	// +kubebuilder:validation:Minimum=1048576
+	// +kubebuilder:validation:Maximum=68719476736
+	MaxMemoryBytes int64 `json:"maxMemoryBytes,omitempty"`
+
+	// MaxSpillBytes bounds DuckDB temp/spill storage for one endpoint replica.
+	// +kubebuilder:default=4294967296
+	// +kubebuilder:validation:Minimum=1048576
+	// +kubebuilder:validation:Maximum=107374182400
+	MaxSpillBytes int64 `json:"maxSpillBytes,omitempty"`
+
 	// MaxConcurrent is the per-replica in-flight query bound.
 	// +kubebuilder:default=4
 	// +kubebuilder:validation:Minimum=1

@@ -33,11 +33,13 @@ var (
 )
 
 type Request struct {
+	ID         string `json:"id,omitempty"`
 	SQL        string `json:"sql"`
 	Parameters []any  `json:"parameters,omitempty"`
 }
 
 type Result struct {
+	QueryID   string           `json:"queryId"`
 	Columns   []string         `json:"columns"`
 	Rows      []map[string]any `json:"rows"`
 	RowCount  int              `json:"rowCount"`
@@ -49,10 +51,12 @@ type Executor interface {
 }
 
 type RunnerConfig struct {
-	DuckDBPath    string
-	StartupSQL    string
-	ReadOnly      bool
-	MaxResultRows int64
+	DuckDBPath     string
+	StartupSQL     string
+	ReadOnly       bool
+	MaxResultRows  int64
+	MaxMemoryBytes int64
+	MaxSpillBytes  int64
 }
 
 type Runner struct {
@@ -88,6 +92,12 @@ func NewRunner(config RunnerConfig) (*Runner, error) {
 	}
 	if config.MaxResultRows <= 0 {
 		return nil, fmt.Errorf("max result rows must be positive")
+	}
+	if config.MaxMemoryBytes <= 0 {
+		return nil, fmt.Errorf("max memory bytes must be positive")
+	}
+	if config.MaxSpillBytes <= 0 {
+		return nil, fmt.Errorf("max spill bytes must be positive")
 	}
 	runner := &Runner{config: config}
 	if err := runner.restart(); err != nil {
@@ -161,12 +171,12 @@ func (r *Runner) restartLocked() error {
 	}
 	r.process = process
 
-	startup := strings.TrimSpace(r.config.StartupSQL)
-	if startup != "" {
-		startup = ensureStatement(startup) + "\n" + runtimeLockdownSQL
-	} else {
-		startup = runtimeLockdownSQL
+	startup := resourceLimitSQL(r.config.MaxMemoryBytes, r.config.MaxSpillBytes)
+	adapterStartup := strings.TrimSpace(r.config.StartupSQL)
+	if adapterStartup != "" {
+		startup += "\n" + ensureStatement(adapterStartup)
 	}
+	startup += "\n" + runtimeLockdownSQL
 	lines, err := r.runProcess(context.Background(), process, startup)
 	if err == nil {
 		for _, line := range lines {
@@ -437,6 +447,14 @@ func ensureStatement(script string) string {
 		script += ";"
 	}
 	return script
+}
+
+func resourceLimitSQL(maxMemoryBytes, maxSpillBytes int64) string {
+	return fmt.Sprintf(
+		"SET memory_limit = '%dB';\nSET max_temp_directory_size = '%dB';",
+		maxMemoryBytes,
+		maxSpillBytes,
+	)
 }
 
 func isDuckDBError(line string) bool {

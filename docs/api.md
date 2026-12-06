@@ -14,7 +14,8 @@
 - `spec.replicas` is a fixed endpoint worker count, defaulting to `1`.
 - `spec.runtime.version` may pin the expected DuckDB version.
 - `spec.runtime.image` may override the endpoint runtime image.
-- `spec.query` declares transport-neutral timeout and result bounds.
+- `spec.query` declares transport-neutral timeout, row/byte, memory, spill, and
+  concurrency bounds.
 - `spec.exposure` declares an internal query endpoint; public exposure is
   intentionally deferred.
 
@@ -35,13 +36,14 @@ POST /api/v1/query
 Authorization: Bearer <token>
 Content-Type: application/json
 
-{"sql":"SELECT $1 AS value","parameters":[42]}
+{"id":"report-42","sql":"SELECT $1 AS value","parameters":[42]}
 ```
 
 Successful responses contain ordered column names and JSON rows:
 
 ```json
 {
+  "queryId": "report-42",
   "columns": ["value"],
   "rows": [{"value": 42}],
   "rowCount": 1,
@@ -49,11 +51,44 @@ Successful responses contain ordered column names and JSON rows:
 }
 ```
 
+`id` is optional, but clients that need to observe or cancel a running request
+should generate a stable value containing only letters, numbers, hyphens, or
+underscores. The server generates one when omitted.
+
 The server caps request size, wraps row-producing queries in prepared
 statements, applies the CRD row limit plus one-row truncation detection, and
-uses the configured wall-clock timeout. `ReadOnly` endpoints execute queries in
-a DuckDB read-only transaction. One long-lived DuckDB process is reused for
-that replica's queries; cancellation terminates and recreates the session.
+uses the configured wall-clock timeout and encoded response-byte limit.
+`ReadOnly` endpoints execute queries in a DuckDB read-only transaction. One
+long-lived DuckDB process is reused for that replica's queries; cancellation
+terminates and recreates the session.
+
+DuckDB is configured with the endpoint's `maxMemoryBytes` and
+`maxSpillBytes`. The latter also becomes the size limit of the replica's
+temporary `emptyDir`, so spill cannot consume unbounded node-local storage.
+
+## Query status and cancellation
+
+Query state is available while the POST is running and for a bounded retention
+window after it completes:
+
+```http
+GET /api/v1/queries/report-42
+Authorization: Bearer <token>
+```
+
+The state is `running`, `canceling`, `succeeded`, `canceled`, `timed_out`, or
+`failed`. Terminal records include timestamps, duration, and either the bounded
+result or a stable error object. Query records do not store SQL or parameters.
+
+An in-flight query with a known ID can be canceled from another request:
+
+```http
+DELETE /api/v1/queries/report-42
+Authorization: Bearer <token>
+```
+
+Cancellation is accepted while active. The original POST completes with a
+`query_canceled` error when the endpoint observes the cancellation.
 
 Stable statuses are:
 
@@ -63,8 +98,10 @@ Stable statuses are:
 | `400` | Invalid JSON shape or missing SQL |
 | `401` | Missing or invalid bearer token |
 | `413` | Request exceeds 1 MiB |
-| `422` | DuckDB rejected the SQL or a parameter |
+| `422` | DuckDB rejected the SQL/parameter or the result byte limit was exceeded |
 | `429` | Endpoint concurrency bound reached |
+| `404` | Query status record is unknown or expired |
+| `409` | Query ID conflict, completed-query cancel, or explicit cancellation |
 | `504` | Query timeout |
 | `503` | DuckDB process unavailable |
 

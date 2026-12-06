@@ -12,14 +12,20 @@ import (
 	"time"
 )
 
-const maxRequestBody = 1024 * 1024
+const (
+	maxRequestBody = 1024 * 1024
+	maxQueryID     = 64
+)
+
+var errExplicitCancel = errors.New("query explicitly canceled")
 
 type ServerConfig struct {
-	Executor      Executor
-	Token         string
-	Timeout       time.Duration
-	MaxRows       int64
-	MaxConcurrent int
+	Executor       Executor
+	Token          string
+	Timeout        time.Duration
+	MaxRows        int64
+	MaxResultBytes int64
+	MaxConcurrent  int
 }
 
 type apiError struct {
@@ -32,8 +38,9 @@ type errorBody struct {
 }
 
 type queryServer struct {
-	config ServerConfig
-	permit chan struct{}
+	config  ServerConfig
+	permit  chan struct{}
+	queries *queryRegistry
 }
 
 func NewHandler(config ServerConfig) (http.Handler, error) {
@@ -49,14 +56,22 @@ func NewHandler(config ServerConfig) (http.Handler, error) {
 	if config.MaxRows <= 0 {
 		return nil, fmt.Errorf("max result rows must be positive")
 	}
+	if config.MaxResultBytes <= 0 {
+		return nil, fmt.Errorf("max result bytes must be positive")
+	}
 	if config.MaxConcurrent <= 0 {
 		return nil, fmt.Errorf("max concurrent queries must be positive")
 	}
 	server := &queryServer{
-		config: config,
-		permit: make(chan struct{}, config.MaxConcurrent),
+		config:  config,
+		permit:  make(chan struct{}, config.MaxConcurrent),
+		queries: newQueryRegistry(),
 	}
-	return server.authenticate(http.HandlerFunc(server.query)), nil
+	mux := http.NewServeMux()
+	mux.Handle("POST /api/v1/query", http.HandlerFunc(server.query))
+	mux.Handle("GET /api/v1/queries/{id}", http.HandlerFunc(server.queryStatus))
+	mux.Handle("DELETE /api/v1/queries/{id}", http.HandlerFunc(server.cancelQuery))
+	return server.authenticate(mux), nil
 }
 
 func (s *queryServer) authenticate(next http.Handler) http.Handler {
@@ -73,12 +88,6 @@ func (s *queryServer) authenticate(next http.Handler) http.Handler {
 }
 
 func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
-	if !acquire(s.permit) {
-		writeError(w, http.StatusTooManyRequests, "too_many_requests", "query concurrency limit reached")
-		return
-	}
-	defer release(s.permit)
-
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
 	decoder := json.NewDecoder(r.Body)
 	decoder.UseNumber()
@@ -101,26 +110,58 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "sql is required")
 		return
 	}
+	queryID, err := normalizeQueryID(request.ID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if !acquire(s.permit) {
+		writeError(w, http.StatusTooManyRequests, "too_many_requests", "query concurrency limit reached")
+		return
+	}
+	defer release(s.permit)
 
-	ctx, cancel := context.WithTimeout(r.Context(), s.config.Timeout)
-	defer cancel()
+	cancelContext, cancelCause := context.WithCancelCause(r.Context())
+	ctx, cancelTimeout := context.WithTimeout(cancelContext, s.config.Timeout)
+	defer cancelTimeout()
+	defer cancelCause(nil)
+	if !s.queries.start(queryID, cancelCause) {
+		writeError(w, http.StatusConflict, "query_id_conflict", "query id is already in use")
+		return
+	}
 	result, err := s.config.Executor.Execute(ctx, request)
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrCanceled):
 			if r.Context().Err() != nil {
+				s.queries.finish(queryID, QueryStateCanceled, nil,
+					&errorBody{Code: "query_canceled", Message: "query client disconnected"})
 				return
 			}
-			writeError(w, http.StatusGatewayTimeout, "query_timeout", "query exceeded the configured timeout")
+			if errors.Is(context.Cause(ctx), errExplicitCancel) {
+				queryErr := &errorBody{Code: "query_canceled", Message: "query was canceled"}
+				s.queries.finish(queryID, QueryStateCanceled, nil, queryErr)
+				writeQueryError(w, http.StatusConflict, queryID, queryErr)
+				return
+			}
+			queryErr := &errorBody{Code: "query_timeout", Message: "query exceeded the configured timeout"}
+			s.queries.finish(queryID, QueryStateTimedOut, nil, queryErr)
+			writeQueryError(w, http.StatusGatewayTimeout, queryID, queryErr)
 		case errors.Is(err, ErrUnavailable):
-			writeError(w, http.StatusServiceUnavailable, "runtime_unavailable", "query runtime is unavailable")
+			queryErr := &errorBody{Code: "runtime_unavailable", Message: "query runtime is unavailable"}
+			s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
+			writeQueryError(w, http.StatusServiceUnavailable, queryID, queryErr)
 		default:
 			var executionError *ExecutionError
 			if errors.As(err, &executionError) {
-				writeError(w, http.StatusUnprocessableEntity, "query_failed", executionError.Message)
+				queryErr := &errorBody{Code: "query_failed", Message: executionError.Message}
+				s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
+				writeQueryError(w, http.StatusUnprocessableEntity, queryID, queryErr)
 				return
 			}
-			writeError(w, http.StatusInternalServerError, "query_failed", "query execution failed")
+			queryErr := &errorBody{Code: "query_failed", Message: "query execution failed"}
+			s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
+			writeQueryError(w, http.StatusInternalServerError, queryID, queryErr)
 		}
 		return
 	}
@@ -129,7 +170,44 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 		result.RowCount = len(result.Rows)
 		result.Truncated = true
 	}
+	result.QueryID = queryID
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		queryErr := &errorBody{Code: "query_failed", Message: "query result could not be encoded"}
+		s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
+		writeQueryError(w, http.StatusInternalServerError, queryID, queryErr)
+		return
+	}
+	if int64(len(encoded)) > s.config.MaxResultBytes {
+		queryErr := &errorBody{Code: "result_too_large", Message: "query result exceeds the configured byte limit"}
+		s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
+		writeQueryError(w, http.StatusUnprocessableEntity, queryID, queryErr)
+		return
+	}
+	s.queries.finish(queryID, QueryStateSucceeded, &result, nil)
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *queryServer) queryStatus(w http.ResponseWriter, r *http.Request) {
+	status, ok := s.queries.get(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "query_not_found", "query does not exist or has expired")
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *queryServer) cancelQuery(w http.ResponseWriter, r *http.Request) {
+	status, ok := s.queries.cancel(r.PathValue("id"), errExplicitCancel)
+	if !ok {
+		writeError(w, http.StatusNotFound, "query_not_found", "query does not exist or has expired")
+		return
+	}
+	if queryStateTerminal(status.State) {
+		writeError(w, http.StatusConflict, "query_not_active", "query is already complete")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, status)
 }
 
 func acquire(permit chan struct{}) bool {
@@ -149,8 +227,39 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, apiError{Error: errorBody{Code: code, Message: message}})
 }
 
+func writeQueryError(w http.ResponseWriter, status int, queryID string, body *errorBody) {
+	writeJSON(w, status, struct {
+		QueryID string    `json:"queryId"`
+		Error   errorBody `json:"error"`
+	}{QueryID: queryID, Error: *body})
+}
+
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+func normalizeQueryID(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		marker, err := randomMarker()
+		if err != nil {
+			return "", fmt.Errorf("generate query id: %w", err)
+		}
+		return marker, nil
+	}
+	if len(value) > maxQueryID {
+		return "", fmt.Errorf("query id exceeds %d characters", maxQueryID)
+	}
+	for _, r := range value {
+		if r >= 'a' && r <= 'z' ||
+			r >= 'A' && r <= 'Z' ||
+			r >= '0' && r <= '9' ||
+			r == '-' || r == '_' {
+			continue
+		}
+		return "", fmt.Errorf("query id may contain only letters, numbers, hyphens, and underscores")
+	}
+	return value, nil
 }
