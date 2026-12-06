@@ -168,6 +168,10 @@ type DuckDBEndpointStatus struct {
 	// Endpoint is the internal address once a workload exists.
 	Endpoint string `json:"endpoint,omitempty"`
 
+	// QuerySecretRef names the endpoint-owned Secret containing the query token.
+	// The backend uses the reference instead of inferring controller naming.
+	QuerySecretRef *corev1.LocalObjectReference `json:"querySecretRef,omitempty"`
+
 	// ReadyReplicas mirrors the managed endpoint rollout.
 	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
 

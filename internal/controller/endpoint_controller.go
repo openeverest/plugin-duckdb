@@ -147,6 +147,9 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		Message:            fmt.Sprintf("connection Secret %q satisfies the %s contract", secret.Name, resolved.ContractVersion),
 	})
 	endpoint.Status.Endpoint = endpointAddress(endpoint)
+	endpoint.Status.QuerySecretRef = &corev1.LocalObjectReference{
+		Name: queryAuthSecretName(endpoint.Name),
+	}
 	endpoint.Status.ReadyReplicas = deployment.Status.ReadyReplicas
 	rolloutObserved := deployment.Status.ObservedGeneration >= deployment.Generation
 	ready := rolloutObserved && deployment.Status.ReadyReplicas >= desiredReplicas(endpoint)
@@ -258,6 +261,7 @@ func (r *EndpointReconciler) recordFailure(endpoint *duckdbv1alpha1.DuckDBEndpoi
 	endpoint.Status.ObservedGeneration = endpoint.Generation
 	endpoint.Status.ResolvedTarget = nil
 	endpoint.Status.Endpoint = ""
+	endpoint.Status.QuerySecretRef = nil
 	endpoint.Status.ReadyReplicas = 0
 	meta.SetStatusCondition(&endpoint.Status.Conditions, metav1.Condition{
 		Type:               conditionTargetResolved,
@@ -287,6 +291,10 @@ func (r *EndpointReconciler) rejectTargetChange(
 	endpoint.Status.ObservedGeneration = endpoint.Generation
 	endpoint.Status.ResolvedTarget = original.Status.ResolvedTarget.DeepCopy()
 	endpoint.Status.Endpoint = original.Status.Endpoint
+	if original.Status.QuerySecretRef != nil {
+		ref := *original.Status.QuerySecretRef
+		endpoint.Status.QuerySecretRef = &ref
+	}
 	endpoint.Status.ReadyReplicas = original.Status.ReadyReplicas
 	meta.SetStatusCondition(&endpoint.Status.Conditions, metav1.Condition{
 		Type:               conditionTargetResolved,

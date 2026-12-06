@@ -19,6 +19,8 @@ openeverest:
   enabled: false
   displayName: DuckDB
   description: Manage DuckDB query endpoints
+  apiURL: ""
+  clusterName: main
   compatibleHostVersions: ">=2.0.0 <3.0.0"
   compatibleUiContractVersions: ">=18.0.0 <19.0.0"
   service:

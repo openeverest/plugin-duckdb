@@ -69,6 +69,8 @@ The referenced Secret is described in
 [docs/connection-contract.md](docs/connection-contract.md). The `ducklake`
 adapter consumes the provider's published OpenEverest connection Secret and
 rolls endpoint workers when its scoped credentials or contract revision change.
+See [OpenEverest adapter](docs/openeverest.md) for endpoint discovery,
+authorization, and query proxy behavior.
 
 The endpoint query token is stored in the endpoint-owned Secret
 `<endpoint>-duckdb-auth` under key `token`. Retrieve it only through a

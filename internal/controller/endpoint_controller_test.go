@@ -51,6 +51,10 @@ func TestReconcileResolvesValidConnectionContract(t *testing.T) {
 	if updated.Status.Endpoint != "analytics-duckdb.data.svc:8080" {
 		t.Fatalf("endpoint = %q", updated.Status.Endpoint)
 	}
+	if updated.Status.QuerySecretRef == nil ||
+		updated.Status.QuerySecretRef.Name != queryAuthSecretName(endpoint.Name) {
+		t.Fatalf("query Secret ref = %#v", updated.Status.QuerySecretRef)
+	}
 
 	deployment := &appsv1.Deployment{}
 	if err := kubeClient.Get(context.Background(), deploymentKey(endpoint), deployment); err != nil {

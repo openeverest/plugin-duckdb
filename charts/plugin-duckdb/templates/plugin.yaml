@@ -27,5 +27,9 @@ spec:
       port: {{ .Values.openeverest.service.port }}
   permissions:
     - verb: read
-      resource: database-clusters
+      resource: namespaces
+    - verb: read
+      resource: instances
+    - verb: read-connection
+      resource: instances
 {{- end }}

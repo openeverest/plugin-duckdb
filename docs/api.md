@@ -112,6 +112,7 @@ Status contains:
 - `observedGeneration`;
 - `resolvedTarget` (`type`, DuckDB version, revision, and capabilities only);
 - endpoint address and ready replica information when available;
+- the endpoint-owned query Secret reference, without its value;
 - standard Kubernetes conditions.
 
 The `Ready` condition reflects the endpoint Deployment rollout. A resolved
