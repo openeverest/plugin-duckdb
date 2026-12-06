@@ -38,6 +38,146 @@ func TestResolveGenericConnection(t *testing.T) {
 	}
 }
 
+func TestResolveAllowsCredentialsOutsideStartupSQLLiterals(t *testing.T) {
+	secret := testSecret()
+	secret.Data["catalogPassword"] = []byte("ducklake")
+	secret.Data["storageAccessKeyId"] = []byte("lake")
+	secret.Data["storageSecretAccess"] = []byte("secret")
+	secret.Data["apiToken"] = []byte("catalog_password")
+	secret.Data["privateKey"] = []byte("lakes")
+	secret.Data["startupSQL"] = []byte(`LOAD ducklake;
+SET VARIABLE catalog_password = (SELECT trim(content) FROM read_text('/var/run/plugin-duckdb/connection/catalogPassword'));
+-- secret
+/* lake
+   ducklake */
+CREATE SECRET storage_secret (KEY_ID getvariable('catalog_password'));
+SELECT 'lake\s';
+`)
+
+	if _, err := Resolve(secret, testEndpoint()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResolveRejectsCredentialsInStartupSQLLiterals(t *testing.T) {
+	tests := []struct {
+		name  string
+		key   string
+		value string
+		sql   string
+	}{
+		{
+			name:  "single quoted",
+			key:   "storageAccessKeyId",
+			value: "ducklake",
+			sql:   "CREATE SECRET lake (TYPE s3, KEY_ID 'ducklake');",
+		},
+		{
+			name:  "escaped single quote",
+			key:   "catalogPassword",
+			value: "lake's",
+			sql:   "CREATE SECRET catalog (TYPE postgres, PASSWORD 'lake''s');",
+		},
+		{
+			name:  "dollar quoted",
+			key:   "storageSecretAccess",
+			value: "secret",
+			sql:   "SELECT $$secret$$;",
+		},
+		{
+			name:  "escaped backslash literal",
+			key:   "catalogPassword",
+			value: "lake's",
+			sql:   `SELECT E'lake\'s';`,
+		},
+		{
+			name:  "numeric",
+			key:   "apiToken",
+			value: "12345",
+			sql:   "SET variable token = 12345;",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			secret := testSecret()
+			secret.Data[tt.key] = []byte(tt.value)
+			secret.Data["startupSQL"] = []byte(tt.sql)
+
+			_, err := Resolve(secret, testEndpoint())
+			if err == nil || !strings.Contains(err.Error(), `startup SQL contains credential field "`+tt.key+`"`) {
+				t.Fatalf("error = %v", err)
+			}
+		})
+	}
+}
+
+func TestRegistryValidatesStartupSQLBeforeCustomAdapter(t *testing.T) {
+	registry, err := NewRegistry(testPassthroughAdapter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := testSecret()
+	secret.Data["catalogPassword"] = []byte("ducklake")
+	secret.Data["startupSQL"] = []byte("SELECT 'ducklake';")
+
+	_, err = registry.Resolve("passthrough", secret, testEndpoint())
+	if err == nil || !strings.Contains(err.Error(), `startup SQL contains credential field "catalogPassword"`) {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestRegistryValidatesCustomAdapterGeneratedStartupSQL(t *testing.T) {
+	registry, err := NewRegistry(testGeneratedSQLAdapter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := testSecret()
+	secret.Data["catalogPassword"] = []byte("ducklake")
+
+	_, err = registry.Resolve("generated", secret, testEndpoint())
+	if err == nil || !strings.Contains(err.Error(), `startup SQL contains credential field "catalogPassword"`) {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestResolveAllowsNonCredentialValuesInStartupSQLLiterals(t *testing.T) {
+	secret := testSecret()
+	secret.Data["dataPath"] = []byte("s3://analytics/lake")
+	secret.Data["startupSQL"] = []byte("ATTACH 's3://analytics/lake';")
+
+	if _, err := Resolve(secret, testEndpoint()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type testPassthroughAdapter struct{}
+
+func (testPassthroughAdapter) Name() string {
+	return "passthrough"
+}
+
+func (testPassthroughAdapter) Resolve(
+	_ *corev1.Secret,
+	_ *duckdbv1alpha1.DuckDBEndpoint,
+) (ResolvedConnection, error) {
+	return ResolvedConnection{}, nil
+}
+
+type testGeneratedSQLAdapter struct{}
+
+func (testGeneratedSQLAdapter) Name() string {
+	return "generated"
+}
+
+func (testGeneratedSQLAdapter) Resolve(
+	_ *corev1.Secret,
+	_ *duckdbv1alpha1.DuckDBEndpoint,
+) (ResolvedConnection, error) {
+	return ResolvedConnection{
+		Startup: StartupConfig{SQL: "SELECT 'ducklake';"},
+	}, nil
+}
+
 func TestRegistryRejectsUnknownAdapter(t *testing.T) {
 	_, err := DefaultRegistry().Resolve("ducklake", testSecret(), testEndpoint())
 	var unknown UnknownAdapterError

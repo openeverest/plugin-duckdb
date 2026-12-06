@@ -78,7 +78,18 @@ func (r *Registry) Resolve(
 	if !ok {
 		return ResolvedConnection{}, UnknownAdapterError{Name: name}
 	}
-	return adapter.Resolve(secret, endpoint)
+	if _, err := validateStartupSQL(secret); err != nil {
+		return ResolvedConnection{}, err
+	}
+	resolved, err := adapter.Resolve(secret, endpoint)
+	if err != nil {
+		return ResolvedConnection{}, err
+	}
+	resolved.Startup.SQL, err = validateStartupSQLText(resolved.Startup.SQL, secret)
+	if err != nil {
+		return ResolvedConnection{}, err
+	}
+	return resolved, nil
 }
 
 func (r *Registry) Has(name string) bool {
@@ -107,19 +118,9 @@ func (GenericAdapter) Resolve(
 	if err != nil {
 		return ResolvedConnection{}, err
 	}
-	startupSQL := strings.TrimSpace(string(secret.Data[keyStartupSQL]))
-	if len(startupSQL) > maxStartupSQLLen {
-		return ResolvedConnection{}, fmt.Errorf(
-			"connection Secret %q startup SQL exceeds %d bytes",
-			secret.Name,
-			maxStartupSQLLen,
-		)
-	}
-	if strings.IndexByte(startupSQL, 0) >= 0 {
-		return ResolvedConnection{}, fmt.Errorf(
-			"connection Secret %q startup SQL contains a NUL byte",
-			secret.Name,
-		)
+	startupSQL, err := validateStartupSQL(secret)
+	if err != nil {
+		return ResolvedConnection{}, err
 	}
 	resolved.Startup.SQL = startupSQL
 	resolved.SecretMount.Name = secret.Name
