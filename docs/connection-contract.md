@@ -62,18 +62,25 @@ stringData:
 6. A future adapter may add an adapter-specific version check but cannot weaken
    the common envelope.
 7. Rotation is represented by a changed `revision` or Secret resource version.
-   Runtime rollout behavior is defined in Phase 4.
+   The controller rolls endpoint workers when either published revision
+   changes or the watched Secret resource changes.
 
 ## DuckLake compatibility
 
-The DuckLake adapter will map the provider's published `Instance` connection
-Secret into this envelope. Provider-specific keys such as catalog and storage
-credentials are adapter data and are not modeled in the endpoint API.
+The `ducklake` adapter consumes the provider's published OpenEverest connection
+Secret. It validates the common envelope, provider connection type, catalog and
+storage keys, canonical `startupSQL`/`attachSpec`, and the latest verified
+health snapshot before mounting the Secret read-only into the endpoint Pod.
 
-The existing DuckLake prototype may publish its type through OpenEverest's
-connection-details envelope rather than every internal Secret. Phase 2 must
-therefore resolve the consumer-facing Secret, not infer CNPG or BackupStorage
-resources.
+Consumers never infer CNPG, BackupStorage, or provider-owned resource names.
+Connection Secret updates trigger a Deployment rollout through the observed
+Secret resource version, so catalog/object credentials and extension startup
+remain reloadable without copying them into the endpoint CR or status. The
+runtime drains HTTP requests for up to 20 seconds during rollout and cancels
+any request that exceeds that shutdown window. If a changed contract is
+malformed or incompatible, the controller leaves the last-known-good workload
+running, reports a failed target condition, and waits for a corrected Secret or
+endpoint spec before changing the workers.
 
 ## Evolution
 

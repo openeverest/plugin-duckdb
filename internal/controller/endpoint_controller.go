@@ -70,8 +70,10 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		if adapter == "" {
 			adapter = connection.DefaultAdapter
 		}
-		r.recordFailure(endpoint, reasonUnsupportedAdapter, fmt.Sprintf("adapter %q is not available", adapter))
-		if err := r.deleteManagedWorkloads(ctx, endpoint); err != nil {
+		message := fmt.Sprintf("adapter %q is not available", adapter)
+		if err := r.rejectTargetChange(
+			ctx, endpoint, original, reasonUnsupportedAdapter, message,
+		); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, r.statusPatch(ctx, original, endpoint)
@@ -82,8 +84,10 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	err := r.Get(ctx, types.NamespacedName{Namespace: endpoint.Namespace, Name: secretName}, secret)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			r.recordFailure(endpoint, reasonSecretNotFound, fmt.Sprintf("connection Secret %q was not found", secretName))
-			if err := r.deleteManagedWorkloads(ctx, endpoint); err != nil {
+			message := fmt.Sprintf("connection Secret %q was not found", secretName)
+			if err := r.rejectTargetChange(
+				ctx, endpoint, original, reasonSecretNotFound, message,
+			); err != nil {
 				return ctrl.Result{}, err
 			}
 			return ctrl.Result{RequeueAfter: 30 * time.Second}, r.statusPatch(ctx, original, endpoint)
@@ -98,9 +102,10 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		if errors.As(err, &unknownAdapter) {
 			reason = reasonUnsupportedAdapter
 		}
-		r.recordFailure(endpoint, reason, err.Error())
-		if deleteErr := r.deleteManagedWorkloads(ctx, endpoint); deleteErr != nil {
-			return ctrl.Result{}, deleteErr
+		if rejectErr := r.rejectTargetChange(
+			ctx, endpoint, original, reason, err.Error(),
+		); rejectErr != nil {
+			return ctrl.Result{}, rejectErr
 		}
 		if r.Recorder != nil {
 			r.Recorder.Event(endpoint, corev1.EventTypeWarning, reason, err.Error())
@@ -110,9 +115,10 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 
 	runtimeConfig, err := duckruntime.Resolve(endpoint, resolved, r.DefaultRuntimeImage)
 	if err != nil {
-		r.recordFailure(endpoint, reasonUnsupportedRuntime, err.Error())
-		if deleteErr := r.deleteManagedWorkloads(ctx, endpoint); deleteErr != nil {
-			return ctrl.Result{}, deleteErr
+		if rejectErr := r.rejectTargetChange(
+			ctx, endpoint, original, reasonUnsupportedRuntime, err.Error(),
+		); rejectErr != nil {
+			return ctrl.Result{}, rejectErr
 		}
 		if r.Recorder != nil {
 			r.Recorder.Event(endpoint, corev1.EventTypeWarning, reasonUnsupportedRuntime, err.Error())
@@ -267,6 +273,36 @@ func (r *EndpointReconciler) recordFailure(endpoint *duckdbv1alpha1.DuckDBEndpoi
 		Reason:             reason,
 		Message:            message,
 	})
+}
+
+func (r *EndpointReconciler) rejectTargetChange(
+	ctx context.Context,
+	endpoint, original *duckdbv1alpha1.DuckDBEndpoint,
+	reason, message string,
+) error {
+	if original.Status.ResolvedTarget == nil {
+		r.recordFailure(endpoint, reason, message)
+		return r.deleteManagedWorkloads(ctx, endpoint)
+	}
+	endpoint.Status.ObservedGeneration = endpoint.Generation
+	endpoint.Status.ResolvedTarget = original.Status.ResolvedTarget.DeepCopy()
+	endpoint.Status.Endpoint = original.Status.Endpoint
+	endpoint.Status.ReadyReplicas = original.Status.ReadyReplicas
+	meta.SetStatusCondition(&endpoint.Status.Conditions, metav1.Condition{
+		Type:               conditionTargetResolved,
+		Status:             metav1.ConditionFalse,
+		ObservedGeneration: endpoint.Generation,
+		Reason:             reason,
+		Message:            message + "; retaining the last-known-good workload",
+	})
+	meta.SetStatusCondition(&endpoint.Status.Conditions, metav1.Condition{
+		Type:               conditionReady,
+		Status:             metav1.ConditionFalse,
+		ObservedGeneration: endpoint.Generation,
+		Reason:             reason,
+		Message:            "last-known-good endpoint retained; target update was rejected",
+	})
+	return nil
 }
 
 func (r *EndpointReconciler) statusPatch(

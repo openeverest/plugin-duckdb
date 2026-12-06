@@ -88,6 +88,10 @@ func Resolve(
 	if maxQueries == 0 {
 		maxQueries = 4
 	}
+	secretRevision := resolved.SecretResourceVersion
+	if resolved.Revision != "" {
+		secretRevision = resolved.Revision + "@" + secretRevision
+	}
 
 	return Config{
 		Image:           image,
@@ -101,6 +105,6 @@ func Resolve(
 		MaxQueries:      maxQueries,
 		StartupSQL:      resolved.Startup.SQL,
 		SecretMountName: resolved.SecretMount.Name,
-		SecretRevision:  resolved.SecretResourceVersion,
+		SecretRevision:  secretRevision,
 	}, nil
 }

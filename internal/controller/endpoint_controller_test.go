@@ -7,7 +7,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -262,7 +261,75 @@ func TestReconcileUpdatesEndpointWorkload(t *testing.T) {
 	}
 }
 
-func TestReconcileDeletesWorkloadsForInvalidContract(t *testing.T) {
+func TestReconcileRollsWorkloadForConnectionSecretRotation(t *testing.T) {
+	endpoint, secret := testObjects()
+	secret.ResourceVersion = "1"
+	secret.Data["startupSQL"] = []byte("SELECT 1;")
+	secret.Data["revision"] = []byte("r1")
+	reconciler, kubeClient := testReconciler(t, endpoint, secret)
+	request := ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: endpoint.Name, Namespace: endpoint.Namespace},
+	}
+	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	deployment := &appsv1.Deployment{}
+	if err := kubeClient.Get(context.Background(), deploymentKey(endpoint), deployment); err != nil {
+		t.Fatal(err)
+	}
+	originalRevision := deployment.Spec.Template.Annotations["duckdb.openeverest.io/connection-revision"]
+
+	updatedSecret := &corev1.Secret{}
+	if err := kubeClient.Get(context.Background(), client.ObjectKeyFromObject(secret), updatedSecret); err != nil {
+		t.Fatal(err)
+	}
+	updatedSecret.Data["startupSQL"] = []byte("SELECT 2;")
+	updatedSecret.Data["revision"] = []byte("r2")
+	if err := kubeClient.Update(context.Background(), updatedSecret); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	rotatedSecret := &corev1.Secret{}
+	if err := kubeClient.Get(context.Background(), client.ObjectKeyFromObject(secret), rotatedSecret); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := kubeClient.Get(context.Background(), deploymentKey(endpoint), deployment); err != nil {
+		t.Fatal(err)
+	}
+	rotatedRevision := deployment.Spec.Template.Annotations["duckdb.openeverest.io/connection-revision"]
+	if rotatedRevision == originalRevision ||
+		rotatedRevision != "r2@"+rotatedSecret.ResourceVersion {
+		t.Fatalf("connection rollout revision = %q, original %q", rotatedRevision, originalRevision)
+	}
+	foundStartup := false
+	for _, env := range deployment.Spec.Template.Spec.Containers[0].Env {
+		if env.Name == "DUCKDB_STARTUP_SQL" {
+			foundStartup = true
+			if env.Value != "SELECT 2;" {
+				t.Fatalf("startup SQL = %q", env.Value)
+			}
+		}
+	}
+	if !foundStartup {
+		t.Fatal("startup SQL environment variable is missing")
+	}
+
+	updatedEndpoint := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kubeClient.Get(context.Background(), request.NamespacedName, updatedEndpoint); err != nil {
+		t.Fatal(err)
+	}
+	if updatedEndpoint.Status.ResolvedTarget == nil ||
+		updatedEndpoint.Status.ResolvedTarget.Revision != "r2" ||
+		updatedEndpoint.Status.ResolvedTarget.SecretResourceVersion != rotatedSecret.ResourceVersion {
+		t.Fatalf("resolved target = %#v", updatedEndpoint.Status.ResolvedTarget)
+	}
+}
+
+func TestReconcilePreservesLastKnownGoodWorkloadForInvalidRotation(t *testing.T) {
 	endpoint, secret := testObjects()
 	reconciler, kubeClient := testReconciler(t, endpoint, secret)
 	request := ctrl.Request{
@@ -271,6 +338,11 @@ func TestReconcileDeletesWorkloadsForInvalidContract(t *testing.T) {
 	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
 		t.Fatal(err)
 	}
+	initialDeployment := &appsv1.Deployment{}
+	if err := kubeClient.Get(context.Background(), deploymentKey(endpoint), initialDeployment); err != nil {
+		t.Fatal(err)
+	}
+	initialRevision := initialDeployment.Spec.Template.Annotations["duckdb.openeverest.io/connection-revision"]
 
 	updatedSecret := &corev1.Secret{}
 	if err := kubeClient.Get(context.Background(), types.NamespacedName{
@@ -287,14 +359,15 @@ func TestReconcileDeletesWorkloadsForInvalidContract(t *testing.T) {
 	}
 
 	deployment := &appsv1.Deployment{}
-	err := kubeClient.Get(context.Background(), deploymentKey(endpoint), deployment)
-	if !apierrors.IsNotFound(err) {
-		t.Fatalf("deployment get error = %v", err)
+	if err := kubeClient.Get(context.Background(), deploymentKey(endpoint), deployment); err != nil {
+		t.Fatal(err)
+	}
+	if got := deployment.Spec.Template.Annotations["duckdb.openeverest.io/connection-revision"]; got != initialRevision {
+		t.Fatalf("deployment revision changed from %q to %q", initialRevision, got)
 	}
 	service := &corev1.Service{}
-	err = kubeClient.Get(context.Background(), deploymentKey(endpoint), service)
-	if !apierrors.IsNotFound(err) {
-		t.Fatalf("service get error = %v", err)
+	if err := kubeClient.Get(context.Background(), deploymentKey(endpoint), service); err != nil {
+		t.Fatal(err)
 	}
 	remainingSecret := &corev1.Secret{}
 	if err := kubeClient.Get(context.Background(), types.NamespacedName{
@@ -303,11 +376,21 @@ func TestReconcileDeletesWorkloadsForInvalidContract(t *testing.T) {
 		t.Fatalf("target Secret was removed: %v", err)
 	}
 	authSecret := &corev1.Secret{}
-	err = kubeClient.Get(context.Background(), types.NamespacedName{
+	if err := kubeClient.Get(context.Background(), types.NamespacedName{
 		Name: queryAuthSecretName(endpoint.Name), Namespace: endpoint.Namespace,
-	}, authSecret)
-	if !apierrors.IsNotFound(err) {
-		t.Fatalf("auth Secret get error = %v", err)
+	}, authSecret); err != nil {
+		t.Fatal(err)
+	}
+	updatedEndpoint := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kubeClient.Get(context.Background(), request.NamespacedName, updatedEndpoint); err != nil {
+		t.Fatal(err)
+	}
+	if updatedEndpoint.Status.ResolvedTarget == nil || updatedEndpoint.Status.Endpoint == "" {
+		t.Fatalf("last-known-good target was not retained: %#v", updatedEndpoint.Status)
+	}
+	resolved := meta.FindStatusCondition(updatedEndpoint.Status.Conditions, conditionTargetResolved)
+	if resolved == nil || resolved.Status != metav1.ConditionFalse || resolved.Reason != reasonInvalidContract {
+		t.Fatalf("target resolved condition = %#v", resolved)
 	}
 }
 

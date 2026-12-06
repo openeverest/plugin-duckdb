@@ -7,7 +7,7 @@
 
 ### Core fields
 
-- `spec.target.adapter` names the target adapter. Phase 1 supports `generic`.
+- `spec.target.adapter` names the target adapter: `generic` or `ducklake`.
 - `spec.target.connectionSecretRef` points to the normalized target Secret in
   the same namespace.
 - `spec.accessMode` is `ReadOnly` (default) or `ReadWrite`.

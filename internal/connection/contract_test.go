@@ -150,6 +150,80 @@ func TestResolveAllowsNonCredentialValuesInStartupSQLLiterals(t *testing.T) {
 	}
 }
 
+func TestResolveDuckLakeConnection(t *testing.T) {
+	secret := testDuckLakeSecret()
+	endpoint := testDuckLakeEndpoint()
+
+	resolved, err := Resolve(secret, endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.TargetType != "ducklake" {
+		t.Fatalf("target type = %q", resolved.TargetType)
+	}
+	if resolved.Startup.SQL != string(secret.Data["startupSQL"]) {
+		t.Fatalf("startup SQL = %q", resolved.Startup.SQL)
+	}
+	if resolved.SecretMount.Name != secret.Name {
+		t.Fatalf("Secret mount = %q", resolved.SecretMount.Name)
+	}
+}
+
+func TestResolveDuckLakeRejectsIncompleteOrUnhealthyContract(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*corev1.Secret)
+		want   string
+	}{
+		{
+			name: "missing catalog credential",
+			mutate: func(secret *corev1.Secret) {
+				delete(secret.Data, "catalogPassword")
+			},
+			want: `missing DuckLake key "catalogPassword"`,
+		},
+		{
+			name: "wrong target type",
+			mutate: func(secret *corev1.Secret) {
+				secret.Data["targetType"] = []byte("postgresql")
+			},
+			want: "is not",
+		},
+		{
+			name: "unverified storage",
+			mutate: func(secret *corev1.Secret) {
+				secret.Data["storageReachable"] = []byte("unknown")
+			},
+			want: "storageReachable",
+		},
+		{
+			name: "invalid health timestamp",
+			mutate: func(secret *corev1.Secret) {
+				secret.Data["healthObservedAt"] = []byte("yesterday")
+			},
+			want: "invalid healthObservedAt",
+		},
+		{
+			name: "embedded provider credential",
+			mutate: func(secret *corev1.Secret) {
+				secret.Data["catalogPassword"] = []byte("lake-password")
+				secret.Data["startupSQL"] = []byte("CREATE SECRET catalog (PASSWORD 'lake-password');")
+			},
+			want: "startup SQL contains credential field",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			secret := testDuckLakeSecret()
+			tt.mutate(secret)
+			_, err := Resolve(secret, testDuckLakeEndpoint())
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
 type testPassthroughAdapter struct{}
 
 func (testPassthroughAdapter) Name() string {
@@ -179,7 +253,7 @@ func (testGeneratedSQLAdapter) Resolve(
 }
 
 func TestRegistryRejectsUnknownAdapter(t *testing.T) {
-	_, err := DefaultRegistry().Resolve("ducklake", testSecret(), testEndpoint())
+	_, err := DefaultRegistry().Resolve("unknown", testSecret(), testEndpoint())
 	var unknown UnknownAdapterError
 	if !errors.As(err, &unknown) {
 		t.Fatalf("error = %v, want UnknownAdapterError", err)
@@ -250,6 +324,44 @@ func testSecret() *corev1.Secret {
 			"revision":        []byte("r1"),
 		},
 	}
+}
+
+func testDuckLakeSecret() *corev1.Secret {
+	secret := testSecret()
+	secret.Data = map[string][]byte{
+		"type":                []byte("ducklake"),
+		"contractVersion":     []byte("v1"),
+		"targetType":          []byte("ducklake"),
+		"duckdbVersion":       []byte("1.5.6"),
+		"capabilities":        []byte("read"),
+		"revision":            []byte("lake-r2"),
+		"startupSQL":          []byte("LOAD ducklake;\nCREATE SECRET catalog_secret (TYPE postgres, HOST getvariable('catalog_host'));"),
+		"attachSpec":          []byte("ATTACH 'ducklake:postgres:' AS lake"),
+		"catalogHost":         []byte("catalog.data.svc"),
+		"catalogPort":         []byte("5432"),
+		"catalogDatabase":     []byte("analytics"),
+		"catalogUsername":     []byte("ducklake_role"),
+		"catalogPassword":     []byte("lake-password"),
+		"metadataSchema":      []byte("ducklake_analytics"),
+		"dataPath":            []byte("s3://backups/analytics/"),
+		"storageEndpoint":     []byte("seaweedfs:8333"),
+		"storageBucket":       []byte("backups"),
+		"storagePrefix":       []byte("analytics"),
+		"storageAccessKeyId":  []byte("lake-reader"),
+		"storageSecretAccess": []byte("lake-secret"),
+		"storageUseSSL":       []byte("false"),
+		"storagePathStyle":    []byte("true"),
+		"catalogReachable":    []byte("verified"),
+		"storageReachable":    []byte("verified"),
+		"healthObservedAt":    []byte("2026-12-06T12:00:00Z"),
+	}
+	return secret
+}
+
+func testDuckLakeEndpoint() *duckdbv1alpha1.DuckDBEndpoint {
+	endpoint := testEndpoint()
+	endpoint.Spec.Target.Adapter = "ducklake"
+	return endpoint
 }
 
 func testEndpoint() *duckdbv1alpha1.DuckDBEndpoint {

@@ -279,8 +279,8 @@ spec:
                   adapter:
                     default: generic
                     description: |-
-                      Adapter identifies how the connection Secret is interpreted. The core
-                      currently supports the generic adapter.
+                      Adapter identifies how the connection Secret is interpreted. Supported
+                      adapters are generic and ducklake.
                     maxLength: 63
                     minLength: 1
                     type: string
