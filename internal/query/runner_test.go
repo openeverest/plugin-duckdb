@@ -63,3 +63,18 @@ func TestSanitizeDuckDBError(t *testing.T) {
 		t.Fatalf("sanitized error = %q, want %q", got, want)
 	}
 }
+
+func TestStartupSQLLocksSecretsBeforeAdapterAndFilesystemAfter(t *testing.T) {
+	sql := startupSQL(RunnerConfig{
+		MaxMemoryBytes: 512 * 1024 * 1024,
+		MaxSpillBytes:  4 * 1024 * 1024 * 1024,
+		StartupSQL:     "CREATE SECRET target (TYPE s3, KEY_ID 'redacted');",
+	})
+	secretLock := strings.Index(sql, runtimeSecretLockdownSQL)
+	adapter := strings.Index(sql, "CREATE SECRET target")
+	filesystemLock := strings.Index(sql, runtimeFilesystemLockdownSQL)
+	if secretLock < 0 || adapter < 0 || filesystemLock < 0 ||
+		secretLock >= adapter || adapter >= filesystemLock {
+		t.Fatalf("startup ordering is unsafe: %q", sql)
+	}
+}

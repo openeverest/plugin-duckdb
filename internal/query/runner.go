@@ -19,12 +19,12 @@ import (
 )
 
 const (
-	maxErrorLength     = 4096
-	maxDuckDBOutput    = 8 * 1024 * 1024
-	markerColumn       = "__plugin_duckdb_marker__"
-	runtimeLockdownSQL = "SET disabled_filesystems = 'LocalFileSystem';\n" +
-		"SET allow_persistent_secrets = false;\n" +
+	maxErrorLength           = 4096
+	maxDuckDBOutput          = 8 * 1024 * 1024
+	markerColumn             = "__plugin_duckdb_marker__"
+	runtimeSecretLockdownSQL = "SET allow_persistent_secrets = false;\n" +
 		"SET allow_unredacted_secrets = false;"
+	runtimeFilesystemLockdownSQL = "SET disabled_filesystems = 'LocalFileSystem';"
 )
 
 var (
@@ -171,12 +171,7 @@ func (r *Runner) restartLocked() error {
 	}
 	r.process = process
 
-	startup := resourceLimitSQL(r.config.MaxMemoryBytes, r.config.MaxSpillBytes)
-	adapterStartup := strings.TrimSpace(r.config.StartupSQL)
-	if adapterStartup != "" {
-		startup += "\n" + ensureStatement(adapterStartup)
-	}
-	startup += "\n" + runtimeLockdownSQL
+	startup := startupSQL(r.config)
 	lines, err := r.runProcess(context.Background(), process, startup)
 	if err == nil {
 		for _, line := range lines {
@@ -191,6 +186,15 @@ func (r *Runner) restartLocked() error {
 	}
 	_ = r.stopLocked()
 	return fmt.Errorf("initialize DuckDB session: %w", err)
+}
+
+func startupSQL(config RunnerConfig) string {
+	startup := resourceLimitSQL(config.MaxMemoryBytes, config.MaxSpillBytes) +
+		"\n" + runtimeSecretLockdownSQL
+	if adapterStartup := strings.TrimSpace(config.StartupSQL); adapterStartup != "" {
+		startup += "\n" + ensureStatement(adapterStartup)
+	}
+	return startup + "\n" + runtimeFilesystemLockdownSQL
 }
 
 func (r *Runner) run(ctx context.Context, script string) ([]string, error) {
