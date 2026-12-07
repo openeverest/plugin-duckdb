@@ -120,6 +120,59 @@ func TestListJobsReturnsOnlyAuthorizedEndpointHistory(t *testing.T) {
 	}
 }
 
+func TestListJobsReturnsSafeDataMovementProgress(t *testing.T) {
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/queries/import-events" {
+			t.Errorf("runtime path = %q", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{
+			"id":"import-events","state":"succeeded",
+			"result":{"rowsAffected":42,"bytesAffected":0,"bytesKnown":false,"progressKnown":true}
+		}`))
+	}))
+	defer runtime.Close()
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	endpoint := testEndpoint("analytics-writer", "analytics-conn")
+	endpoint.Spec.AccessMode = duckdbv1alpha1.AccessModeReadWrite
+	endpoint.Status.Endpoint = strings.TrimPrefix(runtime.URL, "http://")
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: endpoint.Status.QuerySecretRef.Name, Namespace: "team"},
+		Data:       map[string][]byte{"token": []byte("safe-token")},
+	}
+	job := &duckdbv1alpha1.DuckDBJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "load-events", Namespace: "team"},
+		Spec: duckdbv1alpha1.DuckDBJobSpec{
+			EndpointRef: corev1.LocalObjectReference{Name: endpoint.Name},
+			Connector: &duckdbv1alpha1.DuckDBJobConnector{
+				Type: duckdbv1alpha1.DuckDBJobConnectorCSV,
+				CSV: &duckdbv1alpha1.FileConnector{
+					URI: "https://data.example/private.csv?signature=do-not-expose",
+				},
+				Destination: duckdbv1alpha1.DuckDBJobDestination{Table: "events"},
+			},
+			IdempotencyKey: "import-events",
+		},
+		Status: duckdbv1alpha1.DuckDBJobStatus{
+			LastRun: "load-events-run-1",
+			Phase:   duckdbv1alpha1.DuckDBJobSucceeded,
+		},
+	}
+	handler, _ := testBackend(t, everest.URL, endpoint, secret, job)
+	request := httptest.NewRequest(
+		http.MethodGet, "/api/jobs?namespace=team&endpoint=analytics-writer", nil,
+	)
+	request.Header.Set("X-Everest-User", testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), `"rowsProcessed":42`) ||
+		!strings.Contains(response.Body.String(), `"progressKnown":true`) ||
+		strings.Contains(response.Body.String(), "do-not-expose") {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
 func TestCreateImportJobUsesAuthorizedWriterEndpoint(t *testing.T) {
 	everest := newEverestServer(t, true)
 	defer everest.Close()
@@ -208,6 +261,24 @@ func TestCreateImportJobRejectsReadOnlyEndpointAndInvalidConnector(t *testing.T)
 			endpoint: "analytics-writer",
 			body: `{"namespace":"team","endpoint":"analytics-writer","schedule":"every night","connector":{
 				"type":"Parquet","parquet":{"uri":"s3://bucket/events.parquet"},
+				"destination":{"schema":"main","table":"events","mode":"Create"}}}`,
+			status: http.StatusBadRequest,
+		},
+		{
+			name:     "unsafe export URI",
+			endpoint: "analytics-writer",
+			body: `{"namespace":"team","endpoint":"analytics-writer","connector":{
+				"type":"Export","export":{"uri":"s3://bucket/../secret.csv","format":"CSV"},
+				"destination":{"schema":"main","table":"events","mode":"Create"}}}`,
+			status: http.StatusBadRequest,
+		},
+		{
+			name:     "incremental create",
+			endpoint: "analytics-writer",
+			body: `{"namespace":"team","endpoint":"analytics-writer","connector":{
+				"type":"Postgres","secretRef":{"name":"source"},
+				"postgres":{"schema":"public","table":"events","incremental":{
+					"watermarkColumn":"id","checkpointKey":"events","watermarkType":"BigInt","initialValue":"0"}},
 				"destination":{"schema":"main","table":"events","mode":"Create"}}}`,
 			status: http.StatusBadRequest,
 		},

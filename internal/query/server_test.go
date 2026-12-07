@@ -75,12 +75,35 @@ func TestQueryHandlerRejectsInvalidBodies(t *testing.T) {
 		if response.Code != http.StatusBadRequest {
 			t.Fatalf("body %q status = %d, response = %s", body, response.Code, response.Body.String())
 		}
+
 	}
 
 	tooLarge := `{"sql":"` + strings.Repeat("x", maxRequestBody) + `"}`
 	response := performRequest(handler, "secret", tooLarge)
 	if response.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("large body status = %d", response.Code)
+	}
+}
+
+func TestQueryHandlerAllowsRetryOfTerminalQueryID(t *testing.T) {
+	attempts := 0
+	handler := testHandler(t, executorFunc(func(context.Context, Request) (Result, error) {
+		attempts++
+		if attempts == 1 {
+			return Result{}, &ExecutionError{Message: "transient failure"}
+		}
+		return Result{RowsAffected: 1, ProgressKnown: true}, nil
+	}))
+	body := `{"id":"retryable-run","sql":"INSERT INTO events VALUES (1)","statement":true}`
+	first := performRequest(handler, "secret", body)
+	if first.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("first status = %d, body = %s", first.Code, first.Body.String())
+	}
+	second := performRequest(handler, "secret", body)
+	if second.Code != http.StatusOK || attempts != 2 ||
+		!strings.Contains(second.Body.String(), `"progressKnown":true`) {
+		t.Fatalf("second status = %d, attempts = %d, body = %s",
+			second.Code, attempts, second.Body.String())
 	}
 }
 

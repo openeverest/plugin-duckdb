@@ -61,7 +61,8 @@ func (r *queryRegistry) start(
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.pruneLocked(now)
-	if _, ok := r.entries[id]; ok {
+	if existing, ok := r.entries[id]; ok &&
+		!queryStateTerminal(existing.status.State) {
 		return false
 	}
 	r.entries[id] = queryRecord{

@@ -34,23 +34,43 @@ const (
 var (
 	ErrCanceled    = errors.New("query canceled")
 	ErrUnavailable = errors.New("query runtime unavailable")
+	safeIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 type Request struct {
-	ID               string `json:"id,omitempty"`
-	SQL              string `json:"sql"`
-	Parameters       []any  `json:"parameters,omitempty"`
-	IdempotencyKey   string `json:"idempotencyKey,omitempty"`
-	Statement        bool   `json:"statement,omitempty"`
-	RemoteFilesystem bool   `json:"remoteFilesystem,omitempty"`
+	ID               string               `json:"id,omitempty"`
+	SQL              string               `json:"sql"`
+	Parameters       []any                `json:"parameters,omitempty"`
+	IdempotencyKey   string               `json:"idempotencyKey,omitempty"`
+	Statement        bool                 `json:"statement,omitempty"`
+	RemoteFilesystem bool                 `json:"remoteFilesystem,omitempty"`
+	Progress         *StatementProgress   `json:"progress,omitempty"`
+	Incremental      *IncrementalProgress `json:"incremental,omitempty"`
 }
 
 type Result struct {
-	QueryID   string           `json:"queryId"`
-	Columns   []string         `json:"columns"`
-	Rows      []map[string]any `json:"rows"`
-	RowCount  int              `json:"rowCount"`
-	Truncated bool             `json:"truncated"`
+	QueryID       string           `json:"queryId"`
+	Columns       []string         `json:"columns"`
+	Rows          []map[string]any `json:"rows"`
+	RowCount      int              `json:"rowCount"`
+	Truncated     bool             `json:"truncated"`
+	RowsAffected  int64            `json:"rowsAffected,omitempty"`
+	BytesAffected int64            `json:"bytesAffected,omitempty"`
+	BytesKnown    bool             `json:"bytesKnown,omitempty"`
+	ProgressKnown bool             `json:"progressKnown,omitempty"`
+}
+
+type StatementProgress struct {
+	Schema string `json:"schema"`
+	Table  string `json:"table"`
+	Delta  bool   `json:"delta,omitempty"`
+}
+
+type IncrementalProgress struct {
+	CheckpointKey   string `json:"checkpointKey"`
+	WatermarkColumn string `json:"watermarkColumn"`
+	Schema          string `json:"schema"`
+	Table           string `json:"table"`
 }
 
 type Executor interface {
@@ -147,15 +167,21 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 		if r.config.ReadOnly {
 			return Result{}, &ExecutionError{Message: "statement execution requires a read-write endpoint"}
 		}
+		if err := validateStatementProgress(request.Progress, request.Incremental); err != nil {
+			return Result{}, &ExecutionError{Message: err.Error()}
+		}
 		bound, err := bindStatement(request.SQL, parameters)
 		if err != nil {
 			return Result{}, &ExecutionError{Message: err.Error()}
 		}
+
 		script = statementScript(
 			bound,
 			request.IdempotencyKey,
 			r.config.TargetType,
 			request.RemoteFilesystem,
+			request.Progress,
+			request.Incremental,
 		)
 	} else {
 		script = queryScript(
@@ -196,15 +222,79 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 	return result, err
 }
 
-func statementScript(sql, idempotencyKey, targetType string, remoteFilesystem bool) string {
-	statements := make([]string, 0, 4)
+func validateStatementProgress(progress *StatementProgress, incremental *IncrementalProgress) error {
+	for _, candidate := range []*StatementProgress{progress} {
+		if candidate != nil &&
+			(!safeIdentifier.MatchString(candidate.Schema) ||
+				!safeIdentifier.MatchString(candidate.Table)) {
+			return fmt.Errorf("statement progress identifiers are invalid")
+		}
+	}
+	if incremental != nil &&
+		(!safeIdentifier.MatchString(incremental.Schema) ||
+			!safeIdentifier.MatchString(incremental.Table) ||
+			!safeIdentifier.MatchString(incremental.WatermarkColumn) ||
+			strings.TrimSpace(incremental.CheckpointKey) == "") {
+		return fmt.Errorf("incremental checkpoint settings are invalid")
+	}
+	return nil
+}
+
+func statementScript(
+	sql, idempotencyKey, targetType string,
+	remoteFilesystem bool,
+	options ...any,
+) string {
+	var progress *StatementProgress
+	var incremental *IncrementalProgress
+	for _, option := range options {
+		switch value := option.(type) {
+		case *StatementProgress:
+			progress = value
+		case *IncrementalProgress:
+			incremental = value
+		}
+	}
+	statements := make([]string, 0, 10)
 	if remoteFilesystem {
 		statements = append(statements, "SET disabled_filesystems = '';")
 	}
 	if idempotencyKey == "" {
 		statements = append(statements, "BEGIN TRANSACTION;")
 	}
+	if incremental != nil {
+		statements = append(statements,
+			"CREATE TABLE IF NOT EXISTS "+incrementalTable(targetType)+
+				" (checkpoint_key VARCHAR PRIMARY KEY, watermark VARCHAR NOT NULL, updated_at TIMESTAMPTZ);",
+			"CREATE OR REPLACE TEMP TABLE __plugin_duckdb_import_watermark AS "+
+				"SELECT watermark FROM "+incrementalTable(targetType)+
+				" WHERE checkpoint_key = "+sqlStringLiteral(incremental.CheckpointKey)+";",
+		)
+	}
+	if progress != nil {
+		qualifier := quoteSQLIdentifier(progress.Schema) + "." + quoteSQLIdentifier(progress.Table)
+		before := "SELECT 0::BIGINT AS rows_before"
+		if progress.Delta {
+			before = "SELECT count(*)::BIGINT AS rows_before FROM " + qualifier
+		}
+		statements = append(statements,
+			"CREATE OR REPLACE TEMP TABLE __plugin_duckdb_progress AS "+before+";",
+		)
+	}
 	statements = append(statements, ensureStatement(sql))
+	if incremental != nil {
+		destination := quoteSQLIdentifier(incremental.Schema) + "." +
+			quoteSQLIdentifier(incremental.Table)
+		column := quoteSQLIdentifier(incremental.WatermarkColumn)
+		statements = append(statements,
+			"INSERT INTO "+incrementalTable(targetType)+
+				" (checkpoint_key, watermark, updated_at) "+
+				"SELECT "+sqlStringLiteral(incremental.CheckpointKey)+
+				", CAST(MAX("+column+") AS VARCHAR), now() FROM "+destination+
+				" HAVING MAX("+column+") IS NOT NULL "+
+				"ON CONFLICT (checkpoint_key) DO UPDATE SET watermark = EXCLUDED.watermark, updated_at = now();",
+		)
+	}
 	if idempotencyKey != "" {
 		statements = append(statements,
 			"UPDATE "+idempotencyTable(targetType)+
@@ -212,11 +302,30 @@ func statementScript(sql, idempotencyKey, targetType string, remoteFilesystem bo
 				sqlStringLiteral(idempotencyKey)+";",
 		)
 	}
+	if progress != nil {
+		qualifier := quoteSQLIdentifier(progress.Schema) + "." + quoteSQLIdentifier(progress.Table)
+		expression := "(SELECT count(*)::BIGINT FROM " + qualifier + ")"
+		if progress.Delta {
+			expression += " - (SELECT rows_before FROM __plugin_duckdb_progress)"
+		}
+		statements = append(statements,
+			"SELECT "+expression+" AS rowsAffected, 0::BIGINT AS bytesAffected, "+
+				"false AS bytesKnown, true AS progressKnown;",
+		)
+	}
 	statements = append(statements, "COMMIT;")
 	if remoteFilesystem {
 		statements = append(statements, runtimeFilesystemLockdownSQL)
 	}
+
 	return strings.Join(statements, "\n")
+}
+
+func incrementalTable(targetType string) string {
+	if targetType == "ducklake" {
+		return "lake.__plugin_duckdb_import_checkpoints"
+	}
+	return "main.__plugin_duckdb_import_checkpoints"
 }
 
 func bindStatement(sql string, parameters []string) (string, error) {
@@ -360,6 +469,10 @@ func idempotencyTable(targetType string) string {
 
 func sqlStringLiteral(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+}
+
+func quoteSQLIdentifier(value string) string {
+	return `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
 }
 
 func (r *Runner) Close() error {
@@ -653,12 +766,20 @@ func decodeResult(lines []string, maxRows int) (Result, error) {
 	decoder.UseNumber()
 	rows := make([]map[string]any, 0)
 	if output != "" {
-		if err := decoder.Decode(&rows); err != nil {
-			message := output
-			if len(message) > maxErrorLength {
-				message = message[:maxErrorLength] + "..."
+		for {
+			var next []map[string]any
+			err := decoder.Decode(&next)
+			if errors.Is(err, io.EOF) {
+				break
 			}
-			return Result{}, &ExecutionError{Message: message}
+			if err != nil {
+				message := output
+				if len(message) > maxErrorLength {
+					message = message[:maxErrorLength] + "..."
+				}
+				return Result{}, &ExecutionError{Message: sanitizeDuckDBError(message)}
+			}
+			rows = next
 		}
 	}
 	if output == "" {
@@ -683,12 +804,35 @@ func decodeResult(lines []string, maxRows int) (Result, error) {
 		}
 		sort.Strings(columns)
 	}
-	return Result{
+	result := Result{
 		Columns:   columns,
 		Rows:      rows,
 		RowCount:  len(rows),
 		Truncated: truncated,
-	}, nil
+	}
+	if len(rows) == 1 {
+		if value, ok := numericInt64(rows[0]["rowsAffected"]); ok {
+			result.RowsAffected = value
+		}
+		if value, ok := numericInt64(rows[0]["bytesAffected"]); ok {
+			result.BytesAffected = value
+		}
+		result.BytesKnown, _ = rows[0]["bytesKnown"].(bool)
+		result.ProgressKnown, _ = rows[0]["progressKnown"].(bool)
+	}
+	return result, nil
+}
+
+func numericInt64(value any) (int64, bool) {
+	switch typed := value.(type) {
+	case json.Number:
+		number, err := typed.Int64()
+		return number, err == nil
+	case float64:
+		return int64(typed), true
+	default:
+		return 0, false
+	}
 }
 
 func parameterLiterals(parameters []any) ([]string, error) {

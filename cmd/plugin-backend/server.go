@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
+	"github.com/openeverest/plugin-duckdb/internal/jobkey"
 )
 
 const (
@@ -101,6 +102,10 @@ type jobView struct {
 	LastStartTime      *metav1.Time                         `json:"lastStartTime,omitempty"`
 	LastCompletionTime *metav1.Time                         `json:"lastCompletionTime,omitempty"`
 	Conditions         []metav1.Condition                   `json:"conditions,omitempty"`
+	RowsProcessed      int64                                `json:"rowsProcessed,omitempty"`
+	BytesProcessed     int64                                `json:"bytesProcessed,omitempty"`
+	BytesKnown         bool                                 `json:"bytesKnown,omitempty"`
+	ProgressKnown      bool                                 `json:"progressKnown,omitempty"`
 }
 
 type createEndpointRequest struct {
@@ -461,7 +466,9 @@ func (s *backendServer) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		if job.Spec.EndpointRef.Name != endpoint.Name {
 			continue
 		}
-		jobs = append(jobs, viewJob(job))
+		view := viewJob(job)
+		s.addJobProgress(r.Context(), endpoint, job, &view)
+		jobs = append(jobs, view)
 	}
 	sort.Slice(jobs, func(i, j int) bool { return jobs[i].Name < jobs[j].Name })
 	writeJSON(w, map[string]any{"jobs": jobs})
@@ -578,6 +585,69 @@ func viewJob(job *duckdbv1alpha1.DuckDBJob) jobView {
 	}
 }
 
+func (s *backendServer) addJobProgress(
+	ctx context.Context,
+	endpoint *duckdbv1alpha1.DuckDBEndpoint,
+	job *duckdbv1alpha1.DuckDBJob,
+	view *jobView,
+) {
+	if job.Status.LastRun == "" || endpoint.Status.Endpoint == "" ||
+		endpoint.Status.QuerySecretRef == nil {
+		return
+	}
+	secret := &corev1.Secret{}
+	if err := s.kube.Get(ctx, client.ObjectKey{
+		Namespace: endpoint.Namespace,
+		Name:      endpoint.Status.QuerySecretRef.Name,
+	}, secret); err != nil {
+		return
+	}
+	token := strings.TrimSpace(string(secret.Data["token"]))
+	if token == "" {
+		return
+	}
+	base := strings.TrimSpace(job.Spec.IdempotencyKey)
+	run := ""
+	if job.Spec.Schedule != "" {
+		run = job.Status.LastRun
+	} else if base == "" {
+		base = job.Status.LastRun
+	}
+	_, queryID := jobkey.Operation(base, run)
+	request, err := http.NewRequestWithContext(
+		ctx, http.MethodGet, "http://"+endpoint.Status.Endpoint+
+			"/api/v1/queries/"+url.PathEscape(queryID), nil,
+	)
+	if err != nil {
+		return
+	}
+	request.Header.Set("Authorization", "Bearer "+token)
+	response, err := s.httpClient.Do(request)
+	if err != nil {
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return
+	}
+	var status struct {
+		Result *struct {
+			RowsAffected  int64 `json:"rowsAffected"`
+			BytesAffected int64 `json:"bytesAffected"`
+			BytesKnown    bool  `json:"bytesKnown"`
+			ProgressKnown bool  `json:"progressKnown"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, maxBackendQueryBody)).
+		Decode(&status); err != nil || status.Result == nil {
+		return
+	}
+	view.RowsProcessed = status.Result.RowsAffected
+	view.BytesProcessed = status.Result.BytesAffected
+	view.BytesKnown = status.Result.BytesKnown
+	view.ProgressKnown = status.Result.ProgressKnown
+}
+
 var importIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var importSecretKey = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
@@ -596,7 +666,8 @@ func validateImportConnector(connector *duckdbv1alpha1.DuckDBJobConnector) error
 	}
 	switch connector.Type {
 	case duckdbv1alpha1.DuckDBJobConnectorPostgres:
-		if connector.Postgres == nil || connector.Parquet != nil || connector.SecretRef == nil {
+		if connector.Postgres == nil || connector.Parquet != nil || connector.CSV != nil ||
+			connector.JSON != nil || connector.Export != nil || connector.SecretRef == nil {
 			return fmt.Errorf("Postgres connector requires postgres settings and secretRef")
 		}
 		if errs := validation.IsDNS1123Subdomain(connector.SecretRef.Name); len(errs) != 0 {
@@ -613,8 +684,23 @@ func validateImportConnector(connector *duckdbv1alpha1.DuckDBJobConnector) error
 			!importIdentifier.MatchString(connector.Postgres.Table) {
 			return fmt.Errorf("Postgres connector uses an invalid SQL identifier")
 		}
+		if incremental := connector.Postgres.Incremental; incremental != nil {
+			if destination.Mode != duckdbv1alpha1.DuckDBJobDestinationAppend ||
+				!importIdentifier.MatchString(incremental.WatermarkColumn) ||
+				strings.TrimSpace(incremental.CheckpointKey) == "" ||
+				strings.TrimSpace(incremental.InitialValue) == "" ||
+				(incremental.WatermarkType != duckdbv1alpha1.DuckDBJobWatermarkBigInt &&
+					incremental.WatermarkType != duckdbv1alpha1.DuckDBJobWatermarkTimestamp &&
+					incremental.WatermarkType != duckdbv1alpha1.DuckDBJobWatermarkString) {
+				return fmt.Errorf("Postgres incremental settings are invalid")
+			}
+			if incremental.MaxRows < 0 || incremental.MaxRows > 100000 {
+				return fmt.Errorf("Postgres incremental maxRows is invalid")
+			}
+		}
 	case duckdbv1alpha1.DuckDBJobConnectorParquet:
-		if connector.Parquet == nil || connector.Postgres != nil ||
+		if connector.Parquet == nil || connector.Postgres != nil || connector.CSV != nil ||
+			connector.JSON != nil || connector.Export != nil ||
 			(connector.SecretRef == nil && strings.TrimSpace(connector.Parquet.URI) == "") ||
 			(connector.SecretRef != nil && strings.TrimSpace(connector.Parquet.URI) != "") {
 			return fmt.Errorf("Parquet connector requires either a non-empty uri or secretRef")
@@ -630,9 +716,132 @@ func validateImportConnector(connector *duckdbv1alpha1.DuckDBJobConnector) error
 			if !importSecretKey.MatchString(key) {
 				return fmt.Errorf("connector Secret key is invalid")
 			}
+		} else if err := validateImportURI(connector.Parquet.URI, false); err != nil {
+			return fmt.Errorf("Parquet connector URI is invalid: %v", err)
+		}
+		if connector.Parquet.MaxRows < 0 || connector.Parquet.MaxRows > 1000000 {
+			return fmt.Errorf("Parquet maxRows is invalid")
+		}
+	case duckdbv1alpha1.DuckDBJobConnectorCSV:
+		if connector.CSV == nil || connector.Postgres != nil || connector.Parquet != nil ||
+			connector.JSON != nil || connector.Export != nil {
+			return fmt.Errorf("CSV connector settings are required")
+		}
+		if err := validateImportFileConnector(connector.CSV, connector.SecretRef); err != nil {
+			return err
+		}
+		if connector.CSV.Delimiter != "" && len([]rune(connector.CSV.Delimiter)) != 1 {
+			return fmt.Errorf("CSV delimiter must be one character")
+		}
+		if connector.CSV.MaxRows < 0 || connector.CSV.MaxRows > 1000000 {
+			return fmt.Errorf("CSV maxRows is invalid")
+		}
+	case duckdbv1alpha1.DuckDBJobConnectorJSON:
+		if connector.JSON == nil || connector.Postgres != nil || connector.Parquet != nil ||
+			connector.CSV != nil || connector.Export != nil {
+			return fmt.Errorf("JSON connector settings are required")
+		}
+		if err := validateImportFileConnector(connector.JSON, connector.SecretRef); err != nil {
+			return err
+		}
+		switch connector.JSON.JSONFormat {
+		case "", "auto", "newline_delimited", "array":
+		default:
+			return fmt.Errorf("JSON format is invalid")
+		}
+		if connector.JSON.MaxRows < 0 || connector.JSON.MaxRows > 1000000 {
+			return fmt.Errorf("JSON maxRows is invalid")
+		}
+	case duckdbv1alpha1.DuckDBJobConnectorExport:
+		if connector.Export == nil || connector.Postgres != nil || connector.Parquet != nil ||
+			connector.CSV != nil || connector.JSON != nil ||
+			(connector.SecretRef == nil && strings.TrimSpace(connector.Export.URI) == "") ||
+			(connector.SecretRef != nil && strings.TrimSpace(connector.Export.URI) != "") {
+			return fmt.Errorf("Export connector requires either a non-empty uri or secretRef")
+		}
+		if connector.Export.Format != duckdbv1alpha1.DuckDBExportParquet &&
+			connector.Export.Format != duckdbv1alpha1.DuckDBExportCSV {
+			return fmt.Errorf("export format is invalid")
+		}
+		if connector.SecretRef != nil {
+			if errs := validation.IsDNS1123Subdomain(connector.SecretRef.Name); len(errs) != 0 {
+				return fmt.Errorf("connector secretRef name is invalid")
+			}
+			key := connector.Export.URIKey
+			if key == "" {
+				key = "uri"
+			}
+			if !importSecretKey.MatchString(key) {
+				return fmt.Errorf("connector Secret key is invalid")
+			}
+		} else if err := validateImportURI(connector.Export.URI, true); err != nil {
+			return fmt.Errorf("export URI is invalid: %v", err)
+		}
+		if connector.Export.MaxRows < 0 || connector.Export.MaxRows > 1000000 {
+			return fmt.Errorf("Export maxRows is invalid")
 		}
 	default:
 		return fmt.Errorf("unsupported connector type %q", connector.Type)
+	}
+	return nil
+}
+
+func validateImportFileConnector(
+	file *duckdbv1alpha1.FileConnector,
+	secretRef *corev1.LocalObjectReference,
+) error {
+	if (secretRef == nil && strings.TrimSpace(file.URI) == "") ||
+		(secretRef != nil && strings.TrimSpace(file.URI) != "") {
+		return fmt.Errorf("connector requires either a non-empty uri or secretRef")
+	}
+	if secretRef != nil {
+		key := file.URIKey
+		if key == "" {
+			key = "uri"
+		}
+		if errs := validation.IsDNS1123Subdomain(secretRef.Name); len(errs) != 0 ||
+			!importSecretKey.MatchString(key) {
+			return fmt.Errorf("connector Secret reference is invalid")
+		}
+		return nil
+	}
+	if err := validateImportURI(file.URI, false); err != nil {
+		return fmt.Errorf("connector URI is invalid: %v", err)
+	}
+	return nil
+}
+
+func validateImportURI(value string, destination bool) error {
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil ||
+		parsed.Fragment != "" {
+		return fmt.Errorf("URI must use an approved scheme without credentials")
+	}
+	if parsed.RawQuery != "" {
+		return fmt.Errorf("URI query parameters require secretRef")
+	}
+	allowed := false
+	switch strings.ToLower(parsed.Scheme) {
+	case "s3", "r2", "gs", "gcs", "azure", "az", "abfs", "abfss":
+		allowed = true
+	case "http", "https":
+		allowed = !destination
+	}
+	if !allowed {
+		return fmt.Errorf("URI scheme is not allowed")
+	}
+	decoded, err := url.PathUnescape(parsed.EscapedPath())
+	if err != nil || strings.Contains(decoded, `\`) {
+		return fmt.Errorf("URI path is invalid")
+	}
+	for _, part := range strings.Split(decoded, "/") {
+		if part == "." || part == ".." {
+			return fmt.Errorf("URI path must not contain traversal segments")
+		}
+	}
+	if destination &&
+		(decoded == "" || strings.HasSuffix(decoded, "/") || strings.ContainsAny(decoded, "*?[")) {
+		return fmt.Errorf("export URI must identify one exact object path")
 	}
 	return nil
 }

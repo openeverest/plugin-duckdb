@@ -61,6 +61,12 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
       connectionKey: "uri",
       sourceSchema: "public",
       sourceTable: "",
+      importMode: "full",
+      watermarkColumn: "",
+      checkpointKey: "",
+      watermarkType: "BigInt",
+      initialValue: "",
+      maxRows: "100000",
     },
     fields: ({ values, setValue }) => (
       <Stack spacing={2}>
@@ -93,6 +99,69 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
             onChange={(event) => setValue("sourceTable", event.target.value)}
           />
         </Stack>
+        <ToggleButtonGroup
+          exclusive
+          fullWidth
+          size="small"
+          value={values.importMode ?? "full"}
+          onChange={(_, value: string | null) => value && setValue("importMode", value)}
+          aria-label="PostgreSQL import mode"
+        >
+          <ToggleButton value="full">Full table</ToggleButton>
+          <ToggleButton value="incremental">Incremental watermark</ToggleButton>
+        </ToggleButtonGroup>
+        {values.importMode === "incremental" && (
+          <Stack spacing={2}>
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+              <TextField
+                required
+                fullWidth
+                label="Watermark column"
+                value={values.watermarkColumn ?? ""}
+                onChange={(event) => setValue("watermarkColumn", event.target.value)}
+              />
+              <FormControl fullWidth>
+                <InputLabel id="watermark-type-label">Watermark type</InputLabel>
+                <Select
+                  labelId="watermark-type-label"
+                  label="Watermark type"
+                  value={values.watermarkType ?? "BigInt"}
+                  onChange={(event) => setValue("watermarkType", event.target.value)}
+                >
+                  <MenuItem value="BigInt">BigInt</MenuItem>
+                  <MenuItem value="Timestamp">Timestamp</MenuItem>
+                  <MenuItem value="String">String</MenuItem>
+                </Select>
+              </FormControl>
+            </Stack>
+            <TextField
+              required
+              label="Checkpoint key"
+              helperText="Stable, unique key shared by every scheduled run"
+              value={values.checkpointKey ?? ""}
+              onChange={(event) => setValue("checkpointKey", event.target.value)}
+            />
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+              <TextField
+                required
+                fullWidth
+                label="Initial value"
+                helperText="Exclusive lower bound for the first run"
+                value={values.initialValue ?? ""}
+                onChange={(event) => setValue("initialValue", event.target.value)}
+              />
+              <TextField
+                required
+                fullWidth
+                type="number"
+                label="Rows per run"
+                inputProps={{ min: 1, max: 100000 }}
+                value={values.maxRows ?? "100000"}
+                onChange={(event) => setValue("maxRows", event.target.value)}
+              />
+            </Stack>
+          </Stack>
+        )}
       </Stack>
     ),
     validate: (values) => {
@@ -100,6 +169,15 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
       if (!values.connectionKey?.trim()) return "Secret key is required.";
       if (!SQL_IDENTIFIER.test(values.sourceSchema ?? "")) return "Source schema is invalid.";
       if (!SQL_IDENTIFIER.test(values.sourceTable ?? "")) return "Source table is invalid.";
+      if (values.importMode === "incremental") {
+        if (!SQL_IDENTIFIER.test(values.watermarkColumn ?? "")) return "Watermark column is invalid.";
+        if (!values.checkpointKey?.trim()) return "Checkpoint key is required.";
+        if (!values.initialValue?.trim()) return "Initial watermark is required.";
+        const maxRows = Number(values.maxRows);
+        if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > 100000) {
+          return "Rows per run must be between 1 and 100,000.";
+        }
+      }
       return undefined;
     },
     buildConnector: (values, destination) => ({
@@ -109,8 +187,25 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
         connectionKey: values.connectionKey.trim(),
         schema: values.sourceSchema.trim(),
         table: values.sourceTable.trim(),
+        ...(values.importMode === "incremental"
+          ? {
+              incremental: {
+                watermarkColumn: values.watermarkColumn.trim(),
+                checkpointKey: values.checkpointKey.trim(),
+                watermarkType: values.watermarkType as
+                  | "BigInt"
+                  | "Timestamp"
+                  | "String",
+                initialValue: values.initialValue.trim(),
+                maxRows: Number(values.maxRows),
+              },
+            }
+          : {}),
       },
-      destination,
+      destination:
+        values.importMode === "incremental"
+          ? { ...destination, mode: "Append" }
+          : destination,
     }),
   },
   {
@@ -188,6 +283,129 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
             destination,
           },
   },
+  ...(["CSV", "JSON"] as const).map((kind) => ({
+    id: kind,
+    label: kind,
+    description:
+      kind === "CSV"
+        ? "Import a bounded CSV file from public HTTP or object storage."
+        : "Import a bounded JSON array or newline-delimited document.",
+    defaults: {
+      sourceKind: "uri",
+      uri: "",
+      secretName: "",
+      uriKey: "uri",
+      delimiter: ",",
+      jsonFormat: "auto",
+      maxRows: "100000",
+    },
+    fields: ({ values, setValue }: ImportSourceFieldsProps) => (
+      <Stack spacing={2}>
+        <ToggleButtonGroup
+          exclusive
+          fullWidth
+          size="small"
+          value={values.sourceKind ?? "uri"}
+          onChange={(_, value: string | null) => value && setValue("sourceKind", value)}
+          aria-label={`${kind} source`}
+        >
+          <ToggleButton value="uri">Public URL</ToggleButton>
+          <ToggleButton value="secret">Secret</ToggleButton>
+        </ToggleButtonGroup>
+        {values.sourceKind === "secret" ? (
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+            <TextField
+              required
+              fullWidth
+              label="Source Secret"
+              value={values.secretName ?? ""}
+              onChange={(event) => setValue("secretName", event.target.value)}
+            />
+            <TextField
+              required
+              fullWidth
+              label="Secret key"
+              value={values.uriKey ?? "uri"}
+              onChange={(event) => setValue("uriKey", event.target.value)}
+            />
+          </Stack>
+        ) : (
+          <TextField
+            required
+            label={`${kind} URI`}
+            placeholder={kind === "CSV" ? "https://data.example/events.csv" : "s3://bucket/events.json"}
+            value={values.uri ?? ""}
+            onChange={(event) => setValue("uri", event.target.value)}
+          />
+        )}
+        {kind === "CSV" ? (
+          <TextField
+            required
+            label="Delimiter"
+            value={values.delimiter ?? ","}
+            onChange={(event) => setValue("delimiter", event.target.value)}
+          />
+        ) : (
+          <FormControl fullWidth>
+            <InputLabel id={`json-format-${kind}`}>JSON format</InputLabel>
+            <Select
+              labelId={`json-format-${kind}`}
+              label="JSON format"
+              value={values.jsonFormat ?? "auto"}
+              onChange={(event) => setValue("jsonFormat", event.target.value)}
+            >
+              <MenuItem value="auto">Auto</MenuItem>
+              <MenuItem value="newline_delimited">Newline-delimited</MenuItem>
+              <MenuItem value="array">Array</MenuItem>
+            </Select>
+          </FormControl>
+        )}
+        <TextField
+          required
+          type="number"
+          label="Maximum rows"
+          inputProps={{ min: 1, max: 1000000 }}
+          value={values.maxRows ?? "100000"}
+          onChange={(event) => setValue("maxRows", event.target.value)}
+        />
+      </Stack>
+    ),
+    validate: (values: Record<string, string>) => {
+      if (values.sourceKind === "secret") {
+        if (!values.secretName?.trim()) return "Source Secret is required.";
+        if (!values.uriKey?.trim()) return "Secret key is required.";
+      } else if (!values.uri?.trim()) {
+        return `${kind} URI is required.`;
+      }
+      if (kind === "CSV" && [...(values.delimiter ?? "")].length !== 1) {
+        return "CSV delimiter must be one character.";
+      }
+      const maxRows = Number(values.maxRows);
+      if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > 1000000) {
+        return "Maximum rows must be between 1 and 1,000,000.";
+      }
+      return undefined;
+    },
+    buildConnector: (values: Record<string, string>, destination: ImportDestination) => {
+      const file = {
+        ...(values.sourceKind === "secret"
+          ? { uriKey: values.uriKey.trim() }
+          : { uri: values.uri.trim() }),
+        maxRows: Number(values.maxRows),
+        ...(kind === "CSV"
+          ? { delimiter: values.delimiter, header: true }
+          : { jsonFormat: values.jsonFormat as "auto" | "newline_delimited" | "array" }),
+      };
+      return {
+        type: kind,
+        ...(values.sourceKind === "secret"
+          ? { secretRef: { name: values.secretName.trim() } }
+          : {}),
+        ...(kind === "CSV" ? { csv: file } : { json: file }),
+        destination,
+      } as ImportConnector;
+    },
+  })),
 ];
 
 export function ImportJobProgress({ job }: { job: DuckDBJob }) {
@@ -231,6 +449,12 @@ export function ImportJobProgress({ job }: { job: DuckDBJob }) {
           Destination: <strong>{job.destination.schema}.{job.destination.table}</strong> ·{" "}
           {job.destination.mode}
         </Alert>
+      )}
+      {job.progressKnown && (
+        <Typography color="text.secondary">
+          Processed {(job.rowsProcessed ?? 0).toLocaleString()} rows
+          {job.bytesKnown ? ` · ${job.bytesProcessed?.toLocaleString() ?? 0} bytes` : " · bytes unavailable"}
+        </Typography>
       )}
       {job.message && <Alert severity={phase === "Failed" ? "error" : "info"}>{job.message}</Alert>}
       {phase === "Succeeded" && (
@@ -293,6 +517,12 @@ export function ImportDataDrawer({
       setError("");
     }
   }, [open]);
+
+  useEffect(() => {
+    if (values.importMode === "incremental") {
+      setDestination((current) => ({ ...current, mode: "Append" }));
+    }
+  }, [values.importMode]);
 
   const selectSource = (id: string) => {
     setSourceID(id);
@@ -423,7 +653,12 @@ export function ImportDataDrawer({
                 }))
               }
             >
-              <MenuItem value="Create">Create new table</MenuItem>
+              <MenuItem
+                value="Create"
+                disabled={sourceID === "Postgres" && values.importMode === "incremental"}
+              >
+                Create new table
+              </MenuItem>
               <MenuItem value="Append">Append to existing table</MenuItem>
             </Select>
           </FormControl>

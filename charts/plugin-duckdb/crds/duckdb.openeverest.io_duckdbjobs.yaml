@@ -61,7 +61,43 @@ spec:
                   Connector creates a supported parameterized source statement. SQL and
                   Parameters must be omitted when Connector is set.
                 properties:
+                  csv:
+                    properties:
+                      delimiter:
+                        default: ','
+                        description: Delimiter is one character and applies to CSV.
+                        type: string
+                      header:
+                        default: true
+                        description: Header applies to CSV.
+                        type: boolean
+                      jsonFormat:
+                        default: auto
+                        description: JSONFormat selects read_json_auto format handling.
+                        enum:
+                        - auto
+                        - newline_delimited
+                        - array
+                        type: string
+                      maxRows:
+                        default: 100000
+                        format: int32
+                        maximum: 1000000
+                        minimum: 1
+                        type: integer
+                      uri:
+                        description: |-
+                          URI may be used for a public, non-sensitive source. URIKey reads it from
+                          the mounted Secret when SecretRef is configured.
+                        type: string
+                      uriKey:
+                        default: uri
+                        type: string
+                    type: object
                   destination:
+                    description: |-
+                      Destination is the target table for imports and the source table for
+                      Export.
                     properties:
                       mode:
                         default: Create
@@ -77,8 +113,71 @@ spec:
                     required:
                     - table
                     type: object
+                  export:
+                    properties:
+                      format:
+                        enum:
+                        - Parquet
+                        - CSV
+                        type: string
+                      maxRows:
+                        default: 100000
+                        format: int32
+                        maximum: 1000000
+                        minimum: 1
+                        type: integer
+                      uri:
+                        description: |-
+                          URI is the exact user-declared object destination. A destination Secret
+                          is mutually exclusive with URI.
+                        type: string
+                      uriKey:
+                        default: uri
+                        type: string
+                    required:
+                    - format
+                    type: object
+                  json:
+                    properties:
+                      delimiter:
+                        default: ','
+                        description: Delimiter is one character and applies to CSV.
+                        type: string
+                      header:
+                        default: true
+                        description: Header applies to CSV.
+                        type: boolean
+                      jsonFormat:
+                        default: auto
+                        description: JSONFormat selects read_json_auto format handling.
+                        enum:
+                        - auto
+                        - newline_delimited
+                        - array
+                        type: string
+                      maxRows:
+                        default: 100000
+                        format: int32
+                        maximum: 1000000
+                        minimum: 1
+                        type: integer
+                      uri:
+                        description: |-
+                          URI may be used for a public, non-sensitive source. URIKey reads it from
+                          the mounted Secret when SecretRef is configured.
+                        type: string
+                      uriKey:
+                        default: uri
+                        type: string
+                    type: object
                   parquet:
                     properties:
+                      maxRows:
+                        default: 100000
+                        format: int32
+                        maximum: 1000000
+                        minimum: 1
+                        type: integer
                       uri:
                         description: |-
                           URI may be used for a non-secret source. URIKey reads a source URI from
@@ -95,6 +194,37 @@ spec:
                         description: ConnectionKey names the Secret key containing
                           a PostgreSQL URI.
                         type: string
+                      incremental:
+                        description: |-
+                          Incremental enables watermark-based Append imports. The watermark column
+                          must be monotonically increasing.
+                        properties:
+                          checkpointKey:
+                            type: string
+                          initialValue:
+                            description: InitialValue is the exclusive lower bound
+                              for the first run.
+                            type: string
+                          maxRows:
+                            default: 100000
+                            format: int32
+                            maximum: 100000
+                            minimum: 1
+                            type: integer
+                          watermarkColumn:
+                            type: string
+                          watermarkType:
+                            enum:
+                            - BigInt
+                            - Timestamp
+                            - String
+                            type: string
+                        required:
+                        - checkpointKey
+                        - initialValue
+                        - watermarkColumn
+                        - watermarkType
+                        type: object
                       schema:
                         type: string
                       table:
@@ -104,8 +234,8 @@ spec:
                     - table
                     type: object
                   secretRef:
-                    description: SecretRef is required for PostgreSQL and contains
-                      a connection URI.
+                    description: SecretRef identifies a Secret containing a source
+                      or destination URI.
                     properties:
                       name:
                         default: ""
@@ -122,6 +252,9 @@ spec:
                     enum:
                     - Postgres
                     - Parquet
+                    - CSV
+                    - JSON
+                    - Export
                     type: string
                 required:
                 - destination

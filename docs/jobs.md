@@ -8,7 +8,7 @@ it never embeds endpoint credentials in the custom resource or job status.
 
 The DuckDB Explorer's **Import data** drawer creates connector jobs without
 asking users to write a `DuckDBJob` manifest. PostgreSQL sources reference a
-connection Secret; Parquet sources can use a public URI or a Secret-backed URI.
+connection Secret; file sources can use a public URI or a Secret-backed URI.
 The UI creates or reuses a `ReadWrite` endpoint, waits for it to become ready,
 and then submits the import.
 
@@ -88,6 +88,97 @@ For a public or non-sensitive source, set `connector.parquet.uri` instead of
 pre-signed URL, and are passed as bound query parameters rather than SQL text.
 The endpoint runtime remains responsible for any persistent S3 configuration.
 
+## Bounded CSV and JSON
+
+`CSV` and `JSON` accept the same public-URI/Secret-backed split as `Parquet`.
+Every run is bounded by `maxRows` (default 100,000; maximum 1,000,000):
+
+```yaml
+spec:
+  connector:
+    type: CSV
+    csv:
+      uri: https://data.example/region/events.csv
+      delimiter: ","
+      header: true
+      maxRows: 50000
+    destination:
+      schema: lake
+      table: events_csv
+      mode: Create
+```
+
+For newline-delimited JSON, use `type: JSON` and
+`json.jsonFormat: newline_delimited`; `array` and `auto` are also supported.
+Only HTTP(S) and approved object schemes are accepted. Local files, URI
+credentials, fragments, and `.`/`..` path components are rejected. Wildcard
+inputs are supported for imports only.
+
+## Exact object export
+
+Export identifies the source table in `destination` and writes at most
+`export.maxRows` rows to one exact object:
+
+```yaml
+spec:
+  connector:
+    type: Export
+    export:
+      uri: s3://analytics-exports/daily/events.parquet
+      format: Parquet
+      maxRows: 100000
+    destination:
+      schema: lake
+      table: events
+      mode: Create
+```
+
+For a sensitive or signed destination, replace `export.uri` with `secretRef`
+and `export.uriKey`. Exports accept object-store schemes only; directory paths,
+wildcards, HTTP PUT targets, local paths, and traversal components are
+rejected. DuckDB must already have object-store access configured for the
+runtime. The `destination.mode` field is retained for the shared connector API
+but does not alter an export.
+
+## Incremental PostgreSQL import
+
+Incremental PostgreSQL movement is explicit and watermark-based:
+
+```yaml
+spec:
+  connector:
+    type: Postgres
+    secretRef:
+      name: source-postgres
+    postgres:
+      schema: public
+      table: events
+      incremental:
+        watermarkColumn: updated_at
+        checkpointKey: analytics-public-events-updated-at
+        watermarkType: Timestamp
+        initialValue: "1970-01-01T00:00:00Z"
+        maxRows: 100000
+    destination:
+      schema: lake
+      table: events
+      mode: Append
+```
+
+`watermarkType` is `BigInt`, `Timestamp`, or `String`. The lower bound is
+exclusive. The job orders the source by the watermark and limits each run.
+The watermark must be monotonic and must not be updated in a way that moves an
+old row behind an already committed value. `Create` is rejected for
+incremental jobs.
+
+Each successful incremental run stores a pipeline checkpoint separately from
+the per-run idempotency checkpoint. Data insertion, the watermark update, row
+progress, and idempotency completion are multiple internal phases inside the
+same DuckDB transaction. A failed or canceled run rolls them all back; a
+restarted operation observes the committed idempotency key and does not insert
+its rows again. This is not CDC: deletes, in-place historical corrections, and
+arbitrary PostgreSQL replication are unsupported.
+
 ## Raw SQL example
 
 ```yaml
@@ -145,6 +236,14 @@ separate internal statement mode so their fixed `CREATE TABLE ... AS` or
 and multi-statement scripts remain outside the raw job API; use target
 initialization or a connector for supported table creation.
 
+Retries cover retryable HTTP submission failures with bounded backoff; a
+Kubernetes Job retries the whole operation according to `spec.retries`.
+Cancellation closes the query context and stops the DuckDB process, forcing a
+transaction rollback. Runtime query status carries row progress and whether
+byte progress is available; the current engine does not expose exact remote
+object byte counts, so byte metadata is marked unavailable rather than
+guessed.
+
 ## Status
 
 `DuckDBJob.status` summarizes Kubernetes run objects without storing query text
@@ -165,3 +264,6 @@ PostgreSQL credentials and secret Parquet/S3 source URIs are referenced through
 Secrets. The controller projects only the selected key into the job runner as a
 read-only Secret volume. It never copies source values into `spec`, status, Pod
 environment variables, or logs.
+
+The connector extension bundle is taken from the existing pinned DuckDB runtime
+image. Neither `pg_duckdb` nor CDC is installed or enabled.

@@ -79,6 +79,10 @@ export interface DuckDBJob {
   lastScheduleTime?: string;
   lastStartTime?: string;
   lastCompletionTime?: string;
+  rowsProcessed?: number;
+  bytesProcessed?: number;
+  bytesKnown?: boolean;
+  progressKnown?: boolean;
 }
 
 export interface ImportDestination {
@@ -94,6 +98,7 @@ export interface PostgresImportConnector {
     connectionKey: string;
     schema: string;
     table: string;
+    incremental?: PostgresIncremental;
   };
   destination: ImportDestination;
 }
@@ -104,11 +109,53 @@ export interface ParquetImportConnector {
   parquet: {
     uri?: string;
     uriKey?: string;
+    maxRows?: number;
   };
   destination: ImportDestination;
 }
 
-export type ImportConnector = PostgresImportConnector | ParquetImportConnector;
+export interface FileImportConnector {
+  type: "CSV" | "JSON";
+  secretRef?: { name: string };
+  csv?: FileSource;
+  json?: FileSource;
+  destination: ImportDestination;
+}
+
+export interface FileSource {
+  uri?: string;
+  uriKey?: string;
+  delimiter?: string;
+  header?: boolean;
+  jsonFormat?: "auto" | "newline_delimited" | "array";
+  maxRows?: number;
+}
+
+export interface PostgresIncremental {
+  watermarkColumn: string;
+  checkpointKey: string;
+  watermarkType: "BigInt" | "Timestamp" | "String";
+  initialValue: string;
+  maxRows?: number;
+}
+
+export interface ExportConnector {
+  type: "Export";
+  secretRef?: { name: string };
+  export: {
+    uri?: string;
+    uriKey?: string;
+    format: "Parquet" | "CSV";
+    maxRows?: number;
+  };
+  destination: ImportDestination;
+}
+
+export type ImportConnector =
+  | PostgresImportConnector
+  | ParquetImportConnector
+  | FileImportConnector
+  | ExportConnector;
 
 export interface CreateImportJobRequest {
   namespace: string;

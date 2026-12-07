@@ -14367,33 +14367,214 @@ async function d1(e, t, n = 100) {
 	};
 }
 // node_modules/@mui/icons-material/esm/Close.js
-var f1 = So(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" }), "Close"), p1 = /^[A-Za-z_][A-Za-z0-9_]*$/, m1 = [{
-	id: "Postgres",
-	label: "PostgreSQL",
-	description: "Copy a table from an existing PostgreSQL database.",
-	defaults: {
-		secretName: "",
-		connectionKey: "uri",
-		sourceSchema: "public",
-		sourceTable: ""
+var f1 = So(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" }), "Close"), p1 = /^[A-Za-z_][A-Za-z0-9_]*$/, m1 = [
+	{
+		id: "Postgres",
+		label: "PostgreSQL",
+		description: "Copy a table from an existing PostgreSQL database.",
+		defaults: {
+			secretName: "",
+			connectionKey: "uri",
+			sourceSchema: "public",
+			sourceTable: "",
+			importMode: "full",
+			watermarkColumn: "",
+			checkpointKey: "",
+			watermarkType: "BigInt",
+			initialValue: "",
+			maxRows: "100000"
+		},
+		fields: ({ values: e, setValue: t }) => /* @__PURE__ */ p(lg, {
+			spacing: 2,
+			children: [
+				/* @__PURE__ */ f(A_, {
+					required: !0,
+					label: "Connection Secret",
+					helperText: "Kubernetes Secret in the lakehouse namespace",
+					value: e.secretName ?? "",
+					onChange: (e) => t("secretName", e.target.value)
+				}),
+				/* @__PURE__ */ f(A_, {
+					required: !0,
+					label: "Secret key",
+					value: e.connectionKey ?? "uri",
+					onChange: (e) => t("connectionKey", e.target.value)
+				}),
+				/* @__PURE__ */ p(lg, {
+					direction: {
+						xs: "column",
+						sm: "row"
+					},
+					spacing: 2,
+					children: [/* @__PURE__ */ f(A_, {
+						required: !0,
+						fullWidth: !0,
+						label: "Source schema",
+						value: e.sourceSchema ?? "public",
+						onChange: (e) => t("sourceSchema", e.target.value)
+					}), /* @__PURE__ */ f(A_, {
+						required: !0,
+						fullWidth: !0,
+						label: "Source table",
+						value: e.sourceTable ?? "",
+						onChange: (e) => t("sourceTable", e.target.value)
+					})]
+				}),
+				/* @__PURE__ */ p(U_, {
+					exclusive: !0,
+					fullWidth: !0,
+					size: "small",
+					value: e.importMode ?? "full",
+					onChange: (e, n) => n && t("importMode", n),
+					"aria-label": "PostgreSQL import mode",
+					children: [/* @__PURE__ */ f(R_, {
+						value: "full",
+						children: "Full table"
+					}), /* @__PURE__ */ f(R_, {
+						value: "incremental",
+						children: "Incremental watermark"
+					})]
+				}),
+				e.importMode === "incremental" && /* @__PURE__ */ p(lg, {
+					spacing: 2,
+					children: [
+						/* @__PURE__ */ p(lg, {
+							direction: {
+								xs: "column",
+								sm: "row"
+							},
+							spacing: 2,
+							children: [/* @__PURE__ */ f(A_, {
+								required: !0,
+								fullWidth: !0,
+								label: "Watermark column",
+								value: e.watermarkColumn ?? "",
+								onChange: (e) => t("watermarkColumn", e.target.value)
+							}), /* @__PURE__ */ p(Op, {
+								fullWidth: !0,
+								children: [/* @__PURE__ */ f(am, {
+									id: "watermark-type-label",
+									children: "Watermark type"
+								}), /* @__PURE__ */ p(Gh, {
+									labelId: "watermark-type-label",
+									label: "Watermark type",
+									value: e.watermarkType ?? "BigInt",
+									onChange: (e) => t("watermarkType", e.target.value),
+									children: [
+										/* @__PURE__ */ f(Xh, {
+											value: "BigInt",
+											children: "BigInt"
+										}),
+										/* @__PURE__ */ f(Xh, {
+											value: "Timestamp",
+											children: "Timestamp"
+										}),
+										/* @__PURE__ */ f(Xh, {
+											value: "String",
+											children: "String"
+										})
+									]
+								})]
+							})]
+						}),
+						/* @__PURE__ */ f(A_, {
+							required: !0,
+							label: "Checkpoint key",
+							helperText: "Stable, unique key shared by every scheduled run",
+							value: e.checkpointKey ?? "",
+							onChange: (e) => t("checkpointKey", e.target.value)
+						}),
+						/* @__PURE__ */ p(lg, {
+							direction: {
+								xs: "column",
+								sm: "row"
+							},
+							spacing: 2,
+							children: [/* @__PURE__ */ f(A_, {
+								required: !0,
+								fullWidth: !0,
+								label: "Initial value",
+								helperText: "Exclusive lower bound for the first run",
+								value: e.initialValue ?? "",
+								onChange: (e) => t("initialValue", e.target.value)
+							}), /* @__PURE__ */ f(A_, {
+								required: !0,
+								fullWidth: !0,
+								type: "number",
+								label: "Rows per run",
+								inputProps: {
+									min: 1,
+									max: 1e5
+								},
+								value: e.maxRows ?? "100000",
+								onChange: (e) => t("maxRows", e.target.value)
+							})]
+						})
+					]
+				})
+			]
+		}),
+		validate: (e) => {
+			if (!e.secretName?.trim()) return "Connection Secret is required.";
+			if (!e.connectionKey?.trim()) return "Secret key is required.";
+			if (!p1.test(e.sourceSchema ?? "")) return "Source schema is invalid.";
+			if (!p1.test(e.sourceTable ?? "")) return "Source table is invalid.";
+			if (e.importMode === "incremental") {
+				if (!p1.test(e.watermarkColumn ?? "")) return "Watermark column is invalid.";
+				if (!e.checkpointKey?.trim()) return "Checkpoint key is required.";
+				if (!e.initialValue?.trim()) return "Initial watermark is required.";
+				let t = Number(e.maxRows);
+				if (!Number.isInteger(t) || t < 1 || t > 1e5) return "Rows per run must be between 1 and 100,000.";
+			}
+		},
+		buildConnector: (e, t) => ({
+			type: "Postgres",
+			secretRef: { name: e.secretName.trim() },
+			postgres: {
+				connectionKey: e.connectionKey.trim(),
+				schema: e.sourceSchema.trim(),
+				table: e.sourceTable.trim(),
+				...e.importMode === "incremental" ? { incremental: {
+					watermarkColumn: e.watermarkColumn.trim(),
+					checkpointKey: e.checkpointKey.trim(),
+					watermarkType: e.watermarkType,
+					initialValue: e.initialValue.trim(),
+					maxRows: Number(e.maxRows)
+				} } : {}
+			},
+			destination: e.importMode === "incremental" ? {
+				...t,
+				mode: "Append"
+			} : t
+		})
 	},
-	fields: ({ values: e, setValue: t }) => /* @__PURE__ */ p(lg, {
-		spacing: 2,
-		children: [
-			/* @__PURE__ */ f(A_, {
-				required: !0,
-				label: "Connection Secret",
-				helperText: "Kubernetes Secret in the lakehouse namespace",
-				value: e.secretName ?? "",
-				onChange: (e) => t("secretName", e.target.value)
-			}),
-			/* @__PURE__ */ f(A_, {
-				required: !0,
-				label: "Secret key",
-				value: e.connectionKey ?? "uri",
-				onChange: (e) => t("connectionKey", e.target.value)
-			}),
-			/* @__PURE__ */ p(lg, {
+	{
+		id: "Parquet",
+		label: "Parquet / S3",
+		description: "Read one or more Parquet files from HTTP or object storage.",
+		defaults: {
+			sourceKind: "uri",
+			uri: "",
+			secretName: "",
+			uriKey: "uri"
+		},
+		fields: ({ values: e, setValue: t }) => /* @__PURE__ */ p(lg, {
+			spacing: 2,
+			children: [/* @__PURE__ */ p(U_, {
+				exclusive: !0,
+				fullWidth: !0,
+				size: "small",
+				value: e.sourceKind ?? "uri",
+				onChange: (e, n) => n && t("sourceKind", n),
+				"aria-label": "Parquet source",
+				children: [/* @__PURE__ */ f(R_, {
+					value: "uri",
+					children: "URL or path"
+				}), /* @__PURE__ */ f(R_, {
+					value: "secret",
+					children: "Secret"
+				})]
+			}), e.sourceKind === "secret" ? /* @__PURE__ */ p(lg, {
 				direction: {
 					xs: "column",
 					sm: "row"
@@ -14402,106 +14583,170 @@ var f1 = So(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.4
 				children: [/* @__PURE__ */ f(A_, {
 					required: !0,
 					fullWidth: !0,
-					label: "Source schema",
-					value: e.sourceSchema ?? "public",
-					onChange: (e) => t("sourceSchema", e.target.value)
+					label: "Source Secret",
+					value: e.secretName ?? "",
+					onChange: (e) => t("secretName", e.target.value)
 				}), /* @__PURE__ */ f(A_, {
 					required: !0,
 					fullWidth: !0,
-					label: "Source table",
-					value: e.sourceTable ?? "",
-					onChange: (e) => t("sourceTable", e.target.value)
+					label: "Secret key",
+					value: e.uriKey ?? "uri",
+					onChange: (e) => t("uriKey", e.target.value)
 				})]
-			})
-		]
-	}),
-	validate: (e) => {
-		if (!e.secretName?.trim()) return "Connection Secret is required.";
-		if (!e.connectionKey?.trim()) return "Secret key is required.";
-		if (!p1.test(e.sourceSchema ?? "")) return "Source schema is invalid.";
-		if (!p1.test(e.sourceTable ?? "")) return "Source table is invalid.";
-	},
-	buildConnector: (e, t) => ({
-		type: "Postgres",
-		secretRef: { name: e.secretName.trim() },
-		postgres: {
-			connectionKey: e.connectionKey.trim(),
-			schema: e.sourceSchema.trim(),
-			table: e.sourceTable.trim()
+			}) : /* @__PURE__ */ f(A_, {
+				required: !0,
+				label: "Parquet URI",
+				placeholder: "s3://bucket/path/*.parquet",
+				helperText: "Public S3/HTTP URI or a path visible to the DuckDB runtime",
+				value: e.uri ?? "",
+				onChange: (e) => t("uri", e.target.value)
+			})]
+		}),
+		validate: (e) => {
+			if (e.sourceKind === "secret") {
+				if (!e.secretName?.trim()) return "Source Secret is required.";
+				if (!e.uriKey?.trim()) return "Secret key is required.";
+			} else if (!e.uri?.trim()) return "Parquet URI is required.";
 		},
-		destination: t
-	})
-}, {
-	id: "Parquet",
-	label: "Parquet / S3",
-	description: "Read one or more Parquet files from HTTP or object storage.",
-	defaults: {
-		sourceKind: "uri",
-		uri: "",
-		secretName: "",
-		uriKey: "uri"
+		buildConnector: (e, t) => e.sourceKind === "secret" ? {
+			type: "Parquet",
+			secretRef: { name: e.secretName.trim() },
+			parquet: { uriKey: e.uriKey.trim() },
+			destination: t
+		} : {
+			type: "Parquet",
+			parquet: { uri: e.uri.trim() },
+			destination: t
+		}
 	},
-	fields: ({ values: e, setValue: t }) => /* @__PURE__ */ p(lg, {
-		spacing: 2,
-		children: [/* @__PURE__ */ p(U_, {
-			exclusive: !0,
-			fullWidth: !0,
-			size: "small",
-			value: e.sourceKind ?? "uri",
-			onChange: (e, n) => n && t("sourceKind", n),
-			"aria-label": "Parquet source",
-			children: [/* @__PURE__ */ f(R_, {
-				value: "uri",
-				children: "URL or path"
-			}), /* @__PURE__ */ f(R_, {
-				value: "secret",
-				children: "Secret"
-			})]
-		}), e.sourceKind === "secret" ? /* @__PURE__ */ p(lg, {
-			direction: {
-				xs: "column",
-				sm: "row"
-			},
+	...["CSV", "JSON"].map((e) => ({
+		id: e,
+		label: e,
+		description: e === "CSV" ? "Import a bounded CSV file from public HTTP or object storage." : "Import a bounded JSON array or newline-delimited document.",
+		defaults: {
+			sourceKind: "uri",
+			uri: "",
+			secretName: "",
+			uriKey: "uri",
+			delimiter: ",",
+			jsonFormat: "auto",
+			maxRows: "100000"
+		},
+		fields: ({ values: t, setValue: n }) => /* @__PURE__ */ p(lg, {
 			spacing: 2,
-			children: [/* @__PURE__ */ f(A_, {
-				required: !0,
-				fullWidth: !0,
-				label: "Source Secret",
-				value: e.secretName ?? "",
-				onChange: (e) => t("secretName", e.target.value)
-			}), /* @__PURE__ */ f(A_, {
-				required: !0,
-				fullWidth: !0,
-				label: "Secret key",
-				value: e.uriKey ?? "uri",
-				onChange: (e) => t("uriKey", e.target.value)
-			})]
-		}) : /* @__PURE__ */ f(A_, {
-			required: !0,
-			label: "Parquet URI",
-			placeholder: "s3://bucket/path/*.parquet",
-			helperText: "Public S3/HTTP URI or a path visible to the DuckDB runtime",
-			value: e.uri ?? "",
-			onChange: (e) => t("uri", e.target.value)
-		})]
-	}),
-	validate: (e) => {
-		if (e.sourceKind === "secret") {
-			if (!e.secretName?.trim()) return "Source Secret is required.";
-			if (!e.uriKey?.trim()) return "Secret key is required.";
-		} else if (!e.uri?.trim()) return "Parquet URI is required.";
-	},
-	buildConnector: (e, t) => e.sourceKind === "secret" ? {
-		type: "Parquet",
-		secretRef: { name: e.secretName.trim() },
-		parquet: { uriKey: e.uriKey.trim() },
-		destination: t
-	} : {
-		type: "Parquet",
-		parquet: { uri: e.uri.trim() },
-		destination: t
-	}
-}];
+			children: [
+				/* @__PURE__ */ p(U_, {
+					exclusive: !0,
+					fullWidth: !0,
+					size: "small",
+					value: t.sourceKind ?? "uri",
+					onChange: (e, t) => t && n("sourceKind", t),
+					"aria-label": `${e} source`,
+					children: [/* @__PURE__ */ f(R_, {
+						value: "uri",
+						children: "Public URL"
+					}), /* @__PURE__ */ f(R_, {
+						value: "secret",
+						children: "Secret"
+					})]
+				}),
+				t.sourceKind === "secret" ? /* @__PURE__ */ p(lg, {
+					direction: {
+						xs: "column",
+						sm: "row"
+					},
+					spacing: 2,
+					children: [/* @__PURE__ */ f(A_, {
+						required: !0,
+						fullWidth: !0,
+						label: "Source Secret",
+						value: t.secretName ?? "",
+						onChange: (e) => n("secretName", e.target.value)
+					}), /* @__PURE__ */ f(A_, {
+						required: !0,
+						fullWidth: !0,
+						label: "Secret key",
+						value: t.uriKey ?? "uri",
+						onChange: (e) => n("uriKey", e.target.value)
+					})]
+				}) : /* @__PURE__ */ f(A_, {
+					required: !0,
+					label: `${e} URI`,
+					placeholder: e === "CSV" ? "https://data.example/events.csv" : "s3://bucket/events.json",
+					value: t.uri ?? "",
+					onChange: (e) => n("uri", e.target.value)
+				}),
+				e === "CSV" ? /* @__PURE__ */ f(A_, {
+					required: !0,
+					label: "Delimiter",
+					value: t.delimiter ?? ",",
+					onChange: (e) => n("delimiter", e.target.value)
+				}) : /* @__PURE__ */ p(Op, {
+					fullWidth: !0,
+					children: [/* @__PURE__ */ f(am, {
+						id: `json-format-${e}`,
+						children: "JSON format"
+					}), /* @__PURE__ */ p(Gh, {
+						labelId: `json-format-${e}`,
+						label: "JSON format",
+						value: t.jsonFormat ?? "auto",
+						onChange: (e) => n("jsonFormat", e.target.value),
+						children: [
+							/* @__PURE__ */ f(Xh, {
+								value: "auto",
+								children: "Auto"
+							}),
+							/* @__PURE__ */ f(Xh, {
+								value: "newline_delimited",
+								children: "Newline-delimited"
+							}),
+							/* @__PURE__ */ f(Xh, {
+								value: "array",
+								children: "Array"
+							})
+						]
+					})]
+				}),
+				/* @__PURE__ */ f(A_, {
+					required: !0,
+					type: "number",
+					label: "Maximum rows",
+					inputProps: {
+						min: 1,
+						max: 1e6
+					},
+					value: t.maxRows ?? "100000",
+					onChange: (e) => n("maxRows", e.target.value)
+				})
+			]
+		}),
+		validate: (t) => {
+			if (t.sourceKind === "secret") {
+				if (!t.secretName?.trim()) return "Source Secret is required.";
+				if (!t.uriKey?.trim()) return "Secret key is required.";
+			} else if (!t.uri?.trim()) return `${e} URI is required.`;
+			if (e === "CSV" && [...t.delimiter ?? ""].length !== 1) return "CSV delimiter must be one character.";
+			let n = Number(t.maxRows);
+			if (!Number.isInteger(n) || n < 1 || n > 1e6) return "Maximum rows must be between 1 and 1,000,000.";
+		},
+		buildConnector: (t, n) => {
+			let r = {
+				...t.sourceKind === "secret" ? { uriKey: t.uriKey.trim() } : { uri: t.uri.trim() },
+				maxRows: Number(t.maxRows),
+				...e === "CSV" ? {
+					delimiter: t.delimiter,
+					header: !0
+				} : { jsonFormat: t.jsonFormat }
+			};
+			return {
+				type: e,
+				...t.sourceKind === "secret" ? { secretRef: { name: t.secretName.trim() } } : {},
+				...e === "CSV" ? { csv: r } : { json: r },
+				destination: n
+			};
+		}
+	}))
+];
 function h1({ job: e }) {
 	let t = e.phase ?? "Pending";
 	return /* @__PURE__ */ p(lg, {
@@ -14550,6 +14795,15 @@ function h1({ job: e }) {
 					e.destination.mode
 				]
 			}),
+			e.progressKnown && /* @__PURE__ */ p(Jc, {
+				color: "text.secondary",
+				children: [
+					"Processed ",
+					(e.rowsProcessed ?? 0).toLocaleString(),
+					" rows",
+					e.bytesKnown ? ` · ${e.bytesProcessed?.toLocaleString() ?? 0} bytes` : " · bytes unavailable"
+				]
+			}),
 			e.message && /* @__PURE__ */ f(Bc, {
 				severity: t === "Failed" ? "error" : "info",
 				children: e.message
@@ -14577,7 +14831,12 @@ function g1({ open: e, instance: t, writerEndpoint: n, activeJob: r, canImport: 
 		_({ ...h.defaults }), C("");
 	}, [h]), c(() => {
 		e || (D(void 0), C(""));
-	}, [e]);
+	}, [e]), c(() => {
+		g.importMode === "incremental" && y((e) => ({
+			...e,
+			mode: "Append"
+		}));
+	}, [g.importMode]);
 	let k = (e) => {
 		m(e);
 	}, A = (e, t) => _((n) => ({
@@ -14726,6 +14985,7 @@ function g1({ open: e, instance: t, writerEndpoint: n, activeJob: r, canImport: 
 							})),
 							children: [/* @__PURE__ */ f(Xh, {
 								value: "Create",
+								disabled: d === "Postgres" && g.importMode === "incremental",
 								children: "Create new table"
 							}), /* @__PURE__ */ f(Xh, {
 								value: "Append",

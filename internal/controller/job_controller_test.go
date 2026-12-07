@@ -258,6 +258,100 @@ func TestValidateJobSpecConnectorShapes(t *testing.T) {
 	}
 }
 
+func TestValidateJobSpecDataMovementSafety(t *testing.T) {
+	validCSV := duckdbv1alpha1.DuckDBJobSpec{
+		Connector: &duckdbv1alpha1.DuckDBJobConnector{
+			Type: duckdbv1alpha1.DuckDBJobConnectorCSV,
+			CSV: &duckdbv1alpha1.FileConnector{
+				URI:        "https://data.example/events.csv",
+				MaxRows:    1000,
+				Delimiter:  ",",
+				JSONFormat: "",
+			},
+			Destination: duckdbv1alpha1.DuckDBJobDestination{
+				Table: "events",
+				Mode:  duckdbv1alpha1.DuckDBJobDestinationCreate,
+			},
+		},
+	}
+	if err := validateJobSpec(validCSV); err != nil {
+		t.Fatal(err)
+	}
+
+	invalid := []duckdbv1alpha1.DuckDBJobConnector{
+		{
+			Type: duckdbv1alpha1.DuckDBJobConnectorCSV,
+			CSV: &duckdbv1alpha1.FileConnector{
+				URI:       "https://data.example/../secret.csv",
+				Delimiter: ",",
+			},
+			Destination: validCSV.Connector.Destination,
+		},
+		{
+			Type: duckdbv1alpha1.DuckDBJobConnectorExport,
+			Export: &duckdbv1alpha1.ExportConnector{
+				URI:    "https://example.com/events.csv",
+				Format: duckdbv1alpha1.DuckDBExportCSV,
+			},
+			Destination: validCSV.Connector.Destination,
+		},
+		{
+			Type: duckdbv1alpha1.DuckDBJobConnectorPostgres,
+			SecretRef: &corev1.LocalObjectReference{
+				Name: "source",
+			},
+			Postgres: &duckdbv1alpha1.PostgresConnector{
+				Schema: "public",
+				Table:  "events",
+				Incremental: &duckdbv1alpha1.PostgresIncremental{
+					WatermarkColumn: "id",
+					CheckpointKey:   "events",
+					WatermarkType:   duckdbv1alpha1.DuckDBJobWatermarkBigInt,
+					InitialValue:    "0",
+				},
+			},
+			Destination: duckdbv1alpha1.DuckDBJobDestination{Table: "events"},
+		},
+	}
+	for _, connector := range invalid {
+		spec := duckdbv1alpha1.DuckDBJobSpec{Connector: &connector}
+		if err := validateJobSpec(spec); err == nil {
+			t.Fatalf("unsafe connector accepted: %#v", connector)
+		}
+	}
+}
+
+func TestConfigureRunJobProjectsOnlyCSVSecretURIKey(t *testing.T) {
+	job, endpoint := testJobObjects()
+	job.Spec.SQL = ""
+	job.Spec.Parameters = nil
+	job.Spec.Connector = &duckdbv1alpha1.DuckDBJobConnector{
+		Type:      duckdbv1alpha1.DuckDBJobConnectorCSV,
+		SecretRef: &corev1.LocalObjectReference{Name: "source-csv"},
+		CSV: &duckdbv1alpha1.FileConnector{
+			URIKey:  "signed-url",
+			MaxRows: 50,
+		},
+		Destination: duckdbv1alpha1.DuckDBJobDestination{
+			Table: "events",
+			Mode:  duckdbv1alpha1.DuckDBJobDestinationAppend,
+		},
+	}
+	run := &batchv1.Job{}
+	if err := configureRunJob(job, endpoint, run, "runtime:test"); err != nil {
+		t.Fatal(err)
+	}
+	items := run.Spec.Template.Spec.Volumes[1].Secret.Items
+	if len(items) != 1 || items[0].Key != "signed-url" {
+		t.Fatalf("projected Secret keys = %#v", items)
+	}
+	env := envMap(run.Spec.Template.Spec.Containers[0].Env)
+	if strings.Contains(env["DUCKDB_JOB_CONNECTOR"], "https://") ||
+		strings.Contains(env["DUCKDB_JOB_CONNECTOR"], "signature") {
+		t.Fatalf("connector environment leaked a URI: %q", env["DUCKDB_JOB_CONNECTOR"])
+	}
+}
+
 func testJobObjects() (*duckdbv1alpha1.DuckDBJob, *duckdbv1alpha1.DuckDBEndpoint) {
 	job := &duckdbv1alpha1.DuckDBJob{
 		ObjectMeta: metav1.ObjectMeta{

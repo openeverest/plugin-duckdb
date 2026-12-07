@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"regexp"
 	"sort"
@@ -669,21 +670,148 @@ func validateJobSpec(spec duckdbv1alpha1.DuckDBJobSpec) error {
 	}
 	switch connector.Type {
 	case duckdbv1alpha1.DuckDBJobConnectorPostgres:
-		if connector.Postgres == nil || connector.Parquet != nil || connector.SecretRef == nil {
+		if connector.Postgres == nil || connector.Parquet != nil || connector.CSV != nil ||
+			connector.JSON != nil || connector.Export != nil || connector.SecretRef == nil {
 			return fmt.Errorf("Postgres connector requires postgres settings and secretRef")
 		}
 		if !sqlIdentifier.MatchString(connector.Postgres.Schema) ||
 			!sqlIdentifier.MatchString(connector.Postgres.Table) {
 			return fmt.Errorf("Postgres connector uses an invalid SQL identifier")
 		}
+		if incremental := connector.Postgres.Incremental; incremental != nil {
+			if connector.Destination.Mode != duckdbv1alpha1.DuckDBJobDestinationAppend ||
+				!sqlIdentifier.MatchString(incremental.WatermarkColumn) ||
+				strings.TrimSpace(incremental.CheckpointKey) == "" ||
+				strings.TrimSpace(incremental.InitialValue) == "" {
+				return fmt.Errorf("Postgres incremental imports require Append, a watermark, checkpoint key, and initial value")
+			}
+			switch incremental.WatermarkType {
+			case duckdbv1alpha1.DuckDBJobWatermarkBigInt,
+				duckdbv1alpha1.DuckDBJobWatermarkTimestamp,
+				duckdbv1alpha1.DuckDBJobWatermarkString:
+			default:
+				return fmt.Errorf("Postgres watermark type is invalid")
+			}
+			if incremental.MaxRows < 0 || incremental.MaxRows > 100000 {
+				return fmt.Errorf("Postgres incremental maxRows is invalid")
+			}
+		}
 	case duckdbv1alpha1.DuckDBJobConnectorParquet:
-		if connector.Parquet == nil || connector.Postgres != nil ||
+		if connector.Parquet == nil || connector.Postgres != nil || connector.CSV != nil ||
+			connector.JSON != nil || connector.Export != nil ||
 			(connector.SecretRef == nil && strings.TrimSpace(connector.Parquet.URI) == "") ||
 			(connector.SecretRef != nil && strings.TrimSpace(connector.Parquet.URI) != "") {
 			return fmt.Errorf("Parquet connector requires either a non-empty uri or secretRef")
 		}
+		if connector.SecretRef == nil {
+			if err := validateControllerURI(connector.Parquet.URI, false); err != nil {
+				return fmt.Errorf("Parquet connector URI: %w", err)
+			}
+		}
+		if connector.Parquet.MaxRows < 0 || connector.Parquet.MaxRows > 1000000 {
+			return fmt.Errorf("Parquet maxRows is invalid")
+		}
+	case duckdbv1alpha1.DuckDBJobConnectorCSV:
+		if connector.CSV == nil || connector.Postgres != nil || connector.Parquet != nil ||
+			connector.JSON != nil || connector.Export != nil {
+			return fmt.Errorf("CSV connector settings are required")
+		}
+		if err := validateFileConnector(connector.CSV, connector.SecretRef); err != nil {
+			return fmt.Errorf("CSV connector: %w", err)
+		}
+		if connector.CSV.Delimiter != "" && len([]rune(connector.CSV.Delimiter)) != 1 {
+			return fmt.Errorf("CSV delimiter must be one character")
+		}
+		if connector.CSV.MaxRows < 0 || connector.CSV.MaxRows > 1000000 {
+			return fmt.Errorf("CSV maxRows is invalid")
+		}
+	case duckdbv1alpha1.DuckDBJobConnectorJSON:
+		if connector.JSON == nil || connector.Postgres != nil || connector.Parquet != nil ||
+			connector.CSV != nil || connector.Export != nil {
+			return fmt.Errorf("JSON connector settings are required")
+		}
+		if err := validateFileConnector(connector.JSON, connector.SecretRef); err != nil {
+			return fmt.Errorf("JSON connector: %w", err)
+		}
+		switch connector.JSON.JSONFormat {
+		case "", "auto", "newline_delimited", "array":
+		default:
+			return fmt.Errorf("JSON connector format is invalid")
+		}
+		if connector.JSON.MaxRows < 0 || connector.JSON.MaxRows > 1000000 {
+			return fmt.Errorf("JSON maxRows is invalid")
+		}
+	case duckdbv1alpha1.DuckDBJobConnectorExport:
+		if connector.Export == nil || connector.Postgres != nil || connector.Parquet != nil ||
+			connector.CSV != nil || connector.JSON != nil ||
+			(connector.SecretRef == nil && strings.TrimSpace(connector.Export.URI) == "") ||
+			(connector.SecretRef != nil && strings.TrimSpace(connector.Export.URI) != "") {
+			return fmt.Errorf("Export connector requires either a non-empty uri or secretRef")
+		}
+		if connector.Export.Format != duckdbv1alpha1.DuckDBExportParquet &&
+			connector.Export.Format != duckdbv1alpha1.DuckDBExportCSV {
+			return fmt.Errorf("Export connector format is invalid")
+		}
+		if connector.SecretRef == nil {
+			if err := validateControllerURI(connector.Export.URI, true); err != nil {
+				return fmt.Errorf("Export connector URI: %w", err)
+			}
+		}
+		if connector.Export.MaxRows < 0 || connector.Export.MaxRows > 1000000 {
+			return fmt.Errorf("Export maxRows is invalid")
+		}
 	default:
 		return fmt.Errorf("unsupported connector type %q", connector.Type)
+	}
+
+	return nil
+}
+
+func validateFileConnector(
+	connector *duckdbv1alpha1.FileConnector,
+	secretRef *corev1.LocalObjectReference,
+) error {
+	if (secretRef == nil && strings.TrimSpace(connector.URI) == "") ||
+		(secretRef != nil && strings.TrimSpace(connector.URI) != "") {
+		return fmt.Errorf("either a non-empty uri or secretRef is required")
+	}
+	if secretRef == nil {
+		return validateControllerURI(connector.URI, false)
+	}
+	return nil
+}
+
+func validateControllerURI(value string, destination bool) error {
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil ||
+		parsed.Fragment != "" {
+		return fmt.Errorf("URI must use an approved object or HTTP scheme without credentials")
+	}
+	if parsed.RawQuery != "" {
+		return fmt.Errorf("URI query parameters require secretRef")
+	}
+	allowed := false
+	switch strings.ToLower(parsed.Scheme) {
+	case "s3", "r2", "gs", "gcs", "azure", "az", "abfs", "abfss":
+		allowed = true
+	case "http", "https":
+		allowed = !destination
+	}
+	if !allowed {
+		return fmt.Errorf("URI scheme is not allowed")
+	}
+	decoded, err := url.PathUnescape(parsed.EscapedPath())
+	if err != nil || strings.Contains(decoded, `\`) {
+		return fmt.Errorf("URI path is invalid")
+	}
+	for _, part := range strings.Split(decoded, "/") {
+		if part == "." || part == ".." {
+			return fmt.Errorf("URI path must not contain traversal segments")
+		}
+	}
+	if destination &&
+		(decoded == "" || strings.HasSuffix(decoded, "/") || strings.ContainsAny(decoded, "*?[")) {
+		return fmt.Errorf("export URI must identify one exact object path")
 	}
 	return nil
 }
@@ -704,6 +832,33 @@ func connectorSecretKey(connector *duckdbv1alpha1.DuckDBJobConnector) (string, e
 			return "", fmt.Errorf("Parquet connector settings are required")
 		}
 		key := connector.Parquet.URIKey
+		if key == "" {
+			key = "uri"
+		}
+		return key, nil
+	case duckdbv1alpha1.DuckDBJobConnectorCSV:
+		if connector.CSV == nil {
+			return "", fmt.Errorf("CSV connector settings are required")
+		}
+		key := connector.CSV.URIKey
+		if key == "" {
+			key = "uri"
+		}
+		return key, nil
+	case duckdbv1alpha1.DuckDBJobConnectorJSON:
+		if connector.JSON == nil {
+			return "", fmt.Errorf("JSON connector settings are required")
+		}
+		key := connector.JSON.URIKey
+		if key == "" {
+			key = "uri"
+		}
+		return key, nil
+	case duckdbv1alpha1.DuckDBJobConnectorExport:
+		if connector.Export == nil {
+			return "", fmt.Errorf("Export connector settings are required")
+		}
+		key := connector.Export.URIKey
 		if key == "" {
 			key = "uri"
 		}

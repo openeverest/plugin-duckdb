@@ -272,12 +272,27 @@ func TestStatementScriptBindsAndCommitsOneStatement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := statementScript(sql, "job-123", "ducklake", false)
+	script := statementScript(sql, "job-123", "ducklake", false, nil, nil)
 	if strings.Contains(script, "BEGIN TRANSACTION") ||
 		!strings.Contains(script, "CREATE TABLE events AS") ||
 		!strings.Contains(script, "UPDATE lake.__plugin_duckdb_job_checkpoints") ||
 		!strings.Contains(script, "COMMIT;") {
 		t.Fatalf("statement script = %q", script)
+	}
+}
+
+func TestStatementScriptRelocksFilesystemForRemoteConnector(t *testing.T) {
+	script := statementScript(
+		`SELECT * FROM read_parquet($1)`,
+		"",
+		"duckdb",
+		true,
+		nil,
+		nil,
+	)
+	if !strings.HasPrefix(script, "SET disabled_filesystems = '';") ||
+		!strings.HasSuffix(script, runtimeFilesystemLockdownSQL) {
+		t.Fatalf("remote statement script = %q", script)
 	}
 }
 
@@ -298,5 +313,47 @@ func TestIdempotencyTableMatchesTarget(t *testing.T) {
 	}
 	if got := idempotencyTable("duckdb"); got != "main.__plugin_duckdb_job_checkpoints" {
 		t.Fatalf("generic checkpoint table = %q", got)
+	}
+}
+
+func TestIncrementalStatementUsesAtomicWatermarkCheckpoint(t *testing.T) {
+	script := statementScript(
+		`INSERT INTO "lake"."events" SELECT * FROM source`,
+		"run-123",
+		"ducklake",
+		false,
+		&StatementProgress{Schema: "lake", Table: "events", Delta: true},
+		&IncrementalProgress{
+			CheckpointKey:   "events-watermark",
+			WatermarkColumn: "updated_at",
+			Schema:          "lake",
+			Table:           "events",
+		},
+	)
+	for _, required := range []string{
+		"CREATE TABLE IF NOT EXISTS lake.__plugin_duckdb_import_checkpoints",
+		"__plugin_duckdb_import_watermark",
+		`INSERT INTO "lake"."events"`,
+		"ON CONFLICT (checkpoint_key) DO UPDATE",
+		"UPDATE lake.__plugin_duckdb_job_checkpoints",
+		"COMMIT;",
+		"rowsAffected",
+	} {
+		if !strings.Contains(script, required) {
+			t.Fatalf("incremental script missing %q: %q", required, script)
+		}
+	}
+}
+
+func TestDecodeResultUsesFinalProgressDocument(t *testing.T) {
+	result, err := decodeResult([]string{
+		`[{"Count":10}]`,
+		`[{"rowsAffected":10,"bytesAffected":0,"bytesKnown":false}]`,
+	}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.RowsAffected != 10 || result.BytesKnown {
+		t.Fatalf("progress result = %#v", result)
 	}
 }
