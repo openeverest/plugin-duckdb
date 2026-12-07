@@ -32,6 +32,13 @@ openeverest:
     limits:
       cpu: 250m
       memory: 128Mi
+  externalClient:
+    ingress:
+      enabled: false
+      className: ""
+      host: ""
+      tlsSecretName: ""
+      annotations: {}
 
 podAnnotations: {}
 podLabels: {}

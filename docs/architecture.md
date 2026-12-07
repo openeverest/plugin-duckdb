@@ -44,6 +44,14 @@ owned, deleted, or modified by endpoint reconciliation.
 Endpoint-managed objects carry an owner reference to the `DuckDBEndpoint`.
 Cross-namespace target references are not supported in the initial API.
 
+External clients terminate at the OpenEverest plugin backend, not at endpoint
+workers. The backend exchanges an existing user-management DuckLake access
+grant credential for a bounded short-lived session and uses the endpoint-owned
+worker token internally. It revalidates the grant on every operation and never
+returns provider, catalog, storage, or worker credentials. An optional TLS
+Ingress targets only this backend API path; endpoint Services remain
+`ClusterIP`.
+
 ## Source of truth and GitOps
 
 The Kubernetes `DuckDBEndpoint` spec is authoritative. Status reports observed

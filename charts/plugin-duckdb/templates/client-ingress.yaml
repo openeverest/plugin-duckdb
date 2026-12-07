@@ -1,0 +1,34 @@
+{{- if and .Values.openeverest.enabled .Values.openeverest.externalClient.ingress.enabled }}
+{{- $host := required "openeverest.externalClient.ingress.host is required" .Values.openeverest.externalClient.ingress.host }}
+{{- $tlsSecret := required "openeverest.externalClient.ingress.tlsSecretName is required" .Values.openeverest.externalClient.ingress.tlsSecretName }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "plugin-duckdb.fullname" . }}-client
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "plugin-duckdb.labels" . | nindent 4 }}
+  {{- with .Values.openeverest.externalClient.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.openeverest.externalClient.ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  tls:
+    - hosts:
+        - {{ $host | quote }}
+      secretName: {{ $tlsSecret | quote }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /client/v1
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "plugin-duckdb.fullname" . }}-backend
+                port:
+                  number: {{ .Values.openeverest.service.port }}
+{{- end }}

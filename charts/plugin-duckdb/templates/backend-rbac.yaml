@@ -22,7 +22,7 @@ rules:
     verbs: ["get", "list", "create"]
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["get"]
+    verbs: ["get", "list"]
   - apiGroups: ["events.k8s.io"]
     resources: ["events"]
     verbs: ["create"]

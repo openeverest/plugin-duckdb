@@ -37,10 +37,11 @@ const (
 )
 
 type backendServer struct {
-	kube       client.Client
-	everestURL string
-	k8sCluster string
-	httpClient *http.Client
+	kube           client.Client
+	everestURL     string
+	k8sCluster     string
+	httpClient     *http.Client
+	clientSessions *clientSessionStore
 }
 
 type duckLakeInstance struct {
@@ -127,10 +128,11 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 		k8sCluster = defaultK8sCluster
 	}
 	server := &backendServer{
-		kube:       kube,
-		everestURL: strings.TrimRight(everestURL, "/"),
-		k8sCluster: k8sCluster,
-		httpClient: &http.Client{Timeout: 60 * time.Second},
+		kube:           kube,
+		everestURL:     strings.TrimRight(everestURL, "/"),
+		k8sCluster:     k8sCluster,
+		httpClient:     &http.Client{Timeout: 60 * time.Second},
+		clientSessions: newClientSessionStore(),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /main.js", func(w http.ResponseWriter, _ *http.Request) {
@@ -170,6 +172,20 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 	mux.HandleFunc("DELETE /api/queries/{namespace}/{endpoint}/{id}", server.handleCancelQuery)
 	mux.HandleFunc("GET /api/jobs", server.handleListJobs)
 	mux.HandleFunc("POST /api/jobs", server.handleCreateJob)
+	mux.HandleFunc("GET /client/v1/openapi.yaml", serveOpenAPI)
+	mux.HandleFunc("POST /client/v1/sessions", server.handleCreateClientSession)
+	mux.HandleFunc(
+		"POST /client/v1/endpoints/{namespace}/{endpoint}/queries",
+		server.handleClientQuery,
+	)
+	mux.HandleFunc(
+		"GET /client/v1/endpoints/{namespace}/{endpoint}/queries/{id}",
+		server.handleClientQueryStatus,
+	)
+	mux.HandleFunc(
+		"DELETE /client/v1/endpoints/{namespace}/{endpoint}/queries/{id}",
+		server.handleClientCancelQuery,
+	)
 	return mux
 }
 
@@ -857,26 +873,51 @@ func (s *backendServer) proxyEndpointRequest(
 	method, path string,
 	body []byte,
 ) {
-	if endpoint.Status.QuerySecretRef == nil || endpoint.Status.QuerySecretRef.Name == "" {
-		apiError(w, http.StatusConflict, "DuckDB endpoint query credential is not ready")
+	status, contentType, responseBody, err := s.endpointRequest(r, endpoint, method, path, body)
+	if err != nil {
+		var transport *endpointTransportError
+		if errors.As(err, &transport) {
+			apiError(w, transport.status, transport.message)
+		} else {
+			apiError(w, http.StatusInternalServerError, "DuckDB endpoint request failed")
+		}
 		return
 	}
+	w.Header().Set("Content-Type", contentType)
+	w.WriteHeader(status)
+	_, _ = w.Write(responseBody)
+}
+
+func (s *backendServer) endpointRequest(
+	r *http.Request,
+	endpoint *duckdbv1alpha1.DuckDBEndpoint,
+	method, path string,
+	body []byte,
+) (int, string, []byte, error) {
+	if endpoint.Status.QuerySecretRef == nil || endpoint.Status.QuerySecretRef.Name == "" {
+		return 0, "", nil, &endpointTransportError{
+			status:  http.StatusConflict,
+			code:    "endpoint_not_ready",
+			message: "DuckDB endpoint query credential is not ready",
+		}
+	}
 	if endpoint.Status.Endpoint == "" {
-		apiError(w, http.StatusConflict, "DuckDB endpoint is not ready")
-		return
+		return 0, "", nil, &endpointTransportError{
+			status:  http.StatusConflict,
+			code:    "endpoint_not_ready",
+			message: "DuckDB endpoint is not ready",
+		}
 	}
 	secret := &corev1.Secret{}
 	if err := s.kube.Get(r.Context(), client.ObjectKey{
 		Namespace: endpoint.Namespace,
 		Name:      endpoint.Status.QuerySecretRef.Name,
 	}, secret); err != nil {
-		apiError(w, http.StatusInternalServerError, "read endpoint query credential failed")
-		return
+		return 0, "", nil, fmt.Errorf("read endpoint query credential: %w", err)
 	}
 	token := strings.TrimSpace(string(secret.Data["token"]))
 	if token == "" {
-		apiError(w, http.StatusInternalServerError, "endpoint query credential is empty")
-		return
+		return 0, "", nil, errors.New("endpoint query credential is empty")
 	}
 
 	request, err := http.NewRequestWithContext(
@@ -886,8 +927,7 @@ func (s *backendServer) proxyEndpointRequest(
 		strings.NewReader(string(body)),
 	)
 	if err != nil {
-		apiError(w, http.StatusInternalServerError, "build endpoint request failed")
-		return
+		return 0, "", nil, fmt.Errorf("build endpoint request: %w", err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	if len(body) != 0 {
@@ -895,13 +935,51 @@ func (s *backendServer) proxyEndpointRequest(
 	}
 	response, err := s.httpClient.Do(request)
 	if err != nil {
-		apiError(w, http.StatusBadGateway, "DuckDB endpoint request failed")
-		return
+		return 0, "", nil, &endpointTransportError{
+			status:  http.StatusBadGateway,
+			code:    "runtime_unavailable",
+			message: "DuckDB endpoint request failed",
+		}
 	}
 	defer response.Body.Close()
-	w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
-	w.WriteHeader(response.StatusCode)
-	_, _ = io.Copy(w, io.LimitReader(response.Body, maxProxiedQueryReply))
+	responseBody, err := io.ReadAll(io.LimitReader(response.Body, maxProxiedQueryReply+1))
+	if err != nil {
+		return 0, "", nil, &endpointTransportError{
+			status:  http.StatusBadGateway,
+			code:    "runtime_stream_failed",
+			message: "DuckDB endpoint response could not be read",
+		}
+	}
+	if int64(len(responseBody)) > maxProxiedQueryReply {
+		return 0, "", nil, &endpointTransportError{
+			status:  http.StatusBadGateway,
+			code:    "runtime_response_too_large",
+			message: "DuckDB endpoint response exceeds the bounded proxy limit",
+		}
+	}
+	return response.StatusCode, response.Header.Get("Content-Type"), responseBody, nil
+}
+
+type endpointTransportError struct {
+	status  int
+	code    string
+	message string
+}
+
+func (e *endpointTransportError) Error() string { return e.message }
+
+func writeEndpointTransportError(w http.ResponseWriter, err error) {
+	var transport *endpointTransportError
+	if errors.As(err, &transport) {
+		writeClientError(w, transport.status, transport.code, transport.message)
+		return
+	}
+	writeClientError(
+		w,
+		http.StatusInternalServerError,
+		"runtime_request_failed",
+		"DuckDB endpoint request failed",
+	)
 }
 
 func (s *backendServer) resolveDuckLakeInstance(

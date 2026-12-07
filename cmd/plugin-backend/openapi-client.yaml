@@ -1,0 +1,250 @@
+openapi: 3.1.0
+info:
+  title: OpenEverest DuckDB external client API
+  version: 1.0.0
+servers:
+  - url: /client/v1
+paths:
+  /sessions:
+    post:
+      summary: Exchange an endpoint grant key for a scoped short-lived session
+      security:
+        - accessKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionRequest'
+      responses:
+        '200':
+          description: Scoped session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /endpoints/{namespace}/{endpoint}/queries:
+    post:
+      summary: Submit a bounded query and return the first result page
+      security:
+        - sessionToken: []
+      parameters:
+        - $ref: '#/components/parameters/Namespace'
+        - $ref: '#/components/parameters/Endpoint'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QueryRequest'
+      responses:
+        '200':
+          description: First result page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Result'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+        '504':
+          $ref: '#/components/responses/Error'
+  /endpoints/{namespace}/{endpoint}/queries/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Namespace'
+      - $ref: '#/components/parameters/Endpoint'
+      - $ref: '#/components/parameters/QueryID'
+    get:
+      summary: Read status or a page of a retained bounded result
+      security:
+        - sessionToken: []
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            pattern: '^[0-9]+$'
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueryStatus'
+        '404':
+          $ref: '#/components/responses/Error'
+    delete:
+      summary: Cancel an active query
+      security:
+        - sessionToken: []
+      responses:
+        '202':
+          $ref: '#/components/responses/QueryStatus'
+        '409':
+          $ref: '#/components/responses/Error'
+components:
+  securitySchemes:
+    accessKey:
+      type: http
+      scheme: bearer
+      description: Long-lived oe_duckdb_ key from an InstanceUser access grant
+    sessionToken:
+      type: http
+      scheme: bearer
+      description: Short-lived oe_duckdb_session_ token
+  parameters:
+    Namespace:
+      name: namespace
+      in: path
+      required: true
+      schema: {type: string}
+    Endpoint:
+      name: endpoint
+      in: path
+      required: true
+      schema: {type: string}
+    QueryID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_-]{1,64}$'
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Missing or invalid bearer credential
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Endpoint scope or grant denied
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error:
+      description: Stable error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    QueryStatus:
+      description: Query lifecycle state
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/QueryStatus'
+  schemas:
+    SessionRequest:
+      type: object
+      additionalProperties: false
+      required: [namespace, endpoint]
+      properties:
+        namespace: {type: string, minLength: 1}
+        endpoint: {type: string, minLength: 1}
+    Session:
+      type: object
+      required: [accessToken, tokenType, expiresAt, scope]
+      properties:
+        accessToken: {type: string}
+        tokenType: {const: Bearer}
+        expiresAt: {type: string, format: date-time}
+        scope:
+          type: object
+          required: [namespace, endpoint, role]
+          properties:
+            namespace: {type: string}
+            endpoint: {type: string}
+            role:
+              type: string
+              enum: [read, readWrite, admin]
+    QueryRequest:
+      type: object
+      additionalProperties: false
+      required: [sql]
+      properties:
+        id:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{1,64}$'
+        sql:
+          type: string
+          minLength: 1
+        parameters:
+          type: array
+        statement:
+          type: boolean
+          description: Only accepted on a read-write endpoint by a readWrite or admin grant
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 1000
+    Result:
+      type: object
+      required: [queryId, columns, rows, rowCount, totalRowCount, truncated, offset]
+      properties:
+        queryId: {type: string}
+        columns:
+          type: array
+          items: {type: string}
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        rowCount: {type: integer}
+        totalRowCount: {type: integer}
+        truncated:
+          type: boolean
+          description: True when the endpoint row limit truncated the complete DuckDB result
+        offset: {type: integer}
+        nextCursor: {type: string}
+    QueryStatus:
+      type: object
+      required: [id, state, submittedAt, startedAt]
+      properties:
+        id: {type: string}
+        state:
+          type: string
+          enum: [running, canceling, succeeded, canceled, timed_out, failed]
+        submittedAt: {type: string, format: date-time}
+        startedAt: {type: string, format: date-time}
+        finishedAt: {type: string, format: date-time}
+        durationMs: {type: integer}
+        result:
+          $ref: '#/components/schemas/Result'
+        error:
+          $ref: '#/components/schemas/ErrorBody'
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorBody'
+    ErrorBody:
+      type: object
+      required: [code, message]
+      properties:
+        code: {type: string}
+        message: {type: string}

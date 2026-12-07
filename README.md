@@ -4,6 +4,18 @@ A Kubernetes-native DuckDB compute plugin for managed query endpoints. The
 portable controller and query runtime do not require OpenEverest or DuckLake.
 OpenEverest management and DuckLake target discovery are optional adapters.
 
+## External clients
+
+The optional OpenEverest backend exposes a TLS-ingress-wired, versioned
+`/client/v1` API. It exchanges existing DuckLake `InstanceUser` access keys for
+endpoint-scoped 15-minute sessions, revalidates grants for every operation,
+supports bounded paged results and cancellation, and never discloses provider,
+catalog, or object-storage credentials. See
+[the client API guide](docs/client-api.md) and
+[`examples/client.py`](examples/client.py).
+
+This is an HTTP/JSON API, not PostgreSQL wire, JDBC, or ODBC.
+
 ## Project boundary
 
 The plugin owns DuckDB endpoint compute only:

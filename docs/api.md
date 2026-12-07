@@ -122,6 +122,14 @@ target whose workers are unavailable is reported as `WorkloadProgressing`.
 
 Credentials and complete target Secrets are never published in status.
 
+Applications must use the OpenEverest plugin backend's `/client/v1` API rather
+than connecting to this worker-Service API. The backend exchanges an existing
+DuckLake access grant for an endpoint-scoped, short-lived session, paginates
+bounded results, and rechecks revocation for every request. The worker token
+shown in this section is an implementation detail read only by the backend.
+See [the external client API](client-api.md) for its typed contract and TLS
+ingress configuration.
+
 ## Validation
 
 The CRD enforces structural limits. The controller performs cross-field and
