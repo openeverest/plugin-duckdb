@@ -7,6 +7,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -28,18 +29,25 @@ import (
 )
 
 const (
-	conditionTargetResolved   = "TargetResolved"
-	conditionReady            = "Ready"
-	reasonResolved            = "Resolved"
-	reasonInvalidContract     = "InvalidConnectionContract"
-	reasonSecretNotFound      = "ConnectionSecretNotFound"
-	reasonUnsupportedAdapter  = "UnsupportedAdapter"
-	reasonUnsupportedRuntime  = "UnsupportedRuntime"
-	reasonInvalidWriterPolicy = "InvalidWriterPolicy"
-	reasonWriterLeaseHeld     = "WriterLeaseHeld"
-	reasonWorkloadReady       = "WorkloadReady"
-	reasonWorkloadProgressing = "WorkloadProgressing"
-	connectionSecretIndex     = ".spec.target.connectionSecretRef.name"
+	conditionTargetResolved     = "TargetResolved"
+	conditionReady              = "Ready"
+	conditionScalingActive      = "ScalingActive"
+	reasonResolved              = "Resolved"
+	reasonInvalidContract       = "InvalidConnectionContract"
+	reasonSecretNotFound        = "ConnectionSecretNotFound"
+	reasonUnsupportedAdapter    = "UnsupportedAdapter"
+	reasonUnsupportedRuntime    = "UnsupportedRuntime"
+	reasonInvalidWriterPolicy   = "InvalidWriterPolicy"
+	reasonInvalidScalingPolicy  = "InvalidScalingPolicy"
+	reasonWriterLeaseHeld       = "WriterLeaseHeld"
+	reasonWorkloadReady         = "WorkloadReady"
+	reasonWorkloadProgressing   = "WorkloadProgressing"
+	reasonFixedReplicas         = "FixedReplicas"
+	reasonAutoscalingActive     = "AutoscalingActive"
+	reasonAutoscalingPending    = "AutoscalingPending"
+	reasonMetricsUnavailable    = "MetricsUnavailable"
+	reasonAutoscalerUnavailable = "AutoscalerUnavailable"
+	connectionSecretIndex       = ".spec.target.connectionSecretRef.name"
 )
 
 // EndpointReconciler reconciles endpoint-owned DuckDB compute workloads.
@@ -55,6 +63,7 @@ type EndpointReconciler struct {
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbendpoints/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=monitoring.coreos.com,resources=podmonitors,verbs=get;list;watch;create;update;patch;delete
@@ -63,6 +72,9 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	logger := log.FromContext(ctx)
 	endpoint := &duckdbv1alpha1.DuckDBEndpoint{}
 	if err := r.Get(ctx, req.NamespacedName, endpoint); err != nil {
+		if apierrors.IsNotFound(err) {
+			clearEndpointReplicaMetrics(req.Namespace, req.Name)
+		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	original := endpoint.DeepCopy()
@@ -129,6 +141,19 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, r.statusPatch(ctx, original, endpoint)
 	}
 
+	scaling, err := resolveScalingPolicy(endpoint)
+	if err != nil {
+		if rejectErr := r.rejectTargetChange(
+			ctx, endpoint, original, reasonInvalidScalingPolicy, err.Error(),
+		); rejectErr != nil {
+			return ctrl.Result{}, rejectErr
+		}
+		if r.Recorder != nil {
+			r.Recorder.Event(endpoint, corev1.EventTypeWarning, reasonInvalidScalingPolicy, err.Error())
+		}
+		return ctrl.Result{}, r.statusPatch(ctx, original, endpoint)
+	}
+
 	writerFinalizerAdded, err := r.reconcileWriterPolicy(ctx, endpoint)
 	if err != nil {
 		reason := reasonInvalidWriterPolicy
@@ -163,9 +188,26 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, r.statusPatch(ctx, original, endpoint)
 	}
 
+	if scaling == nil {
+		if err := r.removeAutoscaler(ctx, endpoint); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	deployment, err := r.reconcileWorkloads(ctx, endpoint, runtimeConfig)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	var hpa *autoscalingv2.HorizontalPodAutoscaler
+	autoscalerAvailable := true
+	if scaling != nil {
+		hpa, err = r.reconcileAutoscaler(ctx, endpoint, deployment, scaling)
+		if err != nil {
+			if !isAutoscalerUnavailable(err) {
+				return ctrl.Result{}, err
+			}
+			autoscalerAvailable = false
+		}
 	}
 
 	endpoint.Status.ObservedGeneration = endpoint.Generation
@@ -205,12 +247,29 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		Group:             group,
 		MaxConcurrentJobs: maxJobs,
 	}
+	scalingCondition, autoscalingDesired := setAutoscalingStatus(
+		endpoint, deployment, hpa, autoscalerAvailable,
+	)
+	endpoint.Status.DesiredReplicas = autoscalingDesired
+	previousScaling := meta.FindStatusCondition(original.Status.Conditions, conditionScalingActive)
+	meta.SetStatusCondition(&endpoint.Status.Conditions, scalingCondition)
+	if r.Recorder != nil && conditionChanged(previousScaling, &scalingCondition) {
+		eventType := corev1.EventTypeNormal
+		if scalingCondition.Status == metav1.ConditionFalse {
+			eventType = corev1.EventTypeWarning
+		}
+		r.Recorder.Event(endpoint, eventType, scalingCondition.Reason, scalingCondition.Message)
+	}
 	rolloutObserved := deployment.Status.ObservedGeneration >= deployment.Generation
-	ready := rolloutObserved && deployment.Status.ReadyReplicas >= desiredReplicas(endpoint)
+	readyTarget := autoscalingDesired
+	if scaling != nil {
+		readyTarget = scaling.MinReplicas
+	}
+	ready := rolloutObserved && deployment.Status.ReadyReplicas >= readyTarget
 	conditionStatus := metav1.ConditionFalse
 	reason := reasonWorkloadProgressing
 	message := fmt.Sprintf("%d/%d endpoint replicas are ready",
-		deployment.Status.ReadyReplicas, desiredReplicas(endpoint))
+		deployment.Status.ReadyReplicas, readyTarget)
 	if !rolloutObserved {
 		message = fmt.Sprintf(
 			"waiting for rollout generation %d; observed %d",
@@ -241,11 +300,15 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		"reconciled DuckDB endpoint workload",
 		"endpoint", req.NamespacedName,
 		"targetType", resolved.TargetType,
+		"desiredReplicas", autoscalingDesired,
 		"readyReplicas", deployment.Status.ReadyReplicas,
 	)
+	observeEndpointReplicas(endpoint)
 	result := ctrl.Result{}
 	if !ready {
 		result.RequeueAfter = 5 * time.Second
+	} else if scaling != nil {
+		result.RequeueAfter = 15 * time.Second
 	}
 	return result, r.statusPatch(ctx, original, endpoint)
 }
@@ -374,6 +437,9 @@ func (r *EndpointReconciler) recordFailure(endpoint *duckdbv1alpha1.DuckDBEndpoi
 	endpoint.Status.Endpoint = ""
 	endpoint.Status.QuerySecretRef = nil
 	endpoint.Status.ReadyReplicas = 0
+	endpoint.Status.DesiredReplicas = 0
+	endpoint.Status.Autoscaling = nil
+	observeEndpointReplicas(endpoint)
 	meta.SetStatusCondition(&endpoint.Status.Conditions, metav1.Condition{
 		Type:               conditionTargetResolved,
 		Status:             metav1.ConditionFalse,
@@ -431,4 +497,13 @@ func (r *EndpointReconciler) statusPatch(
 ) error {
 	patch := client.MergeFrom(original)
 	return r.Status().Patch(ctx, endpoint, patch)
+}
+
+func conditionChanged(previous, current *metav1.Condition) bool {
+	if previous == nil {
+		return true
+	}
+	return previous.Status != current.Status ||
+		previous.Reason != current.Reason ||
+		previous.Message != current.Message
 }

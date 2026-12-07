@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -49,5 +50,29 @@ func TestRuntimeMuxRoutesAllQueryLifecycleEndpoints(t *testing.T) {
 			response.Header().Get("X-Method") != test.method {
 			t.Fatalf("%s %s status = %d", test.method, test.path, response.Code)
 		}
+	}
+}
+
+type testLifecycleHandler struct {
+	http.Handler
+	ready bool
+}
+
+func (h *testLifecycleHandler) Drain()      { h.ready = false }
+func (h *testLifecycleHandler) Ready() bool { return h.ready }
+
+func TestRuntimeReadinessReportsDrainingState(t *testing.T) {
+	handler := &testLifecycleHandler{
+		Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
+		ready:   true,
+	}
+	mux := newRuntimeMux(handler, "1.5.6", "ReadOnly")
+	handler.Drain()
+
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if response.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(response.Body.String(), `"status":"draining"`) {
+		t.Fatalf("readiness status = %d, body = %s", response.Code, response.Body.String())
 	}
 }

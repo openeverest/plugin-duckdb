@@ -151,6 +151,9 @@ func main() {
 			log.Fatal(err)
 		}
 	case <-ctx.Done():
+		if lifecycle, ok := queryHandler.(query.Lifecycle); ok {
+			lifecycle.Drain()
+		}
 		shutdownContext, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownContext); err != nil {
@@ -162,7 +165,15 @@ func main() {
 func newRuntimeMux(queryHandler http.Handler, expectedVersion, access string) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
-	mux.HandleFunc("GET /readyz", healthz)
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if lifecycle, ok := queryHandler.(query.Lifecycle); ok && !lifecycle.Ready() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "draining"})
+			return
+		}
+		healthz(w, nil)
+	})
 	mux.Handle("GET /metrics", promhttp.Handler())
 	mux.Handle("/api/v1/", queryHandler)
 	mux.HandleFunc("GET /api/v1/info", func(w http.ResponseWriter, _ *http.Request) {

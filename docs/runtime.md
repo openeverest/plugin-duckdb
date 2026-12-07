@@ -65,12 +65,24 @@ result. The server enforces row and encoded-byte limits, while DuckDB is
 configured with explicit memory and temporary-directory limits. Client or
 explicit cancellation terminates and recreates the DuckDB session.
 
+On `SIGTERM`, readiness changes to `503` before HTTP shutdown begins. New
+queries are rejected with `endpoint_draining` and `Retry-After: 1`, while
+already-admitted requests may finish during the grace period. The Deployment
+keeps one replacement surge slot and zero unavailable slots during rolling
+replacement. Read replicas are disposable; query-status records remain
+replica-local and may expire with a replica, while every successful POST
+remains a read-only, retry-safe operation.
+
 ## Observability
 
 The runtime exposes query counts by fixed outcome (`succeeded`, `failed`,
 `timed_out`, `canceled`, and `rejected`), active queries, duration, returned
 rows, and response bytes. Labels never include SQL, parameters, query IDs,
 endpoint names, or Secret-derived values.
+
+The controller exports `duckdb_endpoint_replicas{state="desired|ready"}` for
+each endpoint and records `ScalingActive`, HPA, and workload transition events.
+Events contain policy state, not SQL, credentials, or target data.
 
 For endpoints created with an OpenEverest lakehouse label, the controller also
 reconciles an optional Prometheus Operator `PodMonitor`. If the `PodMonitor` CRD

@@ -18,7 +18,20 @@ export interface DuckDBEndpoint {
   accessMode: "ReadOnly" | "ReadWrite";
   capabilities?: string[];
   grantedRoles?: string[];
+  replicas: number;
+  desiredReplicas: number;
   readyReplicas: number;
+  autoscaling?: {
+    minReplicas?: number;
+    maxReplicas?: number;
+    targetCPUUtilizationPercentage?: number;
+    scaleDownStabilizationSeconds?: number;
+  };
+  autoscalingStatus?: {
+    currentReplicas: number;
+    desiredReplicas: number;
+    lastScaleTime?: string;
+  };
   endpoint?: string;
   target?: {
     type?: string;
@@ -150,8 +163,9 @@ export async function fetchJobs(endpoint: DuckDBEndpoint): Promise<DuckDBJob[]> 
 
 export async function createReadOnlyEndpoint(
   instance: DuckLakeInstance,
+  autoscaling?: DuckDBEndpoint["autoscaling"],
 ): Promise<DuckDBEndpoint> {
-  return createEndpoint(instance, "ReadOnly");
+  return createEndpoint(instance, "ReadOnly", undefined, autoscaling);
 }
 
 export async function createReadWriteEndpoint(
@@ -184,6 +198,7 @@ async function createEndpoint(
   instance: DuckLakeInstance,
   accessMode: DuckDBEndpoint["accessMode"],
   name?: string,
+  autoscaling?: DuckDBEndpoint["autoscaling"],
 ): Promise<DuckDBEndpoint> {
   return (await apiFetch("/endpoints", {
     method: "POST",
@@ -194,6 +209,7 @@ async function createEndpoint(
       instance: instance.name,
       name,
       accessMode,
+      autoscaling,
     }),
   })) as DuckDBEndpoint;
 }

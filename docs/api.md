@@ -14,6 +14,10 @@
   single writer: it requires one replica and the controller acquires a
   target-scoped Lease.
 - `spec.replicas` is a fixed endpoint worker count, defaulting to `1`.
+- `spec.autoscaling` optionally replaces the fixed count for `ReadOnly`
+  endpoints with a controller-owned CPU HPA. It defaults to `minReplicas: 1`,
+  `maxReplicas: 10`, 70% CPU utilization, and a 300-second scale-down
+  stabilization window. A positive container CPU request is required.
 - `spec.runtime.version` may pin the expected DuckDB version.
 - `spec.runtime.image` may override the endpoint runtime image.
 - `spec.query` declares transport-neutral timeout, row/byte, memory, spill, and
@@ -116,12 +120,16 @@ Status contains:
 - `observedGeneration`;
 - `resolvedTarget` (`type`, DuckDB version, revision, and capabilities only);
 - endpoint address and ready replica information when available;
+- desired replica and HPA current/desired/last-scale state when available;
 - the endpoint-owned query Secret reference, without its value;
 - standard Kubernetes conditions.
 - effective identity, group, and job quota policy.
 
 The `Ready` condition reflects the endpoint Deployment rollout. A resolved
 target whose workers are unavailable is reported as `WorkloadProgressing`.
+For an autoscaled endpoint, `Ready` requires the configured minimum rather than
+requiring an in-progress scale-up target. `ScalingActive` reports whether the
+HPA is active, waiting for metrics, or unavailable.
 
 Credentials and complete target Secrets are never published in status.
 
@@ -159,3 +167,45 @@ Writer-capable endpoints commit a single prepared SQL statement per transaction.
 Read-only endpoints execute bounded `SELECT` wrappers in read-only transactions
 and roll them back. Externally coordinated and uncoordinated multi-writer modes
 are not supported by the CRD; users must not represent them with `ReadWrite`.
+
+## Read autoscaling
+
+Autoscaling is deliberately limited to read-only workers:
+
+```yaml
+spec:
+  accessMode: ReadOnly
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 12
+    targetCPUUtilizationPercentage: 70
+    scaleDownStabilizationSeconds: 300
+  podTemplate:
+    resources:
+      requests:
+        cpu: 250m
+```
+
+The controller validates that bounds are positive, `minReplicas` does not
+exceed `maxReplicas`, and the CPU target is valid. Bounds default to 1 and 10
+and are capped at 100. Kubernetes HPA CPU utilization requires resource
+requests. `ReadWrite` never honors this policy: it remains exactly one replica
+and keeps the target-scoped Lease.
+
+The HPA owns the Deployment scale subresource only while the policy exists.
+Metric absence leaves the last Deployment target intact and is reported as
+`MetricsUnavailable`. If the HPA API is unavailable, the controller continues
+at the last target (or the configured minimum for a new policy) and reports
+`AutoscalerUnavailable`.
+
+Rolling replacements use `maxUnavailable: 0`, `maxSurge: 1`, a five-second
+minimum-ready period, and graceful runtime draining. During termination, the
+runtime immediately reports not-ready and rejects new queries with
+`503 endpoint_draining` plus `Retry-After: 1`. A transport failure through the
+plugin backend uses `503 endpoint_unavailable` and the same retry signal.
+Queries are read-only, so clients can retry these transient failures.
+
+Scale-to-zero is intentionally unsupported. An ordinary Service with no
+endpoints is not an activation gateway: there is no component that can queue,
+admit, or wake a workload. A future activation gateway must provide those
+semantics before any zero minimum is accepted.

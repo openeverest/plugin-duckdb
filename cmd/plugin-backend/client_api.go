@@ -176,8 +176,9 @@ type runtimeQueryStatus struct {
 }
 
 type clientAPIErrorBody struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable,omitempty"`
 }
 
 func (s *backendServer) handleCreateClientSession(w http.ResponseWriter, r *http.Request) {

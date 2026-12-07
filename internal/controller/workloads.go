@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -70,6 +71,27 @@ func (r *EndpointReconciler) reconcileWorkloads(
 	if replicas == 0 {
 		replicas = 1
 	}
+	autoscalerControlsScale := false
+	if endpoint.Spec.Autoscaling != nil {
+		hpa := &autoscalingv2.HorizontalPodAutoscaler{}
+		err := r.Get(ctx, types.NamespacedName{
+			Namespace: endpoint.Namespace,
+			Name:      autoscalerName(endpoint.Name),
+		}, hpa)
+		switch {
+		case err == nil:
+			if !metav1.IsControlledBy(hpa, endpoint) {
+				return nil, fmt.Errorf(
+					"autoscaler %q already exists and is not owned by endpoint %q",
+					hpa.Name, endpoint.Name,
+				)
+			}
+			autoscalerControlsScale = true
+		case apierrors.IsNotFound(err), isAutoscalerUnavailable(err):
+		default:
+			return nil, fmt.Errorf("get endpoint autoscaler: %w", err)
+		}
+	}
 	port := endpoint.Spec.Exposure.Port
 	if port == 0 {
 		port = 8080
@@ -81,8 +103,22 @@ func (r *EndpointReconciler) reconcileWorkloads(
 			return err
 		}
 		deployment.Labels = labels
-		deployment.Spec.Replicas = &replicas
+		if endpoint.Spec.Autoscaling == nil {
+			deployment.Spec.Replicas = &replicas
+		} else if deployment.Spec.Replicas == nil ||
+			(!autoscalerControlsScale && endpoint.Status.Autoscaling == nil) {
+			policy, err := resolveScalingPolicy(endpoint)
+			if err != nil {
+				return err
+			}
+			deployment.Spec.Replicas = int32Ptr(policy.MinReplicas)
+		}
 		deployment.Spec.Strategy.Type = appsv1.RollingUpdateDeploymentStrategyType
+		deployment.Spec.Strategy.RollingUpdate = &appsv1.RollingUpdateDeployment{
+			MaxUnavailable: &intstr.IntOrString{Type: intstr.Int, IntVal: 0},
+			MaxSurge:       &intstr.IntOrString{Type: intstr.Int, IntVal: 1},
+		}
+		deployment.Spec.MinReadySeconds = 5
 		deployment.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
 		deployment.Spec.Template.ObjectMeta.Labels = labels
 		deployment.Spec.Template.Annotations = mergeStringMap(
@@ -90,6 +126,7 @@ func (r *EndpointReconciler) reconcileWorkloads(
 			map[string]string{"duckdb.openeverest.io/connection-revision": runtime.SecretRevision},
 		)
 		deployment.Spec.Template.Spec.ServiceAccountName = endpoint.Spec.PodTemplate.ServiceAccountName
+		deployment.Spec.Template.Spec.TerminationGracePeriodSeconds = int64Ptr(30)
 		deployment.Spec.Template.Spec.NodeSelector = endpoint.Spec.PodTemplate.NodeSelector
 		deployment.Spec.Template.Spec.Tolerations = endpoint.Spec.PodTemplate.Tolerations
 		deployment.Spec.Template.Spec.SecurityContext = &corev1.PodSecurityContext{
@@ -250,6 +287,9 @@ func (r *EndpointReconciler) deleteManagedWorkloads(
 	name := workloadName(endpoint.Name)
 	objects := []client.Object{
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: endpoint.Namespace}},
+		&autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: metav1.ObjectMeta{
+			Name: autoscalerName(endpoint.Name), Namespace: endpoint.Namespace,
+		}},
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: endpoint.Namespace}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 			Name:      queryAuthSecretName(endpoint.Name),
@@ -262,6 +302,9 @@ func (r *EndpointReconciler) deleteManagedWorkloads(
 		case apierrors.IsNotFound(err):
 			continue
 		case err != nil:
+			if isAutoscalerUnavailable(err) {
+				continue
+			}
 			return fmt.Errorf("get managed workload %T %q: %w", object, name, err)
 		case !metav1.IsControlledBy(object, endpoint):
 			return fmt.Errorf("refusing to delete %T %q not owned by endpoint %q", object, name, endpoint.Name)

@@ -47,6 +47,12 @@ long-lived DuckDB process per replica. Queries use prepared statements,
 server-enforced timeouts, row limits, read-only transactions, and concurrency
 admission.
 
+Read-only endpoints can optionally use a CPU HPA with explicit 1+ minimum and
+maximum bounds. The controller retains capacity when metrics or the HPA API
+are unavailable, drains rolling replacements without admitting new work, and
+never applies autoscaling to the Lease-protected ReadWrite replica. This MVP
+does not claim scale-to-zero.
+
 See [the architecture](docs/architecture.md) and the
 [connection contract](docs/connection-contract.md). See
 [the runtime policy](docs/runtime.md) for image, version, and extension rules.
@@ -77,6 +83,20 @@ spec:
       name: analytics-connection
   accessMode: ReadOnly
   replicas: 1
+```
+
+CPU autoscaling requires a positive runtime CPU request:
+
+```yaml
+spec:
+  accessMode: ReadOnly
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 12
+  podTemplate:
+    resources:
+      requests:
+        cpu: 250m
 ```
 
 The referenced Secret is described in

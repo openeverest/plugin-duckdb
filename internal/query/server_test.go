@@ -105,6 +105,29 @@ func TestQueryHandlerEnforcesTimeoutAndCancellation(t *testing.T) {
 	}
 }
 
+func TestQueryHandlerReturnsDeterministicRetrySignalWhileDraining(t *testing.T) {
+	handler := testHandler(t, executorFunc(func(context.Context, Request) (Result, error) {
+		t.Fatal("draining endpoint admitted a query")
+		return Result{}, nil
+	}))
+	lifecycle, ok := handler.(Lifecycle)
+	if !ok {
+		t.Fatal("query handler does not expose lifecycle controls")
+	}
+	lifecycle.Drain()
+
+	response := performRequest(handler, "secret", `{"sql":"SELECT 1"}`)
+	if response.Code != http.StatusServiceUnavailable ||
+		response.Header().Get("Retry-After") != "1" ||
+		!strings.Contains(response.Body.String(), `"code":"endpoint_draining"`) {
+		t.Fatalf("drain status = %d, headers = %v, body = %s",
+			response.Code, response.Header(), response.Body.String())
+	}
+	if lifecycle.Ready() {
+		t.Fatal("drained endpoint reported ready")
+	}
+}
+
 func TestQueryHandlerBoundsRowsAndConcurrency(t *testing.T) {
 	started := make(chan struct{})
 	releaseQuery := make(chan struct{})

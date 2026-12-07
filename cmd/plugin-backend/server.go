@@ -26,7 +26,9 @@ import (
 	"github.com/robfig/cron/v3"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -62,19 +64,23 @@ type duckLakeInstance struct {
 }
 
 type endpointView struct {
-	Name          string                         `json:"name"`
-	Namespace     string                         `json:"namespace"`
-	K8sCluster    string                         `json:"k8sCluster"`
-	Instance      string                         `json:"instance"`
-	Provider      string                         `json:"provider"`
-	Adapter       string                         `json:"adapter"`
-	AccessMode    duckdbv1alpha1.AccessMode      `json:"accessMode"`
-	Capabilities  []string                       `json:"capabilities,omitempty"`
-	GrantedRoles  []string                       `json:"grantedRoles,omitempty"`
-	ReadyReplicas int32                          `json:"readyReplicas"`
-	Endpoint      string                         `json:"endpoint,omitempty"`
-	Conditions    []metav1.Condition             `json:"conditions,omitempty"`
-	Target        *duckdbv1alpha1.ResolvedTarget `json:"target,omitempty"`
+	Name              string                            `json:"name"`
+	Namespace         string                            `json:"namespace"`
+	K8sCluster        string                            `json:"k8sCluster"`
+	Instance          string                            `json:"instance"`
+	Provider          string                            `json:"provider"`
+	Adapter           string                            `json:"adapter"`
+	AccessMode        duckdbv1alpha1.AccessMode         `json:"accessMode"`
+	Capabilities      []string                          `json:"capabilities,omitempty"`
+	GrantedRoles      []string                          `json:"grantedRoles,omitempty"`
+	Replicas          int32                             `json:"replicas"`
+	DesiredReplicas   int32                             `json:"desiredReplicas"`
+	ReadyReplicas     int32                             `json:"readyReplicas"`
+	Autoscaling       *duckdbv1alpha1.AutoscalingSpec   `json:"autoscaling,omitempty"`
+	AutoscalingStatus *duckdbv1alpha1.AutoscalingStatus `json:"autoscalingStatus,omitempty"`
+	Endpoint          string                            `json:"endpoint,omitempty"`
+	Conditions        []metav1.Condition                `json:"conditions,omitempty"`
+	Target            *duckdbv1alpha1.ResolvedTarget    `json:"target,omitempty"`
 }
 
 type jobView struct {
@@ -98,11 +104,13 @@ type jobView struct {
 }
 
 type createEndpointRequest struct {
-	K8sCluster string `json:"k8sCluster,omitempty"`
-	Namespace  string `json:"namespace"`
-	Instance   string `json:"instance"`
-	Name       string `json:"name,omitempty"`
-	AccessMode string `json:"accessMode,omitempty"`
+	K8sCluster  string                          `json:"k8sCluster,omitempty"`
+	Namespace   string                          `json:"namespace"`
+	Instance    string                          `json:"instance"`
+	Name        string                          `json:"name,omitempty"`
+	AccessMode  string                          `json:"accessMode,omitempty"`
+	Autoscaling *duckdbv1alpha1.AutoscalingSpec `json:"autoscaling,omitempty"`
+	CPURequest  string                          `json:"cpuRequest,omitempty"`
 }
 
 type createJobRequest struct {
@@ -310,6 +318,28 @@ func (s *backendServer) handleCreateEndpoint(w http.ResponseWriter, r *http.Requ
 	if accessMode == "" {
 		accessMode = duckdbv1alpha1.AccessModeReadOnly
 	}
+	if accessMode != duckdbv1alpha1.AccessModeReadOnly &&
+		accessMode != duckdbv1alpha1.AccessModeReadWrite {
+		apiError(w, http.StatusBadRequest, "accessMode must be ReadOnly or ReadWrite")
+		return
+	}
+	if req.Autoscaling != nil && accessMode == duckdbv1alpha1.AccessModeReadWrite {
+		apiError(w, http.StatusBadRequest, "ReadWrite endpoints cannot autoscale")
+		return
+	}
+	resources := corev1.ResourceRequirements{}
+	if req.Autoscaling != nil {
+		value := req.CPURequest
+		if value == "" {
+			value = "250m"
+		}
+		cpu, err := resource.ParseQuantity(value)
+		if err != nil || cpu.Sign() <= 0 {
+			apiError(w, http.StatusBadRequest, "cpuRequest must be a positive Kubernetes quantity")
+			return
+		}
+		resources.Requests = corev1.ResourceList{corev1.ResourceCPU: cpu}
+	}
 	instance, err := s.resolveDuckLakeInstance(r.Context(), jwt, req.K8sCluster, req.Namespace, req.Instance)
 	if err != nil {
 		writeEverestError(w, err)
@@ -354,8 +384,12 @@ func (s *backendServer) handleCreateEndpoint(w http.ResponseWriter, r *http.Requ
 					Name: instance.ConnectionSecret,
 				},
 			},
-			AccessMode: accessMode,
-			Replicas:   1,
+			AccessMode:  accessMode,
+			Replicas:    1,
+			Autoscaling: req.Autoscaling,
+			PodTemplate: duckdbv1alpha1.PodTemplateSpec{
+				Resources: resources,
+			},
 		},
 	}
 	if err := s.kube.Create(r.Context(), endpoint); err != nil {
@@ -367,7 +401,9 @@ func (s *backendServer) handleCreateEndpoint(w http.ResponseWriter, r *http.Requ
 				return
 			}
 			if existing.Spec.Target.ConnectionSecretRef.Name == instance.ConnectionSecret &&
-				existing.Spec.AccessMode == accessMode {
+				existing.Spec.AccessMode == accessMode &&
+				equality.Semantic.DeepEqual(existing.Spec.Autoscaling, req.Autoscaling) &&
+				equality.Semantic.DeepEqual(existing.Spec.PodTemplate.Resources, resources) {
 				writeJSON(w, viewEndpoint(existing, instance, roles))
 				return
 			}
@@ -998,17 +1034,12 @@ func (s *backendServer) proxyEndpointRequest(
 	method, path string,
 	body []byte,
 ) {
-	status, contentType, responseBody, err := s.endpointRequest(r, endpoint, method, path, body)
+	status, responseHeaders, responseBody, err := s.endpointRequest(r, endpoint, method, path, body)
 	if err != nil {
-		var transport *endpointTransportError
-		if errors.As(err, &transport) {
-			apiError(w, transport.status, transport.message)
-		} else {
-			apiError(w, http.StatusInternalServerError, "DuckDB endpoint request failed")
-		}
+		writeEndpointTransportError(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", contentType)
+	copyEndpointHeaders(w, responseHeaders)
 	w.WriteHeader(status)
 	_, _ = w.Write(responseBody)
 }
@@ -1018,16 +1049,16 @@ func (s *backendServer) endpointRequest(
 	endpoint *duckdbv1alpha1.DuckDBEndpoint,
 	method, path string,
 	body []byte,
-) (int, string, []byte, error) {
+) (int, http.Header, []byte, error) {
 	if endpoint.Status.QuerySecretRef == nil || endpoint.Status.QuerySecretRef.Name == "" {
-		return 0, "", nil, &endpointTransportError{
+		return 0, nil, nil, &endpointTransportError{
 			status:  http.StatusConflict,
 			code:    "endpoint_not_ready",
 			message: "DuckDB endpoint query credential is not ready",
 		}
 	}
 	if endpoint.Status.Endpoint == "" {
-		return 0, "", nil, &endpointTransportError{
+		return 0, nil, nil, &endpointTransportError{
 			status:  http.StatusConflict,
 			code:    "endpoint_not_ready",
 			message: "DuckDB endpoint is not ready",
@@ -1038,11 +1069,11 @@ func (s *backendServer) endpointRequest(
 		Namespace: endpoint.Namespace,
 		Name:      endpoint.Status.QuerySecretRef.Name,
 	}, secret); err != nil {
-		return 0, "", nil, fmt.Errorf("read endpoint query credential: %w", err)
+		return 0, nil, nil, fmt.Errorf("read endpoint query credential: %w", err)
 	}
 	token := strings.TrimSpace(string(secret.Data["token"]))
 	if token == "" {
-		return 0, "", nil, errors.New("endpoint query credential is empty")
+		return 0, nil, nil, errors.New("endpoint query credential is empty")
 	}
 
 	request, err := http.NewRequestWithContext(
@@ -1052,7 +1083,7 @@ func (s *backendServer) endpointRequest(
 		strings.NewReader(string(body)),
 	)
 	if err != nil {
-		return 0, "", nil, fmt.Errorf("build endpoint request: %w", err)
+		return 0, nil, nil, fmt.Errorf("build endpoint request: %w", err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	if limits, ok := r.Context().Value(requestQuotaContextKey{}).(quota.Limits); ok {
@@ -1071,35 +1102,37 @@ func (s *backendServer) endpointRequest(
 	}
 	response, err := s.httpClient.Do(request)
 	if err != nil {
-		return 0, "", nil, &endpointTransportError{
-			status:  http.StatusBadGateway,
-			code:    "runtime_unavailable",
-			message: "DuckDB endpoint request failed",
+		return 0, nil, nil, &endpointTransportError{
+			status:  http.StatusServiceUnavailable,
+			code:    "endpoint_unavailable",
+			message: "DuckDB endpoint connection was lost; retry the request",
+			retry:   true,
 		}
 	}
 	defer response.Body.Close()
 	responseBody, err := io.ReadAll(io.LimitReader(response.Body, maxProxiedQueryReply+1))
 	if err != nil {
-		return 0, "", nil, &endpointTransportError{
+		return 0, nil, nil, &endpointTransportError{
 			status:  http.StatusBadGateway,
 			code:    "runtime_stream_failed",
 			message: "DuckDB endpoint response could not be read",
 		}
 	}
 	if int64(len(responseBody)) > maxProxiedQueryReply {
-		return 0, "", nil, &endpointTransportError{
+		return 0, nil, nil, &endpointTransportError{
 			status:  http.StatusBadGateway,
 			code:    "runtime_response_too_large",
 			message: "DuckDB endpoint response exceeds the bounded proxy limit",
 		}
 	}
-	return response.StatusCode, response.Header.Get("Content-Type"), responseBody, nil
+	return response.StatusCode, response.Header.Clone(), responseBody, nil
 }
 
 type endpointTransportError struct {
 	status  int
 	code    string
 	message string
+	retry   bool
 }
 
 func (e *endpointTransportError) Error() string { return e.message }
@@ -1107,6 +1140,17 @@ func (e *endpointTransportError) Error() string { return e.message }
 func writeEndpointTransportError(w http.ResponseWriter, err error) {
 	var transport *endpointTransportError
 	if errors.As(err, &transport) {
+		if transport.retry {
+			w.Header().Set("Retry-After", "1")
+			writeJSONStatus(w, transport.status, struct {
+				Error clientAPIErrorBody `json:"error"`
+			}{Error: clientAPIErrorBody{
+				Code:      transport.code,
+				Message:   transport.message,
+				Retryable: true,
+			}})
+			return
+		}
 		writeClientError(w, transport.status, transport.code, transport.message)
 		return
 	}
@@ -1116,6 +1160,13 @@ func writeEndpointTransportError(w http.ResponseWriter, err error) {
 		"runtime_request_failed",
 		"DuckDB endpoint request failed",
 	)
+}
+
+func copyEndpointHeaders(w http.ResponseWriter, headers http.Header) {
+	w.Header().Set("Content-Type", headers.Get("Content-Type"))
+	if retryAfter := headers.Get("Retry-After"); retryAfter != "" {
+		w.Header().Set("Retry-After", retryAfter)
+	}
 }
 
 func (s *backendServer) resolveDuckLakeInstance(
@@ -1328,19 +1379,23 @@ func viewEndpoint(
 		conditions = append(conditions, condition)
 	}
 	return endpointView{
-		Name:          endpoint.Name,
-		Namespace:     endpoint.Namespace,
-		K8sCluster:    instance.K8sCluster,
-		Instance:      instance.Name,
-		Provider:      instance.Provider,
-		Adapter:       endpoint.Spec.Target.Adapter,
-		AccessMode:    endpoint.Spec.AccessMode,
-		Capabilities:  capabilities,
-		GrantedRoles:  grantedRoles,
-		ReadyReplicas: endpoint.Status.ReadyReplicas,
-		Endpoint:      endpoint.Status.Endpoint,
-		Conditions:    conditions,
-		Target:        endpoint.Status.ResolvedTarget,
+		Name:              endpoint.Name,
+		Namespace:         endpoint.Namespace,
+		K8sCluster:        instance.K8sCluster,
+		Instance:          instance.Name,
+		Provider:          instance.Provider,
+		Adapter:           endpoint.Spec.Target.Adapter,
+		AccessMode:        endpoint.Spec.AccessMode,
+		Capabilities:      capabilities,
+		GrantedRoles:      grantedRoles,
+		Replicas:          endpoint.Spec.Replicas,
+		DesiredReplicas:   endpoint.Status.DesiredReplicas,
+		ReadyReplicas:     endpoint.Status.ReadyReplicas,
+		Autoscaling:       endpoint.Spec.Autoscaling,
+		AutoscalingStatus: endpoint.Status.Autoscaling,
+		Endpoint:          endpoint.Status.Endpoint,
+		Conditions:        conditions,
+		Target:            endpoint.Status.ResolvedTarget,
 	}
 }
 
@@ -1413,4 +1468,16 @@ func apiError(w http.ResponseWriter, status int, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+}
+
+func writeRetryableAPIError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error": map[string]any{
+			"code":      code,
+			"message":   message,
+			"retryable": true,
+		},
+	})
 }

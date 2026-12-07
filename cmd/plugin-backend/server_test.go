@@ -336,7 +336,55 @@ func TestCreateEndpointAllowsEntitledWriteAndRejectsUnknownProvider(t *testing.T
 	}
 }
 
-func TestQueryProxyUsesEndpointTokenAndCallerAuthorization(t *testing.T) {
+func TestCreateAutoscaledEndpointKeepsReadAuthorization(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	handler, kube := testBackend(t, everest.URL)
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/endpoints",
+		strings.NewReader(`{"namespace":"team","instance":"analytics","autoscaling":{"minReplicas":2,"maxReplicas":6},"cpuRequest":"300m"}`),
+	)
+	request.Header.Set("X-Everest-User", testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, body = %s", response.Code, response.Body.String())
+	}
+	created := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kube.Get(t.Context(), client.ObjectKey{
+		Namespace: "team",
+		Name:      "analytics-duckdb",
+	}, created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Spec.AccessMode != duckdbv1alpha1.AccessModeReadOnly ||
+		created.Spec.Autoscaling == nil ||
+		created.Spec.Autoscaling.MinReplicas != 2 ||
+		created.Spec.Autoscaling.MaxReplicas != 6 {
+		t.Fatalf("autoscaled endpoint = %#v", created.Spec)
+	}
+	cpu := created.Spec.PodTemplate.Resources.Requests.Cpu()
+	if cpu == nil || cpu.MilliValue() != 300 {
+		t.Fatalf("CPU request = %v", cpu)
+	}
+
+	writer := httptest.NewRequest(
+		http.MethodPost,
+		"/api/endpoints",
+		strings.NewReader(`{"namespace":"team","instance":"analytics","name":"writer","accessMode":"ReadWrite","autoscaling":{"minReplicas":1,"maxReplicas":2}}`),
+	)
+	writer.Header.Set("X-Everest-User", testUserJWT)
+	writerResponse := httptest.NewRecorder()
+	handler.ServeHTTP(writerResponse, writer)
+	if writerResponse.Code != http.StatusBadRequest {
+		t.Fatalf("writer scale status = %d, body = %s",
+			writerResponse.Code, writerResponse.Body.String())
+	}
+}
+
+func TestQueryProxyAuthorizesAutoscaledEndpointAndUsesEndpointToken(t *testing.T) {
 	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer endpoint-token" {
 			t.Errorf("runtime authorization = %q", r.Header.Get("Authorization"))
@@ -363,6 +411,10 @@ func TestQueryProxyUsesEndpointTokenAndCallerAuthorization(t *testing.T) {
 	defer everest.Close()
 
 	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
+	endpoint.Spec.Autoscaling = &duckdbv1alpha1.AutoscalingSpec{
+		MinReplicas: 2,
+		MaxReplicas: 4,
+	}
 	endpoint.Status.Endpoint = strings.TrimPrefix(runtime.URL, "http://")
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -405,6 +457,37 @@ func TestQueryProxyUsesEndpointTokenAndCallerAuthorization(t *testing.T) {
 		if !strings.Contains(event.Note, "fingerprint=") {
 			t.Fatalf("audit event lacks fingerprint: %q", event.Note)
 		}
+	}
+}
+
+func TestQueryProxyReportsConnectionLossAsRetryable(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
+	endpoint.Status.Endpoint = "127.0.0.1:1"
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "analytics-duckdb-auth",
+			Namespace: "team",
+		},
+		Data: map[string][]byte{"token": []byte("endpoint-token")},
+	}
+	handler, _ := testBackend(t, everest.URL, endpoint, secret)
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/query",
+		strings.NewReader(`{"namespace":"team","endpoint":"analytics-duckdb","sql":"SELECT 1"}`),
+	)
+	request.Header.Set("X-Everest-User", testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable ||
+		response.Header().Get("Retry-After") != "1" ||
+		!strings.Contains(response.Body.String(), `"code":"endpoint_unavailable"`) ||
+		!strings.Contains(response.Body.String(), `"retryable":true`) {
+		t.Fatalf("connection loss status = %d, headers = %v, body = %s",
+			response.Code, response.Header(), response.Body.String())
 	}
 }
 

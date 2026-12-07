@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -46,6 +47,25 @@ type queryServer struct {
 	permit    chan struct{}
 	jobPermit chan struct{}
 	queries   *queryRegistry
+	draining  atomic.Bool
+}
+
+type Lifecycle interface {
+	Drain()
+	Ready() bool
+}
+
+type managedHandler struct {
+	http.Handler
+	server *queryServer
+}
+
+func (h *managedHandler) Drain() {
+	h.server.Drain()
+}
+
+func (h *managedHandler) Ready() bool {
+	return h.server.Ready()
 }
 
 func NewHandler(config ServerConfig) (http.Handler, error) {
@@ -83,7 +103,10 @@ func NewHandler(config ServerConfig) (http.Handler, error) {
 	mux.Handle("POST /api/v1/query", http.HandlerFunc(server.query))
 	mux.Handle("GET /api/v1/queries/{id}", http.HandlerFunc(server.queryStatus))
 	mux.Handle("DELETE /api/v1/queries/{id}", http.HandlerFunc(server.cancelQuery))
-	return server.authenticate(mux), nil
+	return &managedHandler{
+		Handler: server.authenticate(mux),
+		server:  server,
+	}, nil
 }
 
 func (s *queryServer) authenticate(next http.Handler) http.Handler {
@@ -100,7 +123,26 @@ func (s *queryServer) authenticate(next http.Handler) http.Handler {
 	})
 }
 
+func (s *queryServer) Drain() {
+	s.draining.Store(true)
+}
+
+func (s *queryServer) Ready() bool {
+	return !s.draining.Load()
+}
+
 func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
+	if !s.Ready() {
+		w.Header().Set("Retry-After", "1")
+		s.config.Metrics.rejected()
+		writeError(
+			w,
+			http.StatusServiceUnavailable,
+			"endpoint_draining",
+			"query endpoint is draining; retry on the endpoint Service",
+		)
+		return
+	}
 	limits, err := s.requestLimits(r)
 	if err != nil {
 		s.config.Metrics.rejectedQuota("invalid")

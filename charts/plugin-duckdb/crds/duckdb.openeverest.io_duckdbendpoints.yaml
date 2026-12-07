@@ -30,6 +30,9 @@ spec:
     - jsonPath: .spec.replicas
       name: Replicas
       type: integer
+    - jsonPath: .status.desiredReplicas
+      name: Desired
+      type: integer
     - jsonPath: .status.readyReplicas
       name: Ready
       type: integer
@@ -68,6 +71,49 @@ spec:
                 - ReadOnly
                 - ReadWrite
                 type: string
+              autoscaling:
+                description: |-
+                  Autoscaling enables CPU-based scaling for ReadOnly endpoint workers.
+                  When omitted, Replicas remains the fixed worker count. ReadWrite
+                  endpoints never autoscale.
+                properties:
+                  maxReplicas:
+                    default: 10
+                    description: MaxReplicas is the maximum number of endpoint workers.
+                    format: int32
+                    maximum: 100
+                    minimum: 1
+                    type: integer
+                  minReplicas:
+                    default: 1
+                    description: MinReplicas is the minimum number of ready-capable
+                      endpoint workers.
+                    format: int32
+                    maximum: 100
+                    minimum: 1
+                    type: integer
+                  scaleDownStabilizationSeconds:
+                    default: 300
+                    description: |-
+                      ScaleDownStabilizationSeconds prevents short traffic dips from immediately
+                      removing read capacity.
+                    format: int32
+                    maximum: 3600
+                    minimum: 0
+                    type: integer
+                  targetCPUUtilizationPercentage:
+                    default: 70
+                    description: |-
+                      TargetCPUUtilizationPercentage is the average CPU utilization target
+                      across endpoint workers. PodTemplate CPU requests are required.
+                    format: int32
+                    maximum: 100
+                    minimum: 1
+                    type: integer
+                type: object
+                x-kubernetes-validations:
+                - message: minReplicas must not exceed maxReplicas
+                  rule: self.minReplicas <= self.maxReplicas
               exposure:
                 description: Exposure defaults to a cluster-internal endpoint.
                 properties:
@@ -322,8 +368,8 @@ spec:
                 type: object
               replicas:
                 default: 1
-                description: Replicas is the fixed worker count until autoscaling
-                  is introduced.
+                description: Replicas is the worker count used when Autoscaling is
+                  omitted.
                 format: int32
                 maximum: 100
                 minimum: 1
@@ -381,6 +427,24 @@ spec:
             type: object
           status:
             properties:
+              autoscaling:
+                description: Autoscaling reports the observed HPA state when enabled.
+                properties:
+                  currentReplicas:
+                    description: CurrentReplicas is the HPA-observed replica count.
+                    format: int32
+                    type: integer
+                  desiredReplicas:
+                    description: DesiredReplicas is the HPA-calculated target replica
+                      count.
+                    format: int32
+                    type: integer
+                  lastScaleTime:
+                    description: LastScaleTime is the last HPA scale transition, when
+                      available.
+                    format: date-time
+                    type: string
+                type: object
               conditions:
                 description: Conditions describe target resolution and rollout state.
                 items:
@@ -438,6 +502,10 @@ spec:
                   - type
                   type: object
                 type: array
+              desiredReplicas:
+                description: DesiredReplicas is the current fixed or autoscaled target.
+                format: int32
+                type: integer
               effectiveQuotas:
                 description: |-
                   EffectiveQuotas reports non-secret plugin policy after controller

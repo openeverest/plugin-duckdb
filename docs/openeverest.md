@@ -31,9 +31,12 @@ Secrets.
 | `DELETE /api/queries/{namespace}/{endpoint}/{id}` | Cancel an active query |
 
 Endpoint creation defaults to `ReadOnly`. OpenEverest keeps mutating endpoint
-creation disabled until endpoint entitlements and user/group write authorization
-are implemented. Direct Kubernetes administration can create `ReadWrite`
-endpoints only under the controller's single-writer Lease policy.
+creation disabled unless the caller has the required `readWrite` grant.
+`autoscaling` is accepted for read-only endpoints and defaults its CPU request
+to `250m`; callers may set an explicit `cpuRequest`. Autoscaling does not expand
+authorization and is rejected for `ReadWrite`. Direct Kubernetes
+administration can create `ReadWrite` endpoints only under the controller's
+single-writer Lease policy.
 
 ## Discovery
 

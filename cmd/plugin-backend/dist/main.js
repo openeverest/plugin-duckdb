@@ -14271,8 +14271,8 @@ async function Q_(e) {
 		endpoint: e.name
 	})}`)).jobs ?? [];
 }
-async function $_(e) {
-	return n1(e, "ReadOnly");
+async function $_(e, t) {
+	return n1(e, "ReadOnly", void 0, t);
 }
 async function e1(e) {
 	return n1(e, "ReadWrite", `${e.name.slice(0, 49)}-duckdb-writer`);
@@ -14283,7 +14283,7 @@ async function t1(e, t = 12e4) {
 	if (i.readyReplicas === 0) throw Error(`Endpoint ${e.name} did not become ready in time.`);
 	return i;
 }
-async function n1(e, t, n) {
+async function n1(e, t, n, r) {
 	return await q_("/endpoints", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -14292,7 +14292,8 @@ async function n1(e, t, n) {
 			namespace: e.namespace,
 			instance: e.name,
 			name: n,
-			accessMode: t
+			accessMode: t,
+			autoscaling: r
 		})
 	});
 }

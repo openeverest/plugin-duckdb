@@ -120,6 +120,32 @@ func TestReconcileRejectsMultiReplicaWriter(t *testing.T) {
 	}
 }
 
+func TestReconcileRejectsAutoscaledWriter(t *testing.T) {
+	endpoint, secret := testObjects()
+	endpoint.Spec.AccessMode = duckdbv1alpha1.AccessModeReadWrite
+	secret.Data["capabilities"] = []byte("read,write")
+	enableAutoscaling(endpoint, 1, 4)
+	reconciler, kubeClient := testReconciler(t, endpoint, secret)
+
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+		NamespacedName: client.ObjectKeyFromObject(endpoint),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	updated := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kubeClient.Get(t.Context(), client.ObjectKeyFromObject(endpoint), updated); err != nil {
+		t.Fatal(err)
+	}
+	condition := meta.FindStatusCondition(updated.Status.Conditions, conditionTargetResolved)
+	if condition == nil || condition.Reason != reasonInvalidScalingPolicy ||
+		!strings.Contains(condition.Message, "cannot autoscale") {
+		t.Fatalf("writer scaling condition = %#v", condition)
+	}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), &appsv1.Deployment{}); err == nil {
+		t.Fatal("autoscaled writer unexpectedly created a Deployment")
+	}
+}
+
 func TestReadOnlyEndpointDoesNotAcquireWriterLease(t *testing.T) {
 	endpoint, secret := testObjects()
 	reconciler, kubeClient := testReconciler(t, endpoint, secret)

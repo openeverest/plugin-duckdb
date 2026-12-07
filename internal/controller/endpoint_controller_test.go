@@ -6,9 +6,11 @@ import (
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -313,6 +315,193 @@ func TestReconcileUpdatesEndpointWorkload(t *testing.T) {
 	}
 }
 
+func TestReconcileReadOnlyEndpointCreatesSafeCPUAutoscaler(t *testing.T) {
+	endpoint, secret := testObjects()
+	enableAutoscaling(endpoint, 2, 8)
+	reconciler, kubeClient := testReconciler(t, endpoint, secret)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(endpoint)}
+
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	deployment := &appsv1.Deployment{}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), deployment); err != nil {
+		t.Fatal(err)
+	}
+	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 2 {
+		t.Fatalf("initial replicas = %v", deployment.Spec.Replicas)
+	}
+	rolling := deployment.Spec.Strategy.RollingUpdate
+	if rolling == nil || rolling.MaxUnavailable == nil ||
+		rolling.MaxUnavailable.IntValue() != 0 ||
+		rolling.MaxSurge == nil || rolling.MaxSurge.IntValue() != 1 {
+		t.Fatalf("rolling replacement policy = %#v", rolling)
+	}
+	if deployment.Spec.MinReadySeconds != 5 ||
+		deployment.Spec.Template.Spec.TerminationGracePeriodSeconds == nil ||
+		*deployment.Spec.Template.Spec.TerminationGracePeriodSeconds != 30 {
+		t.Fatalf("disruption policy = minReady %d, grace %v",
+			deployment.Spec.MinReadySeconds,
+			deployment.Spec.Template.Spec.TerminationGracePeriodSeconds)
+	}
+
+	hpa := &autoscalingv2.HorizontalPodAutoscaler{}
+	hpaKey := types.NamespacedName{
+		Namespace: endpoint.Namespace,
+		Name:      autoscalerName(endpoint.Name),
+	}
+	if err := kubeClient.Get(t.Context(), hpaKey, hpa); err != nil {
+		t.Fatal(err)
+	}
+	if hpa.Spec.MinReplicas == nil || *hpa.Spec.MinReplicas != 2 || hpa.Spec.MaxReplicas != 8 {
+		t.Fatalf("autoscaler bounds = %v..%d", hpa.Spec.MinReplicas, hpa.Spec.MaxReplicas)
+	}
+	if len(hpa.Spec.Metrics) != 1 || hpa.Spec.Metrics[0].Resource == nil ||
+		hpa.Spec.Metrics[0].Resource.Target.AverageUtilization == nil ||
+		*hpa.Spec.Metrics[0].Resource.Target.AverageUtilization != 70 {
+		t.Fatalf("autoscaler metrics = %#v", hpa.Spec.Metrics)
+	}
+	if hpa.Spec.Behavior == nil || hpa.Spec.Behavior.ScaleDown == nil ||
+		hpa.Spec.Behavior.ScaleDown.StabilizationWindowSeconds == nil ||
+		*hpa.Spec.Behavior.ScaleDown.StabilizationWindowSeconds != 300 {
+		t.Fatalf("scale-down behavior = %#v", hpa.Spec.Behavior)
+	}
+}
+
+func TestAutoscalingDefaultsAreExplicitAndNonZero(t *testing.T) {
+	endpoint, _ := testObjects()
+	endpoint.Spec.Autoscaling = &duckdbv1alpha1.AutoscalingSpec{}
+	endpoint.Spec.PodTemplate.Resources.Requests = corev1.ResourceList{
+		corev1.ResourceCPU: resource.MustParse("250m"),
+	}
+	policy, err := resolveScalingPolicy(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.MinReplicas != 1 || policy.MaxReplicas != 10 ||
+		policy.TargetCPUUtilizationPercentage != 70 ||
+		policy.ScaleDownStabilizationSeconds != 300 {
+		t.Fatalf("autoscaling defaults = %#v", policy)
+	}
+}
+
+func TestReconcileReportsMissingMetricsWithoutDroppingReadCapacity(t *testing.T) {
+	endpoint, secret := testObjects()
+	enableAutoscaling(endpoint, 2, 8)
+	reconciler, kubeClient := testReconciler(t, endpoint, secret)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(endpoint)}
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	hpa := &autoscalingv2.HorizontalPodAutoscaler{}
+	hpaKey := types.NamespacedName{
+		Namespace: endpoint.Namespace,
+		Name:      autoscalerName(endpoint.Name),
+	}
+	if err := kubeClient.Get(t.Context(), hpaKey, hpa); err != nil {
+		t.Fatal(err)
+	}
+	hpa.Status.Conditions = []autoscalingv2.HorizontalPodAutoscalerCondition{{
+		Type:    autoscalingv2.ScalingActive,
+		Status:  corev1.ConditionFalse,
+		Reason:  "FailedGetResourceMetric",
+		Message: "unable to get CPU metrics",
+	}}
+	if err := kubeClient.Status().Update(t.Context(), hpa); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kubeClient.Get(t.Context(), request.NamespacedName, updated); err != nil {
+		t.Fatal(err)
+	}
+	condition := meta.FindStatusCondition(updated.Status.Conditions, conditionScalingActive)
+	if condition == nil || condition.Status != metav1.ConditionFalse ||
+		condition.Reason != reasonMetricsUnavailable {
+		t.Fatalf("scaling condition = %#v", condition)
+	}
+	deployment := &appsv1.Deployment{}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), deployment); err != nil {
+		t.Fatal(err)
+	}
+	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas < 2 {
+		t.Fatalf("missing metrics removed read capacity: %#v", deployment.Spec.Replicas)
+	}
+}
+
+func TestReconcileRejectsInvalidAutoscalingBounds(t *testing.T) {
+	endpoint, secret := testObjects()
+	enableAutoscaling(endpoint, 4, 3)
+	reconciler, kubeClient := testReconciler(t, endpoint, secret)
+
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+		NamespacedName: client.ObjectKeyFromObject(endpoint),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	updated := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kubeClient.Get(t.Context(), client.ObjectKeyFromObject(endpoint), updated); err != nil {
+		t.Fatal(err)
+	}
+	condition := meta.FindStatusCondition(updated.Status.Conditions, conditionTargetResolved)
+	if condition == nil || condition.Reason != reasonInvalidScalingPolicy ||
+		!strings.Contains(condition.Message, "must not exceed") {
+		t.Fatalf("scaling validation condition = %#v", condition)
+	}
+}
+
+func TestReconcileContinuesAtMinimumWhenHPAAPIIsUnavailable(t *testing.T) {
+	endpoint, secret := testObjects()
+	enableAutoscaling(endpoint, 2, 8)
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{
+		corev1.AddToScheme,
+		appsv1.AddToScheme,
+		coordinationv1.AddToScheme,
+		duckdbv1alpha1.AddToScheme,
+	} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&duckdbv1alpha1.DuckDBEndpoint{}, &appsv1.Deployment{}).
+		WithRuntimeObjects(endpoint, secret).
+		Build()
+	reconciler := &EndpointReconciler{
+		Client:              kubeClient,
+		Scheme:              scheme,
+		DefaultRuntimeImage: "ghcr.io/openeverest/plugin-duckdb:test",
+	}
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(endpoint)}
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kubeClient.Get(t.Context(), request.NamespacedName, updated); err != nil {
+		t.Fatal(err)
+	}
+	condition := meta.FindStatusCondition(updated.Status.Conditions, conditionScalingActive)
+	if condition == nil || condition.Status != metav1.ConditionFalse ||
+		condition.Reason != reasonAutoscalerUnavailable {
+		t.Fatalf("HPA unavailable condition = %#v", condition)
+	}
+	deployment := &appsv1.Deployment{}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), deployment); err != nil {
+		t.Fatal(err)
+	}
+	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 2 {
+		t.Fatalf("fallback replicas = %v", deployment.Spec.Replicas)
+	}
+}
+
 func TestReconcileRollsWorkloadForConnectionSecretRotation(t *testing.T) {
 	endpoint, secret := testObjects()
 	secret.ResourceVersion = "1"
@@ -555,6 +744,9 @@ func testReconciler(
 	if err := appsv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
+	if err := autoscalingv2.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	if err := coordinationv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -566,6 +758,7 @@ func testReconciler(
 		WithStatusSubresource(
 			&duckdbv1alpha1.DuckDBEndpoint{},
 			&appsv1.Deployment{},
+			&autoscalingv2.HorizontalPodAutoscaler{},
 		).
 		WithRuntimeObjects(objects...)
 	kubeClient := builder.Build()
@@ -574,6 +767,16 @@ func testReconciler(
 		Scheme:              scheme,
 		DefaultRuntimeImage: "ghcr.io/openeverest/plugin-duckdb:test",
 	}, kubeClient
+}
+
+func enableAutoscaling(endpoint *duckdbv1alpha1.DuckDBEndpoint, minReplicas, maxReplicas int32) {
+	endpoint.Spec.Autoscaling = &duckdbv1alpha1.AutoscalingSpec{
+		MinReplicas: minReplicas,
+		MaxReplicas: maxReplicas,
+	}
+	endpoint.Spec.PodTemplate.Resources.Requests = corev1.ResourceList{
+		corev1.ResourceCPU: resource.MustParse("250m"),
+	}
 }
 
 func testObjects() (*duckdbv1alpha1.DuckDBEndpoint, *corev1.Secret) {

@@ -26,11 +26,17 @@ type DuckDBEndpointSpec struct {
 	// +kubebuilder:validation:Enum=ReadOnly;ReadWrite
 	AccessMode AccessMode `json:"accessMode,omitempty"`
 
-	// Replicas is the fixed worker count until autoscaling is introduced.
+	// Replicas is the worker count used when Autoscaling is omitted.
 	// +kubebuilder:default=1
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=100
 	Replicas int32 `json:"replicas,omitempty"`
+
+	// Autoscaling enables CPU-based scaling for ReadOnly endpoint workers.
+	// When omitted, Replicas remains the fixed worker count. ReadWrite
+	// endpoints never autoscale.
+	// +optional
+	Autoscaling *AutoscalingSpec `json:"autoscaling,omitempty"`
 
 	// Runtime controls the DuckDB runtime expected by the endpoint.
 	Runtime RuntimeSpec `json:"runtime,omitempty"`
@@ -48,6 +54,38 @@ type DuckDBEndpointSpec struct {
 	// PodTemplate permits narrow scheduling and security primitives without
 	// exposing arbitrary controller-owned pod fields.
 	PodTemplate PodTemplateSpec `json:"podTemplate,omitempty"`
+}
+
+// AutoscalingSpec defines the controller-owned HPA policy for read replicas.
+// Minimum and maximum counts are intentionally non-zero: scale-to-zero requires
+// a separate activation gateway and is not provided by this API.
+// +kubebuilder:validation:XValidation:rule="self.minReplicas <= self.maxReplicas",message="minReplicas must not exceed maxReplicas"
+type AutoscalingSpec struct {
+	// MinReplicas is the minimum number of ready-capable endpoint workers.
+	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	MinReplicas int32 `json:"minReplicas,omitempty"`
+
+	// MaxReplicas is the maximum number of endpoint workers.
+	// +kubebuilder:default=10
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	MaxReplicas int32 `json:"maxReplicas,omitempty"`
+
+	// TargetCPUUtilizationPercentage is the average CPU utilization target
+	// across endpoint workers. PodTemplate CPU requests are required.
+	// +kubebuilder:default=70
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=100
+	TargetCPUUtilizationPercentage int32 `json:"targetCPUUtilizationPercentage,omitempty"`
+
+	// ScaleDownStabilizationSeconds prevents short traffic dips from immediately
+	// removing read capacity.
+	// +kubebuilder:default=300
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=3600
+	ScaleDownStabilizationSeconds *int32 `json:"scaleDownStabilizationSeconds,omitempty"`
 }
 
 type TargetReference struct {
@@ -224,6 +262,12 @@ type DuckDBEndpointStatus struct {
 	// defaulting. This is policy, not an external accounting balance.
 	EffectiveQuotas EffectiveQuotas `json:"effectiveQuotas,omitempty"`
 
+	// DesiredReplicas is the current fixed or autoscaled target.
+	DesiredReplicas int32 `json:"desiredReplicas,omitempty"`
+
+	// Autoscaling reports the observed HPA state when enabled.
+	Autoscaling *AutoscalingStatus `json:"autoscaling,omitempty"`
+
 	// Conditions describe target resolution and rollout state.
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
@@ -234,11 +278,23 @@ type EffectiveQuotas struct {
 	MaxConcurrentJobs int32      `json:"maxConcurrentJobs,omitempty"`
 }
 
+type AutoscalingStatus struct {
+	// CurrentReplicas is the HPA-observed replica count.
+	CurrentReplicas int32 `json:"currentReplicas,omitempty"`
+
+	// DesiredReplicas is the HPA-calculated target replica count.
+	DesiredReplicas int32 `json:"desiredReplicas,omitempty"`
+
+	// LastScaleTime is the last HPA scale transition, when available.
+	LastScaleTime *metav1.Time `json:"lastScaleTime,omitempty"`
+}
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Adapter",type=string,JSONPath=`.spec.target.adapter`
 // +kubebuilder:printcolumn:name="Mode",type=string,JSONPath=`.spec.accessMode`
 // +kubebuilder:printcolumn:name="Replicas",type=integer,JSONPath=`.spec.replicas`
+// +kubebuilder:printcolumn:name="Desired",type=integer,JSONPath=`.status.desiredReplicas`
 // +kubebuilder:printcolumn:name="Ready",type=integer,JSONPath=`.status.readyReplicas`
 // +kubebuilder:resource:shortName=duckendpoint;duckendpoints,categories=openeverest;duckdb
 type DuckDBEndpoint struct {
