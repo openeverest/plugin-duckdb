@@ -273,12 +273,20 @@ func TestCreateImportJobRejectsReadOnlyEndpointAndInvalidConnector(t *testing.T)
 			status: http.StatusBadRequest,
 		},
 		{
+			name:     "HTTP host allowlist",
+			endpoint: "analytics-writer",
+			body: `{"namespace":"team","endpoint":"analytics-writer","connector":{
+				"type":"CSV","csv":{"uri":"https://data.example/events.csv"},
+				"destination":{"schema":"main","table":"events","mode":"Create"}}}`,
+			status: http.StatusBadRequest,
+		},
+		{
 			name:     "incremental create",
 			endpoint: "analytics-writer",
 			body: `{"namespace":"team","endpoint":"analytics-writer","connector":{
 				"type":"Postgres","secretRef":{"name":"source"},
 				"postgres":{"schema":"public","table":"events","incremental":{
-					"watermarkColumn":"id","checkpointKey":"events","watermarkType":"BigInt","initialValue":"0"}},
+					"watermarkColumn":"id","tieBreakerColumn":"uuid","checkpointKey":"events","watermarkType":"BigInt","initialValue":"0","initialTieBreakerValue":""}},
 				"destination":{"schema":"main","table":"events","mode":"Create"}}}`,
 			status: http.StatusBadRequest,
 		},

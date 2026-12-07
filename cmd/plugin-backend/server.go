@@ -687,12 +687,20 @@ func validateImportConnector(connector *duckdbv1alpha1.DuckDBJobConnector) error
 		if incremental := connector.Postgres.Incremental; incremental != nil {
 			if destination.Mode != duckdbv1alpha1.DuckDBJobDestinationAppend ||
 				!importIdentifier.MatchString(incremental.WatermarkColumn) ||
+				!importIdentifier.MatchString(incremental.TieBreakerColumn) ||
 				strings.TrimSpace(incremental.CheckpointKey) == "" ||
 				strings.TrimSpace(incremental.InitialValue) == "" ||
+				strings.TrimSpace(incremental.InitialTieBreakerValue) == "" ||
 				(incremental.WatermarkType != duckdbv1alpha1.DuckDBJobWatermarkBigInt &&
 					incremental.WatermarkType != duckdbv1alpha1.DuckDBJobWatermarkTimestamp &&
 					incremental.WatermarkType != duckdbv1alpha1.DuckDBJobWatermarkString) {
 				return fmt.Errorf("Postgres incremental settings are invalid")
+			}
+			if incremental.TieBreakerType != "" &&
+				incremental.TieBreakerType != duckdbv1alpha1.DuckDBJobWatermarkBigInt &&
+				incremental.TieBreakerType != duckdbv1alpha1.DuckDBJobWatermarkTimestamp &&
+				incremental.TieBreakerType != duckdbv1alpha1.DuckDBJobWatermarkString {
+				return fmt.Errorf("Postgres incremental tie-breaker type is invalid")
 			}
 			if incremental.MaxRows < 0 || incremental.MaxRows > 100000 {
 				return fmt.Errorf("Postgres incremental maxRows is invalid")
@@ -719,6 +727,9 @@ func validateImportConnector(connector *duckdbv1alpha1.DuckDBJobConnector) error
 		} else if err := validateImportURI(connector.Parquet.URI, false); err != nil {
 			return fmt.Errorf("Parquet connector URI is invalid: %v", err)
 		}
+		if err := validateImportAllowedHosts(connector.Parquet.URI, connector.Parquet.AllowedHosts); err != nil {
+			return err
+		}
 		if connector.Parquet.MaxRows < 0 || connector.Parquet.MaxRows > 1000000 {
 			return fmt.Errorf("Parquet maxRows is invalid")
 		}
@@ -728,6 +739,9 @@ func validateImportConnector(connector *duckdbv1alpha1.DuckDBJobConnector) error
 			return fmt.Errorf("CSV connector settings are required")
 		}
 		if err := validateImportFileConnector(connector.CSV, connector.SecretRef); err != nil {
+			return err
+		}
+		if err := validateImportAllowedHosts(connector.CSV.URI, connector.CSV.AllowedHosts); err != nil {
 			return err
 		}
 		if connector.CSV.Delimiter != "" && len([]rune(connector.CSV.Delimiter)) != 1 {
@@ -742,6 +756,9 @@ func validateImportConnector(connector *duckdbv1alpha1.DuckDBJobConnector) error
 			return fmt.Errorf("JSON connector settings are required")
 		}
 		if err := validateImportFileConnector(connector.JSON, connector.SecretRef); err != nil {
+			return err
+		}
+		if err := validateImportAllowedHosts(connector.JSON.URI, connector.JSON.AllowedHosts); err != nil {
 			return err
 		}
 		switch connector.JSON.JSONFormat {
@@ -794,6 +811,7 @@ func validateImportFileConnector(
 		(secretRef != nil && strings.TrimSpace(file.URI) != "") {
 		return fmt.Errorf("connector requires either a non-empty uri or secretRef")
 	}
+
 	if secretRef != nil {
 		key := file.URIKey
 		if key == "" {
@@ -805,8 +823,26 @@ func validateImportFileConnector(
 		}
 		return nil
 	}
+
 	if err := validateImportURI(file.URI, false); err != nil {
 		return fmt.Errorf("connector URI is invalid: %v", err)
+	}
+	return nil
+}
+
+func validateImportAllowedHosts(rawURI string, allowed []string) error {
+	parsed, err := url.Parse(rawURI)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return nil
+	}
+	if len(allowed) == 0 {
+		return fmt.Errorf("HTTP sources require allowedHosts")
+	}
+	for _, value := range allowed {
+		host := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(value)), "*.")
+		if host == "" || strings.ContainsAny(host, "/:") {
+			return fmt.Errorf("allowed host is invalid")
+		}
 	}
 	return nil
 }
@@ -822,8 +858,10 @@ func validateImportURI(value string, destination bool) error {
 	}
 	allowed := false
 	switch strings.ToLower(parsed.Scheme) {
-	case "s3", "r2", "gs", "gcs", "azure", "az", "abfs", "abfss":
+	case "s3":
 		allowed = true
+	case "r2", "gs", "gcs", "azure", "az", "abfs", "abfss":
+		allowed = !destination
 	case "http", "https":
 		allowed = !destination
 	}

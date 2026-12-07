@@ -35,6 +35,9 @@ type queryRequest struct {
 	RemoteFilesystem bool              `json:"remoteFilesystem,omitempty"`
 	Progress         *queryProgress    `json:"progress,omitempty"`
 	Incremental      *queryIncremental `json:"incremental,omitempty"`
+	HTTP             *queryHTTP        `json:"http,omitempty"`
+	Export           *queryExport      `json:"export,omitempty"`
+	Connector        string            `json:"connector,omitempty"`
 }
 
 type queryProgress struct {
@@ -92,6 +95,9 @@ type config struct {
 	remoteFilesystem bool
 	progress         *queryProgress
 	incremental      *queryIncremental
+	httpSource       *queryHTTP
+	export           *queryExport
+	connector        string
 }
 
 type jobConnector struct {
@@ -104,33 +110,42 @@ type jobConnector struct {
 		Schema        string `json:"schema"`
 		Table         string `json:"table"`
 		Incremental   *struct {
-			WatermarkColumn string `json:"watermarkColumn"`
-			CheckpointKey   string `json:"checkpointKey"`
-			WatermarkType   string `json:"watermarkType"`
-			InitialValue    string `json:"initialValue"`
-			MaxRows         int32  `json:"maxRows,omitempty"`
+			WatermarkColumn        string `json:"watermarkColumn"`
+			TieBreakerColumn       string `json:"tieBreakerColumn"`
+			TieBreakerType         string `json:"tieBreakerType,omitempty"`
+			CheckpointKey          string `json:"checkpointKey"`
+			WatermarkType          string `json:"watermarkType"`
+			InitialValue           string `json:"initialValue"`
+			InitialTieBreakerValue string `json:"initialTieBreakerValue"`
+			MaxRows                int32  `json:"maxRows,omitempty"`
 		} `json:"incremental,omitempty"`
 	} `json:"postgres,omitempty"`
 	Parquet *struct {
-		URI     string `json:"uri,omitempty"`
-		URIKey  string `json:"uriKey,omitempty"`
-		MaxRows int32  `json:"maxRows,omitempty"`
+		URI          string   `json:"uri,omitempty"`
+		URIKey       string   `json:"uriKey,omitempty"`
+		AllowedHosts []string `json:"allowedHosts,omitempty"`
+		MaxBytes     int64    `json:"maxBytes,omitempty"`
+		MaxRows      int32    `json:"maxRows,omitempty"`
 	} `json:"parquet,omitempty"`
 	CSV *struct {
-		URI        string `json:"uri,omitempty"`
-		URIKey     string `json:"uriKey,omitempty"`
-		Delimiter  string `json:"delimiter,omitempty"`
-		Header     *bool  `json:"header,omitempty"`
-		JSONFormat string `json:"jsonFormat,omitempty"`
-		MaxRows    int32  `json:"maxRows,omitempty"`
+		URI          string   `json:"uri,omitempty"`
+		URIKey       string   `json:"uriKey,omitempty"`
+		AllowedHosts []string `json:"allowedHosts,omitempty"`
+		MaxBytes     int64    `json:"maxBytes,omitempty"`
+		Delimiter    string   `json:"delimiter,omitempty"`
+		Header       *bool    `json:"header,omitempty"`
+		JSONFormat   string   `json:"jsonFormat,omitempty"`
+		MaxRows      int32    `json:"maxRows,omitempty"`
 	} `json:"csv,omitempty"`
 	JSON *struct {
-		URI        string `json:"uri,omitempty"`
-		URIKey     string `json:"uriKey,omitempty"`
-		Delimiter  string `json:"delimiter,omitempty"`
-		Header     *bool  `json:"header,omitempty"`
-		JSONFormat string `json:"jsonFormat,omitempty"`
-		MaxRows    int32  `json:"maxRows,omitempty"`
+		URI          string   `json:"uri,omitempty"`
+		URIKey       string   `json:"uriKey,omitempty"`
+		AllowedHosts []string `json:"allowedHosts,omitempty"`
+		MaxBytes     int64    `json:"maxBytes,omitempty"`
+		Delimiter    string   `json:"delimiter,omitempty"`
+		Header       *bool    `json:"header,omitempty"`
+		JSONFormat   string   `json:"jsonFormat,omitempty"`
+		MaxRows      int32    `json:"maxRows,omitempty"`
 	} `json:"json,omitempty"`
 	Export *struct {
 		URI     string `json:"uri,omitempty"`
@@ -146,10 +161,23 @@ type jobConnector struct {
 }
 
 type queryIncremental struct {
-	CheckpointKey   string `json:"checkpointKey"`
-	WatermarkColumn string `json:"watermarkColumn"`
-	Schema          string `json:"schema"`
-	Table           string `json:"table"`
+	CheckpointKey    string `json:"checkpointKey"`
+	WatermarkColumn  string `json:"watermarkColumn"`
+	Schema           string `json:"schema"`
+	Table            string `json:"table"`
+	TieBreakerColumn string `json:"tieBreakerColumn,omitempty"`
+}
+
+type queryHTTP struct {
+	Parameter    int      `json:"parameter"`
+	AllowedHosts []string `json:"allowedHosts"`
+	MaxBytes     int64    `json:"maxBytes"`
+}
+
+type queryExport struct {
+	Format       string `json:"format"`
+	OperationKey string `json:"operationKey"`
+	RowLimit     int64  `json:"rowLimit"`
 }
 
 func loadConfig() (config, error) {
@@ -172,6 +200,9 @@ func loadConfig() (config, error) {
 	remoteFilesystem := false
 	var progress *queryProgress
 	var incremental *queryIncremental
+	var httpSource *queryHTTP
+	var export *queryExport
+	connectorType := ""
 	if encoded := os.Getenv("DUCKDB_JOB_CONNECTOR"); encoded != "" {
 		var connector jobConnector
 		if err := json.Unmarshal([]byte(encoded), &connector); err != nil {
@@ -185,12 +216,18 @@ func loadConfig() (config, error) {
 		parameters = plan.parameters
 		progress = plan.progress
 		incremental = plan.incremental
+		httpSource = plan.httpSource
+		export = plan.export
+		connectorType = connector.Type
 		statement = true
 		remoteFilesystem = plan.remoteFilesystem
 	} else if strings.TrimSpace(sql) == "" {
 		return config{}, fmt.Errorf("DUCKDB_JOB_SQL is required when no connector is configured")
 	}
 	key, queryID := jobkey.Operation(required("DUCKDB_JOB_IDEMPOTENCY_KEY"), os.Getenv("DUCKDB_JOB_RUN"))
+	if export != nil {
+		export.OperationKey = key
+	}
 	return config{
 		endpointURL:      strings.TrimRight(required("DUCKDB_ENDPOINT_URL"), "/"),
 		token:            strings.TrimSpace(string(tokenBytes)),
@@ -203,6 +240,9 @@ func loadConfig() (config, error) {
 		remoteFilesystem: remoteFilesystem,
 		progress:         progress,
 		incremental:      incremental,
+		httpSource:       httpSource,
+		export:           export,
+		connector:        connectorType,
 	}, nil
 }
 
@@ -242,6 +282,9 @@ func run(config config) (queryResult, error) {
 		RemoteFilesystem: config.remoteFilesystem,
 		Progress:         config.progress,
 		Incremental:      config.incremental,
+		HTTP:             config.httpSource,
+		Export:           config.export,
+		Connector:        config.connector,
 	})
 	if err != nil {
 		return queryResult{}, err
@@ -273,10 +316,10 @@ func run(config config) (queryResult, error) {
 		if readErr != nil {
 			return queryResult{}, readErr
 		}
-		if err := json.Unmarshal(data, &result); err != nil {
-			return queryResult{}, fmt.Errorf("decode DuckDB job response: %w", err)
-		}
 		if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+			if err := json.Unmarshal(data, &result); err != nil {
+				return queryResult{}, fmt.Errorf("decode DuckDB job response: %w", err)
+			}
 			return result, nil
 		}
 		if response.StatusCode == http.StatusTooManyRequests {
@@ -296,6 +339,9 @@ func run(config config) (queryResult, error) {
 				return queryResult{}, err
 			}
 			continue
+		}
+		if err := json.Unmarshal(data, &result); err != nil {
+			return queryResult{}, fmt.Errorf("decode DuckDB job response: %w", err)
 		}
 		if response.StatusCode == http.StatusConflict {
 			status, code, statusErr := getStatus(ctx, client, config)
@@ -341,6 +387,8 @@ type connectorPlan struct {
 	remoteFilesystem bool
 	progress         *queryProgress
 	incremental      *queryIncremental
+	httpSource       *queryHTTP
+	export           *queryExport
 }
 
 func connectorQuery(connector jobConnector, secretDirectory string) (string, []any, error) {
@@ -393,22 +441,28 @@ func buildConnectorQuery(connector jobConnector, secretDirectory string) (connec
 		if incremental := connector.Postgres.Incremental; incremental != nil {
 			if connector.Destination.Mode != "Append" ||
 				!connectorIdentifier.MatchString(incremental.WatermarkColumn) ||
+				!connectorIdentifier.MatchString(incremental.TieBreakerColumn) ||
 				strings.TrimSpace(incremental.CheckpointKey) == "" ||
 				!validWatermarkType(incremental.WatermarkType) {
 				return connectorPlan{}, fmt.Errorf("Postgres incremental settings are invalid")
 			}
 			maxRows := boundedRows(incremental.MaxRows, 100000)
 			column := quoteIdentifier(incremental.WatermarkColumn)
+			tie := quoteIdentifier(incremental.TieBreakerColumn)
 			source = "SELECT * FROM postgres_scan($1, $2, $3) WHERE " + column +
-				" > CAST(COALESCE((SELECT watermark FROM __plugin_duckdb_import_watermark), $4) AS " +
-				watermarkCast(incremental.WatermarkType) + ") ORDER BY " + column +
-				" LIMIT " + strconv.FormatInt(maxRows, 10)
-			parameters = append(parameters, incremental.InitialValue)
+				" IS NOT NULL AND (" + column + ", " + tie + ") > (" +
+				"CAST(COALESCE((SELECT watermark FROM __plugin_duckdb_import_watermark), $4) AS " +
+				watermarkCast(incremental.WatermarkType) + "), CAST(COALESCE(" +
+				"(SELECT tie_breaker FROM __plugin_duckdb_import_watermark), $5) AS " +
+				watermarkCast(defaultTieType(incremental.TieBreakerType)) + ")) " +
+				"ORDER BY " + column + ", " + tie + " LIMIT " + strconv.FormatInt(maxRows, 10)
+			parameters = append(parameters, incremental.InitialValue, incremental.InitialTieBreakerValue)
 			plan.incremental = &queryIncremental{
-				CheckpointKey:   incremental.CheckpointKey,
-				WatermarkColumn: incremental.WatermarkColumn,
-				Schema:          schema,
-				Table:           connector.Destination.Table,
+				CheckpointKey:    incremental.CheckpointKey,
+				WatermarkColumn:  incremental.WatermarkColumn,
+				Schema:           schema,
+				Table:            connector.Destination.Table,
+				TieBreakerColumn: incremental.TieBreakerColumn,
 			}
 		}
 	case "Parquet":
@@ -422,6 +476,7 @@ func buildConnectorQuery(connector jobConnector, secretDirectory string) (connec
 		if err := validateRemoteURI(uri, false, connector.SecretRef != nil); err != nil {
 			return connectorPlan{}, fmt.Errorf("Parquet URI is invalid: %w", err)
 		}
+		plan.httpSource = httpSourceForURI(uri, 0, connector.Parquet.AllowedHosts, connector.Parquet.MaxBytes)
 		source = "SELECT * FROM read_parquet($1) LIMIT " +
 			strconv.FormatInt(boundedRows(connector.Parquet.MaxRows, 100000), 10)
 		parameters = []any{uri}
@@ -441,6 +496,7 @@ func buildConnectorQuery(connector jobConnector, secretDirectory string) (connec
 		if err := validateRemoteURI(uri, false, connector.SecretRef != nil); err != nil {
 			return connectorPlan{}, fmt.Errorf("%s URI is invalid: %w", kind, err)
 		}
+		plan.httpSource = httpSourceForURI(uri, 0, file.AllowedHosts, file.MaxBytes)
 		limit := strconv.FormatInt(boundedRows(file.MaxRows, 100000), 10)
 		if kind == "CSV" {
 			delimiter := file.Delimiter
@@ -487,6 +543,10 @@ func buildConnectorQuery(connector jobConnector, secretDirectory string) (connec
 			strconv.FormatInt(boundedRows(connector.Export.MaxRows, 100000), 10) +
 			") TO $1 (FORMAT " + strings.ToUpper(format) + ")"
 		plan.parameters = []any{uri}
+		plan.export = &queryExport{
+			Format:   format,
+			RowLimit: boundedRows(connector.Export.MaxRows, 100000),
+		}
 		return plan, nil
 	default:
 		return connectorPlan{}, fmt.Errorf("unsupported connector type %q", connector.Type)
@@ -501,6 +561,11 @@ func buildConnectorQuery(connector jobConnector, secretDirectory string) (connec
 		return connectorPlan{}, fmt.Errorf("unsupported connector destination mode %q",
 			connector.Destination.Mode)
 	}
+	if plan.incremental != nil {
+		plan.sql = source
+		plan.parameters = parameters
+		return plan, nil
+	}
 	plan.parameters = parameters
 	return plan, nil
 }
@@ -510,6 +575,7 @@ func connectorURI(publicURI, key string, secretBacked bool, directory string) (s
 		if publicURI != "" {
 			return "", fmt.Errorf("URI and secretRef are mutually exclusive")
 		}
+
 		if key == "" {
 			key = "uri"
 		}
@@ -519,6 +585,14 @@ func connectorURI(publicURI, key string, secretBacked bool, directory string) (s
 		return "", fmt.Errorf("URI is required")
 	}
 	return publicURI, nil
+}
+
+func httpSourceForURI(uri string, parameter int, hosts []string, maxBytes int64) *queryHTTP {
+	parsed, err := url.Parse(uri)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return nil
+	}
+	return &queryHTTP{Parameter: parameter, AllowedHosts: append([]string(nil), hosts...), MaxBytes: maxBytes}
 }
 
 func validateRemoteURI(value string, destination bool, secretBacked ...bool) error {
@@ -581,6 +655,13 @@ func watermarkCast(value string) string {
 	}
 }
 
+func defaultTieType(value string) string {
+	if value == "" {
+		return "String"
+	}
+	return value
+}
+
 func validJSONFormat(value string) bool {
 	switch value {
 	case "auto", "newline_delimited", "array":
@@ -592,7 +673,7 @@ func validJSONFormat(value string) bool {
 
 func allowedObjectScheme(scheme string) bool {
 	switch strings.ToLower(scheme) {
-	case "s3", "r2", "gs", "gcs", "azure", "az", "abfs", "abfss":
+	case "s3":
 		return true
 	default:
 		return false

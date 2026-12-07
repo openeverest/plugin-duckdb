@@ -32,6 +32,15 @@ var remoteFunctions = map[string]bool{
 var lookupHost = net.DefaultResolver.LookupIP
 
 func validateRemoteAccess(ctx context.Context, request Request, parameters []string) error {
+	if request.Connector != "" {
+		if !request.TrustedJob {
+			return fmt.Errorf("connector capability requires the job workload")
+		}
+		if !request.Statement || len(parameters) == 0 {
+			return fmt.Errorf("remote connector capability requires one statement and a source parameter")
+		}
+		return validateExpandedConnector(ctx, request)
+	}
 	if !request.RemoteFilesystem {
 		if function := firstRemoteFunction(request.SQL); function != "" {
 			return fmt.Errorf("remote function %s is not available to client queries", function)
@@ -45,6 +54,82 @@ func validateRemoteAccess(ctx context.Context, request Request, parameters []str
 		return fmt.Errorf("remote connector capability requires one statement and a source parameter")
 	}
 	return validateApprovedConnector(ctx, request.SQL, request.Parameters)
+}
+
+func validateExpandedConnector(ctx context.Context, request Request) error {
+	normalized := strings.ToLower(strings.Join(sqlTokens(request.SQL), ""))
+	normalized = strings.TrimSuffix(normalized, ";")
+	switch request.Connector {
+	case "Postgres":
+		return validateApprovedPostgres(ctx, request.Parameters, normalized, request.Incremental != nil)
+	case "Parquet":
+		return validateFileConnectorShape(ctx, request.Parameters, normalized, "read_parquet($1)", 1)
+	case "CSV":
+		return validateFileConnectorShape(ctx, request.Parameters, normalized, "read_csv($1,delim=$2,header=$3)", 3)
+	case "JSON":
+		return validateFileConnectorShape(ctx, request.Parameters, normalized, "read_json_auto($1,format=$2)", 2)
+	case "Export":
+		if request.Export == nil || len(request.Parameters) != 1 ||
+			!strings.HasPrefix(normalized, "copy(select*from") ||
+			!strings.Contains(normalized, "limit") || !strings.Contains(normalized, ")to$1(format") {
+			return fmt.Errorf("export connector SQL shape is invalid")
+		}
+		raw, ok := request.Parameters[0].(string)
+		if !ok || !publicRemoteURL(ctx, raw, false) {
+			return fmt.Errorf("export destination is not approved")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported connector capability %q", request.Connector)
+	}
+}
+
+func validateApprovedPostgres(
+	ctx context.Context,
+	parameters []any,
+	normalized string,
+	incremental bool,
+) error {
+	if len(parameters) != 3 && !(incremental && len(parameters) == 5) {
+		return fmt.Errorf("Postgres connector parameter count is invalid")
+	}
+	raw, ok := parameters[0].(string)
+	if !ok || !publicRemoteURL(ctx, raw, true) {
+		return fmt.Errorf("Postgres connector source is not approved")
+	}
+	if !strings.Contains(normalized, "postgres_scan($1,$2,$3)") {
+		return fmt.Errorf("Postgres connector SQL shape is invalid")
+	}
+	if incremental {
+		if !strings.HasPrefix(normalized, "select*from") ||
+			!strings.Contains(normalized, "where") ||
+			!strings.Contains(normalized, "orderby") ||
+			!strings.Contains(normalized, "limit") {
+			return fmt.Errorf("incremental Postgres connector SQL shape is invalid")
+		}
+		return nil
+	}
+	return nil
+}
+
+func validateFileConnectorShape(
+	ctx context.Context,
+	parameters []any,
+	normalized, source string,
+	expected int,
+) error {
+	if len(parameters) != expected ||
+		(!strings.HasPrefix(normalized, "createtable") &&
+			!strings.HasPrefix(normalized, "insertinto")) ||
+		!strings.Contains(normalized, "select*from"+source) ||
+		!strings.Contains(normalized, "limit") {
+		return fmt.Errorf("file connector SQL shape is invalid")
+	}
+	raw, ok := parameters[0].(string)
+	if !ok || !publicRemoteURL(ctx, raw, false) {
+		return fmt.Errorf("file connector source is not an approved destination")
+	}
+	return nil
 }
 
 func firstRemoteFunction(sql string) string {

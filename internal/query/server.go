@@ -212,6 +212,7 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release(s.permit)
 	isJob := r.Header.Get("X-DuckDB-Workload") == "job"
+	request.TrustedJob = isJob
 	if isJob {
 		if !acquire(s.jobPermit) {
 			s.config.Metrics.rejectedQuota("job")

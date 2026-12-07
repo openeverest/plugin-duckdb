@@ -18,11 +18,13 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -55,6 +57,7 @@ type JobReconciler struct {
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbjobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbjobs/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=batch,resources=jobs;cronjobs,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create
 
 func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -122,6 +125,9 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			return ctrl.Result{}, err
 		}
 	} else if err := r.reconcileOneShotJob(ctx, job, endpoint); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.reconcileRunnerNetworkPolicy(ctx, job, endpoint); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -381,9 +387,51 @@ func (r *JobReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&duckdbv1alpha1.DuckDBJob{}).
 		Owns(&batchv1.Job{}).
 		Owns(&batchv1.CronJob{}).
+		Owns(&networkingv1.NetworkPolicy{}).
 		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(r.jobForRun)).
 		Watches(&duckdbv1alpha1.DuckDBEndpoint{}, handler.EnqueueRequestsFromMapFunc(r.jobsForEndpoint)).
 		Complete(r)
+}
+
+func (r *JobReconciler) reconcileRunnerNetworkPolicy(
+	ctx context.Context,
+	job *duckdbv1alpha1.DuckDBJob,
+	endpoint *duckdbv1alpha1.DuckDBEndpoint,
+) error {
+	policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
+		Name:      workloadLikeName(job.Name, "-runner-egress"),
+		Namespace: job.Namespace,
+	}}
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, policy, func() error {
+		if err := controllerutil.SetControllerReference(job, policy, r.Scheme); err != nil {
+			return err
+		}
+		udp, tcp := corev1.ProtocolUDP, corev1.ProtocolTCP
+		dns := intstr.FromInt32(53)
+		port := endpoint.Spec.Exposure.Port
+		if port == 0 {
+			port = 8080
+		}
+		runtimePort := intstr.FromInt32(port)
+		policy.Spec = networkingv1.NetworkPolicySpec{
+			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{jobLabel: job.Name}},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
+			Egress: []networkingv1.NetworkPolicyEgressRule{
+				{Ports: []networkingv1.NetworkPolicyPort{
+					{Protocol: &udp, Port: &dns},
+					{Protocol: &tcp, Port: &dns},
+				}},
+				{
+					To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{endpointLabel: workloadName(endpoint.Name)},
+					}}},
+					Ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &runtimePort}},
+				},
+			},
+		}
+		return nil
+	})
+	return err
 }
 
 func (r *JobReconciler) jobForRun(_ context.Context, object client.Object) []reconcile.Request {
@@ -681,8 +729,10 @@ func validateJobSpec(spec duckdbv1alpha1.DuckDBJobSpec) error {
 		if incremental := connector.Postgres.Incremental; incremental != nil {
 			if connector.Destination.Mode != duckdbv1alpha1.DuckDBJobDestinationAppend ||
 				!sqlIdentifier.MatchString(incremental.WatermarkColumn) ||
+				!sqlIdentifier.MatchString(incremental.TieBreakerColumn) ||
 				strings.TrimSpace(incremental.CheckpointKey) == "" ||
-				strings.TrimSpace(incremental.InitialValue) == "" {
+				strings.TrimSpace(incremental.InitialValue) == "" ||
+				strings.TrimSpace(incremental.InitialTieBreakerValue) == "" {
 				return fmt.Errorf("Postgres incremental imports require Append, a watermark, checkpoint key, and initial value")
 			}
 			switch incremental.WatermarkType {
@@ -691,6 +741,13 @@ func validateJobSpec(spec duckdbv1alpha1.DuckDBJobSpec) error {
 				duckdbv1alpha1.DuckDBJobWatermarkString:
 			default:
 				return fmt.Errorf("Postgres watermark type is invalid")
+			}
+			switch incremental.TieBreakerType {
+			case "", duckdbv1alpha1.DuckDBJobWatermarkBigInt,
+				duckdbv1alpha1.DuckDBJobWatermarkTimestamp,
+				duckdbv1alpha1.DuckDBJobWatermarkString:
+			default:
+				return fmt.Errorf("Postgres tie-breaker type is invalid")
 			}
 			if incremental.MaxRows < 0 || incremental.MaxRows > 100000 {
 				return fmt.Errorf("Postgres incremental maxRows is invalid")
@@ -708,6 +765,9 @@ func validateJobSpec(spec duckdbv1alpha1.DuckDBJobSpec) error {
 				return fmt.Errorf("Parquet connector URI: %w", err)
 			}
 		}
+		if err := validateAllowedHosts(connector.Parquet.URI, connector.Parquet.AllowedHosts); err != nil {
+			return fmt.Errorf("Parquet connector: %w", err)
+		}
 		if connector.Parquet.MaxRows < 0 || connector.Parquet.MaxRows > 1000000 {
 			return fmt.Errorf("Parquet maxRows is invalid")
 		}
@@ -717,6 +777,9 @@ func validateJobSpec(spec duckdbv1alpha1.DuckDBJobSpec) error {
 			return fmt.Errorf("CSV connector settings are required")
 		}
 		if err := validateFileConnector(connector.CSV, connector.SecretRef); err != nil {
+			return fmt.Errorf("CSV connector: %w", err)
+		}
+		if err := validateAllowedHosts(connector.CSV.URI, connector.CSV.AllowedHosts); err != nil {
 			return fmt.Errorf("CSV connector: %w", err)
 		}
 		if connector.CSV.Delimiter != "" && len([]rune(connector.CSV.Delimiter)) != 1 {
@@ -731,6 +794,9 @@ func validateJobSpec(spec duckdbv1alpha1.DuckDBJobSpec) error {
 			return fmt.Errorf("JSON connector settings are required")
 		}
 		if err := validateFileConnector(connector.JSON, connector.SecretRef); err != nil {
+			return fmt.Errorf("JSON connector: %w", err)
+		}
+		if err := validateAllowedHosts(connector.JSON.URI, connector.JSON.AllowedHosts); err != nil {
 			return fmt.Errorf("JSON connector: %w", err)
 		}
 		switch connector.JSON.JSONFormat {
@@ -775,8 +841,26 @@ func validateFileConnector(
 		(secretRef != nil && strings.TrimSpace(connector.URI) != "") {
 		return fmt.Errorf("either a non-empty uri or secretRef is required")
 	}
+
 	if secretRef == nil {
 		return validateControllerURI(connector.URI, false)
+	}
+	return nil
+}
+
+func validateAllowedHosts(rawURI string, allowed []string) error {
+	parsed, err := url.Parse(rawURI)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return nil
+	}
+	if len(allowed) == 0 {
+		return fmt.Errorf("HTTP sources require allowedHosts")
+	}
+	for _, value := range allowed {
+		host := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(value)), "*.")
+		if host == "" || strings.ContainsAny(host, "/:") {
+			return fmt.Errorf("allowed host %q is invalid", value)
+		}
 	}
 	return nil
 }
@@ -792,8 +876,10 @@ func validateControllerURI(value string, destination bool) error {
 	}
 	allowed := false
 	switch strings.ToLower(parsed.Scheme) {
-	case "s3", "r2", "gs", "gcs", "azure", "az", "abfs", "abfss":
+	case "s3":
 		allowed = true
+	case "r2", "gs", "gcs", "azure", "az", "abfs", "abfss":
+		allowed = !destination
 	case "http", "https":
 		allowed = !destination
 	}

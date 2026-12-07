@@ -9,6 +9,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -48,6 +49,19 @@ func TestJobReconcilerCreatesOneShotRunner(t *testing.T) {
 	if run.Spec.Template.Spec.Volumes[0].Secret == nil ||
 		run.Spec.Template.Spec.Volumes[0].Secret.SecretName != endpoint.Status.QuerySecretRef.Name {
 		t.Fatalf("job auth volume = %#v", run.Spec.Template.Spec.Volumes)
+	}
+	policy := &networkingv1.NetworkPolicy{}
+	if err := kube.Get(context.Background(), types.NamespacedName{
+		Namespace: job.Namespace,
+		Name:      workloadLikeName(job.Name, "-runner-egress"),
+	}, policy); err != nil {
+		t.Fatal(err)
+	}
+	if len(policy.Spec.Egress) != 2 ||
+		len(policy.Spec.Egress[1].To) != 1 ||
+		policy.Spec.Egress[1].To[0].PodSelector.MatchLabels[endpointLabel] !=
+			workloadName(endpoint.Name) {
+		t.Fatalf("runner egress policy = %#v", policy.Spec)
 	}
 	events := &eventsv1.EventList{}
 	if err := kube.List(context.Background(), events, client.InNamespace(job.Namespace)); err != nil {
@@ -263,10 +277,11 @@ func TestValidateJobSpecDataMovementSafety(t *testing.T) {
 		Connector: &duckdbv1alpha1.DuckDBJobConnector{
 			Type: duckdbv1alpha1.DuckDBJobConnectorCSV,
 			CSV: &duckdbv1alpha1.FileConnector{
-				URI:        "https://data.example/events.csv",
-				MaxRows:    1000,
-				Delimiter:  ",",
-				JSONFormat: "",
+				URI:          "https://data.example/events.csv",
+				AllowedHosts: []string{"data.example"},
+				MaxRows:      1000,
+				Delimiter:    ",",
+				JSONFormat:   "",
 			},
 			Destination: duckdbv1alpha1.DuckDBJobDestination{
 				Table: "events",
@@ -304,10 +319,12 @@ func TestValidateJobSpecDataMovementSafety(t *testing.T) {
 				Schema: "public",
 				Table:  "events",
 				Incremental: &duckdbv1alpha1.PostgresIncremental{
-					WatermarkColumn: "id",
-					CheckpointKey:   "events",
-					WatermarkType:   duckdbv1alpha1.DuckDBJobWatermarkBigInt,
-					InitialValue:    "0",
+					WatermarkColumn:        "id",
+					TieBreakerColumn:       "event_uuid",
+					CheckpointKey:          "events",
+					WatermarkType:          duckdbv1alpha1.DuckDBJobWatermarkBigInt,
+					InitialValue:           "0",
+					InitialTieBreakerValue: "0",
 				},
 			},
 			Destination: duckdbv1alpha1.DuckDBJobDestination{Table: "events"},
@@ -391,6 +408,7 @@ func testJobReconciler(
 		batchv1.AddToScheme,
 		eventsv1.AddToScheme,
 		coordinationv1.AddToScheme,
+		networkingv1.AddToScheme,
 		duckdbv1alpha1.AddToScheme,
 	} {
 		if err := add(scheme); err != nil {

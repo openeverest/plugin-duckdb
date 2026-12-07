@@ -19,6 +19,7 @@ import (
 	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
 	"github.com/openeverest/plugin-duckdb/internal/duckruntime"
 	"github.com/openeverest/plugin-duckdb/internal/query"
+	"github.com/openeverest/plugin-duckdb/internal/s3publish"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
@@ -103,6 +104,7 @@ func main() {
 		log.Fatalf("derive query peer port from listen address %q: %v", listenAddress, err)
 	}
 
+	s3Config, _ := s3publish.Load(requiredEnv("DUCKDB_CONNECTION_PATH"))
 	runner, err := query.NewRunner(query.RunnerConfig{
 		DuckDBPath:     duckdbPath,
 		LauncherPath:   os.Getenv("DUCKDB_LAUNCHER_PATH"),
@@ -113,6 +115,7 @@ func main() {
 		MaxResultRows:  maxRows,
 		MaxMemoryBytes: maxMemoryBytes,
 		MaxSpillBytes:  maxSpillBytes,
+		S3:             s3Config,
 	})
 	if err != nil {
 		log.Fatal(err)

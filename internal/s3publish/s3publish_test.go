@@ -1,0 +1,130 @@
+package s3publish
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestPublishUsesStableConditionalCopyAndCleansStaging(t *testing.T) {
+	var methods []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		methods = append(methods, r.Method)
+		switch r.Method {
+		case http.MethodHead:
+			http.NotFound(w, r)
+		case http.MethodPut:
+			if r.Header.Get("If-None-Match") != "*" {
+				t.Error("publish was not conditional")
+			}
+			if r.Header.Get("X-Amz-Meta-Plugin-Duckdb-Operation") != "operation-1" {
+				t.Error("stable operation metadata is missing")
+			}
+			w.WriteHeader(http.StatusOK)
+		case http.MethodDelete:
+			if !strings.Contains(r.URL.Path, ".staging-") {
+				t.Errorf("cleanup path = %q", r.URL.Path)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+	publisher := Config{
+		Endpoint: server.URL, AccessKeyID: "key", SecretAccessKey: "secret",
+		Region: "us-east-1", PathStyle: true, Bucket: "exports",
+	}
+	err := publisher.Publish(
+		t.Context(),
+		"s3://exports/final.parquet",
+		"s3://exports/final.parquet.staging-1234",
+		"operation-1",
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(methods, ","); got != "HEAD,PUT,DELETE" {
+		t.Fatalf("methods = %s", got)
+	}
+}
+
+func TestPublishAcceptsOnlyMatchingCompletedRetry(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.Header().Set("X-Amz-Meta-Plugin-Duckdb-Operation", "operation-1")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		t.Errorf("retry unexpectedly called %s", r.Method)
+	}))
+	defer server.Close()
+	publisher := Config{
+		Endpoint: server.URL, AccessKeyID: "key", SecretAccessKey: "secret",
+		Region: "us-east-1", PathStyle: true, Bucket: "exports",
+	}
+	if err := publisher.Publish(
+		context.Background(),
+		"s3://exports/final.parquet",
+		"s3://exports/final.parquet.staging-1234",
+		"operation-1",
+	); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPublishRejectsExistingDifferentArtifact(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodHead:
+			w.Header().Set("X-Amz-Meta-Plugin-Duckdb-Operation", "operation-2")
+			w.WriteHeader(http.StatusOK)
+		case http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+	publisher := Config{
+		Endpoint: server.URL, AccessKeyID: "key", SecretAccessKey: "secret",
+		Region: "us-east-1", PathStyle: true, Bucket: "exports",
+	}
+	if err := publisher.Publish(
+		t.Context(), "s3://exports/final.parquet",
+		"s3://exports/final.parquet.staging-1234", "operation-1",
+	); err == nil {
+		t.Fatal("existing different artifact was accepted")
+	}
+}
+
+func TestPublishCleansStagingAfterFailure(t *testing.T) {
+	deleted := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodHead:
+			http.NotFound(w, r)
+		case http.MethodPut:
+			http.Error(w, "copy failed", http.StatusInternalServerError)
+		case http.MethodDelete:
+			deleted = true
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer server.Close()
+	publisher := Config{
+		Endpoint: server.URL, AccessKeyID: "key", SecretAccessKey: "secret",
+		Region: "us-east-1", PathStyle: true, Bucket: "exports",
+	}
+	if err := publisher.Publish(
+		t.Context(), "s3://exports/final.parquet",
+		"s3://exports/final.parquet.staging-1234", "operation-1",
+	); err == nil {
+		t.Fatal("failed publication succeeded")
+	}
+	if !deleted {
+		t.Fatal("failed publication left staging object")
+	}
+}

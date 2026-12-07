@@ -109,6 +109,8 @@ export interface ParquetImportConnector {
   parquet: {
     uri?: string;
     uriKey?: string;
+    allowedHosts?: string[];
+    maxBytes?: number;
     maxRows?: number;
   };
   destination: ImportDestination;
@@ -125,6 +127,8 @@ export interface FileImportConnector {
 export interface FileSource {
   uri?: string;
   uriKey?: string;
+  allowedHosts?: string[];
+  maxBytes?: number;
   delimiter?: string;
   header?: boolean;
   jsonFormat?: "auto" | "newline_delimited" | "array";
@@ -133,9 +137,12 @@ export interface FileSource {
 
 export interface PostgresIncremental {
   watermarkColumn: string;
+  tieBreakerColumn: string;
+  tieBreakerType?: "BigInt" | "Timestamp" | "String";
   checkpointKey: string;
   watermarkType: "BigInt" | "Timestamp" | "String";
   initialValue: string;
+  initialTieBreakerValue: string;
   maxRows?: number;
 }
 

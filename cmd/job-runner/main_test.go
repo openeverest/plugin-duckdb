@@ -359,8 +359,8 @@ func TestConnectorQueryBuildsIncrementalPostgresAndSafeExport(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{
 		"type":"Postgres","secretRef":{"name":"source"},
 		"postgres":{"schema":"public","table":"events","incremental":{
-			"watermarkColumn":"updated_at","checkpointKey":"events-watermark",
-			"watermarkType":"Timestamp","initialValue":"2026-01-01","maxRows":50}},
+			"watermarkColumn":"updated_at","tieBreakerColumn":"id","checkpointKey":"events-watermark",
+			"watermarkType":"Timestamp","initialValue":"2026-01-01","initialTieBreakerValue":"0","maxRows":50}},
 		"destination":{"schema":"lake","table":"events","mode":"Append"}
 	}`), &incremental); err != nil {
 		t.Fatal(err)
@@ -369,7 +369,7 @@ func TestConnectorQueryBuildsIncrementalPostgresAndSafeExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(plan.sql, `"updated_at" > CAST(COALESCE(`) ||
+	if !strings.Contains(plan.sql, `("updated_at", "id") > (CAST(COALESCE(`) ||
 		!strings.Contains(plan.sql, "LIMIT 50") ||
 		plan.incremental == nil || strings.Contains(plan.sql, secret) {
 		t.Fatalf("incremental plan = %#v", plan)

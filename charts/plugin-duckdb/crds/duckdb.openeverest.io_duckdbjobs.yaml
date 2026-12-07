@@ -63,6 +63,11 @@ spec:
                 properties:
                   csv:
                     properties:
+                      allowedHosts:
+                        description: AllowedHosts is required for HTTP(S) sources.
+                        items:
+                          type: string
+                        type: array
                       delimiter:
                         default: ','
                         description: Delimiter is one character and applies to CSV.
@@ -79,6 +84,12 @@ spec:
                         - newline_delimited
                         - array
                         type: string
+                      maxBytes:
+                        default: 16777216
+                        format: int64
+                        maximum: 67108864
+                        minimum: 1
+                        type: integer
                       maxRows:
                         default: 100000
                         format: int32
@@ -139,6 +150,11 @@ spec:
                     type: object
                   json:
                     properties:
+                      allowedHosts:
+                        description: AllowedHosts is required for HTTP(S) sources.
+                        items:
+                          type: string
+                        type: array
                       delimiter:
                         default: ','
                         description: Delimiter is one character and applies to CSV.
@@ -155,6 +171,12 @@ spec:
                         - newline_delimited
                         - array
                         type: string
+                      maxBytes:
+                        default: 16777216
+                        format: int64
+                        maximum: 67108864
+                        minimum: 1
+                        type: integer
                       maxRows:
                         default: 100000
                         format: int32
@@ -172,6 +194,22 @@ spec:
                     type: object
                   parquet:
                     properties:
+                      allowedHosts:
+                        description: |-
+                          AllowedHosts is required for HTTP(S) sources. Exact DNS names and a
+                          single leading wildcard are accepted.
+                        items:
+                          type: string
+                        type: array
+                      maxBytes:
+                        default: 16777216
+                        description: |-
+                          MaxBytes bounds HTTP(S) downloads. Object-store sources remain bounded by
+                          MaxRows.
+                        format: int64
+                        maximum: 67108864
+                        minimum: 1
+                        type: integer
                       maxRows:
                         default: 100000
                         format: int32
@@ -201,6 +239,8 @@ spec:
                         properties:
                           checkpointKey:
                             type: string
+                          initialTieBreakerValue:
+                            type: string
                           initialValue:
                             description: InitialValue is the exclusive lower bound
                               for the first run.
@@ -211,6 +251,18 @@ spec:
                             maximum: 100000
                             minimum: 1
                             type: integer
+                          tieBreakerColumn:
+                            description: |-
+                              TieBreakerColumn provides a deterministic, unique order among rows that
+                              share a watermark. The checkpoint commits both values.
+                            type: string
+                          tieBreakerType:
+                            default: String
+                            enum:
+                            - BigInt
+                            - Timestamp
+                            - String
+                            type: string
                           watermarkColumn:
                             type: string
                           watermarkType:
@@ -221,7 +273,9 @@ spec:
                             type: string
                         required:
                         - checkpointKey
+                        - initialTieBreakerValue
                         - initialValue
+                        - tieBreakerColumn
                         - watermarkColumn
                         - watermarkType
                         type: object

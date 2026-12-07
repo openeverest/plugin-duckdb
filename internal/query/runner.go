@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +20,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/openeverest/plugin-duckdb/internal/httpfetch"
+	"github.com/openeverest/plugin-duckdb/internal/s3publish"
 )
 
 const (
@@ -46,6 +51,10 @@ type Request struct {
 	RemoteFilesystem bool                 `json:"remoteFilesystem,omitempty"`
 	Progress         *StatementProgress   `json:"progress,omitempty"`
 	Incremental      *IncrementalProgress `json:"incremental,omitempty"`
+	HTTP             *HTTPSource          `json:"http,omitempty"`
+	Export           *ExportProgress      `json:"export,omitempty"`
+	Connector        string               `json:"connector,omitempty"`
+	TrustedJob       bool                 `json:"-"`
 }
 
 type Result struct {
@@ -67,10 +76,23 @@ type StatementProgress struct {
 }
 
 type IncrementalProgress struct {
-	CheckpointKey   string `json:"checkpointKey"`
-	WatermarkColumn string `json:"watermarkColumn"`
-	Schema          string `json:"schema"`
-	Table           string `json:"table"`
+	CheckpointKey    string `json:"checkpointKey"`
+	WatermarkColumn  string `json:"watermarkColumn"`
+	Schema           string `json:"schema"`
+	Table            string `json:"table"`
+	TieBreakerColumn string `json:"tieBreakerColumn"`
+}
+
+type HTTPSource struct {
+	Parameter    int      `json:"parameter"`
+	AllowedHosts []string `json:"allowedHosts"`
+	MaxBytes     int64    `json:"maxBytes"`
+}
+
+type ExportProgress struct {
+	Format       string `json:"format"`
+	OperationKey string `json:"operationKey"`
+	RowLimit     int64  `json:"rowLimit"`
 }
 
 type Executor interface {
@@ -87,6 +109,7 @@ type RunnerConfig struct {
 	MaxResultRows  int64
 	MaxMemoryBytes int64
 	MaxSpillBytes  int64
+	S3             s3publish.Config
 }
 
 type Runner struct {
@@ -136,7 +159,10 @@ func NewRunner(config RunnerConfig) (*Runner, error) {
 	return runner, nil
 }
 
-func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
+func (r *Runner) Execute(
+	ctx context.Context,
+	request Request,
+) (finalResult Result, resultErr error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -149,7 +175,37 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 		}
 	}
 
-	parameters, err := parameterLiterals(request.Parameters)
+	requestParameters := append([]any(nil), request.Parameters...)
+	var cleanupHTTP func()
+	if request.HTTP != nil {
+		path, cleanup, err := (httpfetch.Policy{
+			AllowedHosts: request.HTTP.AllowedHosts,
+			MaxBytes:     request.HTTP.MaxBytes,
+		}).Fetch(ctx, stringParameter(requestParameters, request.HTTP.Parameter))
+		if err != nil {
+			return Result{}, &ExecutionError{Message: err.Error()}
+		}
+		cleanupHTTP = cleanup
+		defer cleanupHTTP()
+		requestParameters[request.HTTP.Parameter] = path
+	}
+	if request.Export != nil {
+		if request.IdempotencyKey == "" || request.Export.OperationKey != request.IdempotencyKey {
+			return Result{}, &ExecutionError{Message: "export operation identity is invalid"}
+		}
+		if len(requestParameters) == 0 {
+			return Result{}, &ExecutionError{Message: "export destination is missing"}
+		}
+		final, _ := requestParameters[0].(string)
+		parsedFinal, parseErr := url.Parse(final)
+		if parseErr != nil || parsedFinal.Scheme != "s3" || parsedFinal.Host == "" ||
+			parsedFinal.Path == "" || request.Export.RowLimit <= 0 ||
+			(request.Export.Format != "Parquet" && request.Export.Format != "CSV") {
+			return Result{}, &ExecutionError{Message: "export plan is invalid"}
+		}
+		requestParameters[0] = stagingURI(final, request.Export.OperationKey)
+	}
+	parameters, err := parameterLiterals(requestParameters)
 	if err != nil {
 		return Result{}, &ExecutionError{Message: err.Error()}
 	}
@@ -182,6 +238,7 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 			request.RemoteFilesystem,
 			request.Progress,
 			request.Incremental,
+			request.Export,
 		)
 	} else {
 		script = queryScript(
@@ -207,6 +264,23 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 			return Result{Columns: []string{}, Rows: []map[string]any{}}, nil
 		}
 	}
+	if request.Export != nil {
+		final, _ := request.Parameters[0].(string)
+		staging := stagingURI(final, request.Export.OperationKey)
+		if !r.config.S3.Available() {
+			_, _ = r.run(context.Background(), "ROLLBACK;")
+			return Result{}, &ExecutionError{Message: "S3 export publishing is not configured"}
+		}
+		if err := r.config.S3.Delete(ctx, staging); err != nil {
+			_, _ = r.run(context.Background(), "ROLLBACK;")
+			return Result{}, &ExecutionError{Message: fmt.Sprintf("prepare export staging failed: %v", err)}
+		}
+		defer func() {
+			if cleanupErr := r.config.S3.Delete(context.WithoutCancel(ctx), staging); cleanupErr != nil {
+				resultErr = errors.Join(resultErr, fmt.Errorf("cleanup staging object: %w", cleanupErr))
+			}
+		}()
+	}
 
 	lines, err := r.run(ctx, script)
 	if err != nil && request.IdempotencyKey != "" {
@@ -219,7 +293,42 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 	if err != nil && !r.config.ReadOnly {
 		_, _ = r.run(context.Background(), "ROLLBACK;")
 	}
-	return result, err
+	if err != nil {
+		return result, err
+	}
+	if request.Export != nil {
+		final, _ := request.Parameters[0].(string)
+		staging := stagingURI(final, request.Export.OperationKey)
+		if !r.config.S3.Available() {
+			_, _ = r.run(context.Background(), "ROLLBACK;")
+			return Result{}, &ExecutionError{Message: "S3 export publishing is not configured"}
+		}
+		if err := r.config.S3.Publish(ctx, final, staging, request.Export.OperationKey); err != nil {
+			_, _ = r.run(context.Background(), "ROLLBACK;")
+			return Result{}, &ExecutionError{Message: fmt.Sprintf("publish export failed: %v", err)}
+		}
+		if _, err := r.run(ctx, "UPDATE "+idempotencyTable(r.config.TargetType)+
+			" SET completed_at = now() WHERE job_key = "+sqlStringLiteral(request.IdempotencyKey)+
+			";\nCOMMIT;"); err != nil {
+			return Result{}, err
+		}
+	}
+	return result, nil
+}
+
+func stringParameter(parameters []any, index int) string {
+	if index < 0 || index >= len(parameters) {
+		return ""
+	}
+	value, _ := parameters[index].(string)
+	return value
+}
+
+func stagingURI(final, operation string) string {
+	parsed, _ := url.Parse(final)
+	sum := sha256.Sum256([]byte(operation))
+	parsed.Path += ".staging-" + hex.EncodeToString(sum[:])[:16]
+	return parsed.String()
 }
 
 func validateStatementProgress(progress *StatementProgress, incremental *IncrementalProgress) error {
@@ -234,6 +343,7 @@ func validateStatementProgress(progress *StatementProgress, incremental *Increme
 		(!safeIdentifier.MatchString(incremental.Schema) ||
 			!safeIdentifier.MatchString(incremental.Table) ||
 			!safeIdentifier.MatchString(incremental.WatermarkColumn) ||
+			!safeIdentifier.MatchString(incremental.TieBreakerColumn) ||
 			strings.TrimSpace(incremental.CheckpointKey) == "") {
 		return fmt.Errorf("incremental checkpoint settings are invalid")
 	}
@@ -247,12 +357,16 @@ func statementScript(
 ) string {
 	var progress *StatementProgress
 	var incremental *IncrementalProgress
+	var export *ExportProgress
 	for _, option := range options {
 		switch value := option.(type) {
 		case *StatementProgress:
 			progress = value
 		case *IncrementalProgress:
 			incremental = value
+		case *ExportProgress:
+			// External object publication occurs after staging succeeds.
+			export = value
 		}
 	}
 	statements := make([]string, 0, 10)
@@ -265,10 +379,12 @@ func statementScript(
 	if incremental != nil {
 		statements = append(statements,
 			"CREATE TABLE IF NOT EXISTS "+incrementalTable(targetType)+
-				" (checkpoint_key VARCHAR PRIMARY KEY, watermark VARCHAR NOT NULL, updated_at TIMESTAMPTZ);",
+				" (checkpoint_key VARCHAR PRIMARY KEY, watermark VARCHAR NOT NULL, "+
+				"tie_breaker VARCHAR NOT NULL, updated_at TIMESTAMPTZ);",
 			"CREATE OR REPLACE TEMP TABLE __plugin_duckdb_import_watermark AS "+
-				"SELECT watermark FROM "+incrementalTable(targetType)+
+				"SELECT watermark, tie_breaker FROM "+incrementalTable(targetType)+
 				" WHERE checkpoint_key = "+sqlStringLiteral(incremental.CheckpointKey)+";",
+			"CREATE OR REPLACE TEMP TABLE __plugin_duckdb_import_batch AS "+ensureStatement(sql),
 		)
 	}
 	if progress != nil {
@@ -281,21 +397,27 @@ func statementScript(
 			"CREATE OR REPLACE TEMP TABLE __plugin_duckdb_progress AS "+before+";",
 		)
 	}
-	statements = append(statements, ensureStatement(sql))
 	if incremental != nil {
 		destination := quoteSQLIdentifier(incremental.Schema) + "." +
 			quoteSQLIdentifier(incremental.Table)
 		column := quoteSQLIdentifier(incremental.WatermarkColumn)
+		tie := quoteSQLIdentifier(incremental.TieBreakerColumn)
+		statements = append(statements,
+			"INSERT INTO "+destination+" SELECT * FROM __plugin_duckdb_import_batch;",
+		)
 		statements = append(statements,
 			"INSERT INTO "+incrementalTable(targetType)+
-				" (checkpoint_key, watermark, updated_at) "+
+				" (checkpoint_key, watermark, tie_breaker, updated_at) "+
 				"SELECT "+sqlStringLiteral(incremental.CheckpointKey)+
-				", CAST(MAX("+column+") AS VARCHAR), now() FROM "+destination+
-				" HAVING MAX("+column+") IS NOT NULL "+
-				"ON CONFLICT (checkpoint_key) DO UPDATE SET watermark = EXCLUDED.watermark, updated_at = now();",
+				", CAST("+column+" AS VARCHAR), CAST("+tie+" AS VARCHAR), now() "+
+				"FROM __plugin_duckdb_import_batch ORDER BY "+column+" DESC, "+tie+" DESC LIMIT 1 "+
+				"ON CONFLICT (checkpoint_key) DO UPDATE SET watermark = EXCLUDED.watermark, "+
+				"tie_breaker = EXCLUDED.tie_breaker, updated_at = now();",
 		)
+	} else {
+		statements = append(statements, ensureStatement(sql))
 	}
-	if idempotencyKey != "" {
+	if idempotencyKey != "" && export == nil {
 		statements = append(statements,
 			"UPDATE "+idempotencyTable(targetType)+
 				" SET completed_at = now() WHERE job_key = "+
@@ -305,7 +427,14 @@ func statementScript(
 	if progress != nil {
 		qualifier := quoteSQLIdentifier(progress.Schema) + "." + quoteSQLIdentifier(progress.Table)
 		expression := "(SELECT count(*)::BIGINT FROM " + qualifier + ")"
-		if progress.Delta {
+		if export != nil {
+			expression = "LEAST((SELECT count(*)::BIGINT FROM " + qualifier + "), " +
+				strconv.FormatInt(export.RowLimit, 10) + "::BIGINT)"
+		}
+		if incremental != nil {
+			expression = "(SELECT count(*)::BIGINT FROM __plugin_duckdb_import_batch)"
+		}
+		if progress.Delta && incremental == nil {
 			expression += " - (SELECT rows_before FROM __plugin_duckdb_progress)"
 		}
 		statements = append(statements,
@@ -313,7 +442,9 @@ func statementScript(
 				"false AS bytesKnown, true AS progressKnown;",
 		)
 	}
-	statements = append(statements, "COMMIT;")
+	if export == nil {
+		statements = append(statements, "COMMIT;")
+	}
 	if remoteFilesystem {
 		statements = append(statements, runtimeFilesystemLockdownSQL)
 	}

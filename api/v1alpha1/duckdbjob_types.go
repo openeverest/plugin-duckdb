@@ -123,11 +123,19 @@ const (
 
 type PostgresIncremental struct {
 	WatermarkColumn string `json:"watermarkColumn"`
-	CheckpointKey   string `json:"checkpointKey"`
+	// TieBreakerColumn provides a deterministic, unique order among rows that
+	// share a watermark. The checkpoint commits both values.
+	TieBreakerColumn string `json:"tieBreakerColumn"`
+	// +kubebuilder:validation:Enum=BigInt;Timestamp;String
+	// +kubebuilder:default=String
+	// +optional
+	TieBreakerType DuckDBJobWatermarkType `json:"tieBreakerType,omitempty"`
+	CheckpointKey  string                 `json:"checkpointKey"`
 	// +kubebuilder:validation:Enum=BigInt;Timestamp;String
 	WatermarkType DuckDBJobWatermarkType `json:"watermarkType"`
 	// InitialValue is the exclusive lower bound for the first run.
-	InitialValue string `json:"initialValue"`
+	InitialValue           string `json:"initialValue"`
+	InitialTieBreakerValue string `json:"initialTieBreakerValue"`
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=100000
 	// +kubebuilder:default=100000
@@ -143,6 +151,17 @@ type ParquetConnector struct {
 	// +kubebuilder:default=uri
 	// +optional
 	URIKey string `json:"uriKey,omitempty"`
+	// AllowedHosts is required for HTTP(S) sources. Exact DNS names and a
+	// single leading wildcard are accepted.
+	// +optional
+	AllowedHosts []string `json:"allowedHosts,omitempty"`
+	// MaxBytes bounds HTTP(S) downloads. Object-store sources remain bounded by
+	// MaxRows.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=67108864
+	// +kubebuilder:default=16777216
+	// +optional
+	MaxBytes int64 `json:"maxBytes,omitempty"`
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=1000000
 	// +kubebuilder:default=100000
@@ -158,6 +177,14 @@ type FileConnector struct {
 	// +kubebuilder:default=uri
 	// +optional
 	URIKey string `json:"uriKey,omitempty"`
+	// AllowedHosts is required for HTTP(S) sources.
+	// +optional
+	AllowedHosts []string `json:"allowedHosts,omitempty"`
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=67108864
+	// +kubebuilder:default=16777216
+	// +optional
+	MaxBytes int64 `json:"maxBytes,omitempty"`
 	// Delimiter is one character and applies to CSV.
 	// +kubebuilder:default=","
 	// +optional

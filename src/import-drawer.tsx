@@ -63,9 +63,12 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
       sourceTable: "",
       importMode: "full",
       watermarkColumn: "",
+      tieBreakerColumn: "",
+      tieBreakerType: "BigInt",
       checkpointKey: "",
       watermarkType: "BigInt",
       initialValue: "",
+      initialTieBreakerValue: "",
       maxRows: "100000",
     },
     fields: ({ values, setValue }) => (
@@ -120,6 +123,27 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
                 value={values.watermarkColumn ?? ""}
                 onChange={(event) => setValue("watermarkColumn", event.target.value)}
               />
+              <TextField
+                required
+                fullWidth
+                label="Tie-breaker column"
+                helperText="Unique deterministic key for equal watermarks"
+                value={values.tieBreakerColumn ?? ""}
+                onChange={(event) => setValue("tieBreakerColumn", event.target.value)}
+              />
+              <FormControl fullWidth>
+                <InputLabel id="tie-breaker-type-label">Tie-breaker type</InputLabel>
+                <Select
+                  labelId="tie-breaker-type-label"
+                  label="Tie-breaker type"
+                  value={values.tieBreakerType ?? "BigInt"}
+                  onChange={(event) => setValue("tieBreakerType", event.target.value)}
+                >
+                  <MenuItem value="BigInt">BigInt</MenuItem>
+                  <MenuItem value="Timestamp">Timestamp</MenuItem>
+                  <MenuItem value="String">String</MenuItem>
+                </Select>
+              </FormControl>
               <FormControl fullWidth>
                 <InputLabel id="watermark-type-label">Watermark type</InputLabel>
                 <Select
@@ -153,6 +177,13 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
               <TextField
                 required
                 fullWidth
+                label="Initial tie-breaker"
+                value={values.initialTieBreakerValue ?? ""}
+                onChange={(event) => setValue("initialTieBreakerValue", event.target.value)}
+              />
+              <TextField
+                required
+                fullWidth
                 type="number"
                 label="Rows per run"
                 inputProps={{ min: 1, max: 100000 }}
@@ -171,8 +202,10 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
       if (!SQL_IDENTIFIER.test(values.sourceTable ?? "")) return "Source table is invalid.";
       if (values.importMode === "incremental") {
         if (!SQL_IDENTIFIER.test(values.watermarkColumn ?? "")) return "Watermark column is invalid.";
+        if (!SQL_IDENTIFIER.test(values.tieBreakerColumn ?? "")) return "Tie-breaker column is invalid.";
         if (!values.checkpointKey?.trim()) return "Checkpoint key is required.";
         if (!values.initialValue?.trim()) return "Initial watermark is required.";
+        if (!values.initialTieBreakerValue?.trim()) return "Initial tie-breaker is required.";
         const maxRows = Number(values.maxRows);
         if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > 100000) {
           return "Rows per run must be between 1 and 100,000.";
@@ -191,12 +224,15 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
           ? {
               incremental: {
                 watermarkColumn: values.watermarkColumn.trim(),
+                tieBreakerColumn: values.tieBreakerColumn.trim(),
+                tieBreakerType: values.tieBreakerType as "BigInt" | "Timestamp" | "String",
                 checkpointKey: values.checkpointKey.trim(),
                 watermarkType: values.watermarkType as
                   | "BigInt"
                   | "Timestamp"
                   | "String",
                 initialValue: values.initialValue.trim(),
+                initialTieBreakerValue: values.initialTieBreakerValue.trim(),
                 maxRows: Number(values.maxRows),
               },
             }
@@ -217,6 +253,7 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
       uri: "",
       secretName: "",
       uriKey: "uri",
+      allowedHosts: "",
     },
     fields: ({ values, setValue }) => (
       <Stack spacing={2}>
@@ -258,6 +295,12 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
             onChange={(event) => setValue("uri", event.target.value)}
           />
         )}
+        <TextField
+          label="Allowed HTTP hosts"
+          helperText="Comma-separated; required for HTTP(S)"
+          value={values.allowedHosts ?? ""}
+          onChange={(event) => setValue("allowedHosts", event.target.value)}
+        />
       </Stack>
     ),
     validate: (values) => {
@@ -267,6 +310,9 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
       } else if (!values.uri?.trim()) {
         return "Parquet URI is required.";
       }
+      if (/^https?:\/\//i.test(values.uri ?? "") && !values.allowedHosts?.trim()) {
+        return "Allowed HTTP hosts are required.";
+      }
       return undefined;
     },
     buildConnector: (values, destination) =>
@@ -274,12 +320,22 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
         ? {
             type: "Parquet",
             secretRef: { name: values.secretName.trim() },
-            parquet: { uriKey: values.uriKey.trim() },
+            parquet: {
+              uriKey: values.uriKey.trim(),
+              ...(values.allowedHosts?.trim()
+                ? { allowedHosts: values.allowedHosts.split(",").map((host) => host.trim()).filter(Boolean) }
+                : {}),
+            },
             destination,
           }
         : {
             type: "Parquet",
-            parquet: { uri: values.uri.trim() },
+            parquet: {
+              uri: values.uri.trim(),
+              ...(values.allowedHosts?.trim()
+                ? { allowedHosts: values.allowedHosts.split(",").map((host) => host.trim()).filter(Boolean) }
+                : {}),
+            },
             destination,
           },
   },
@@ -298,6 +354,7 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
       delimiter: ",",
       jsonFormat: "auto",
       maxRows: "100000",
+      allowedHosts: "",
     },
     fields: ({ values, setValue }: ImportSourceFieldsProps) => (
       <Stack spacing={2}>
@@ -368,6 +425,12 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
           value={values.maxRows ?? "100000"}
           onChange={(event) => setValue("maxRows", event.target.value)}
         />
+        <TextField
+          label="Allowed HTTP hosts"
+          helperText="Comma-separated exact hosts; required for HTTP(S), unused for object storage"
+          value={values.allowedHosts ?? ""}
+          onChange={(event) => setValue("allowedHosts", event.target.value)}
+        />
       </Stack>
     ),
     validate: (values: Record<string, string>) => {
@@ -384,6 +447,9 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
       if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > 1000000) {
         return "Maximum rows must be between 1 and 1,000,000.";
       }
+      if (/^https?:\/\//i.test(values.uri ?? "") && !values.allowedHosts?.trim()) {
+        return "Allowed HTTP hosts are required.";
+      }
       return undefined;
     },
     buildConnector: (values: Record<string, string>, destination: ImportDestination) => {
@@ -392,6 +458,9 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
           ? { uriKey: values.uriKey.trim() }
           : { uri: values.uri.trim() }),
         maxRows: Number(values.maxRows),
+        ...(values.allowedHosts?.trim()
+          ? { allowedHosts: values.allowedHosts.split(",").map((host) => host.trim()).filter(Boolean) }
+          : {}),
         ...(kind === "CSV"
           ? { delimiter: values.delimiter, header: true }
           : { jsonFormat: values.jsonFormat as "auto" | "newline_delimited" | "array" }),

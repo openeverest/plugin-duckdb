@@ -99,6 +99,8 @@ spec:
     type: CSV
     csv:
       uri: https://data.example/region/events.csv
+      allowedHosts:
+        - data.example
       delimiter: ","
       header: true
       maxRows: 50000
@@ -110,7 +112,11 @@ spec:
 
 For newline-delimited JSON, use `type: JSON` and
 `json.jsonFormat: newline_delimited`; `array` and `auto` are also supported.
-Only HTTP(S) and approved object schemes are accepted. Local files, URI
+Only HTTP(S) and approved object schemes are accepted. HTTP(S) requires an
+explicit `allowedHosts` list. The runtime resolves every host and redirect,
+rejects loopback/private/link-local/multicast/metadata addresses, pins each
+connection to a validated IP address, and limits downloads to `maxBytes`
+(16 MiB by default, 64 MiB maximum). Local files, URI
 credentials, fragments, and `.`/`..` path components are rejected. Wildcard
 inputs are supported for imports only.
 
@@ -133,12 +139,24 @@ spec:
       mode: Create
 ```
 
-For a sensitive or signed destination, replace `export.uri` with `secretRef`
-and `export.uriKey`. Exports accept object-store schemes only; directory paths,
-wildcards, HTTP PUT targets, local paths, and traversal components are
-rejected. DuckDB must already have object-store access configured for the
-runtime. The `destination.mode` field is retained for the shared connector API
-but does not alter an export.
+For a sensitive destination, replace `export.uri` with `secretRef` and
+`export.uriKey`; the value must still be an `s3://` object URI. Directory paths,
+wildcards, non-S3 schemes, local paths, and traversal components are rejected.
+DuckDB writes an operation-stable immutable staging object, then the runtime
+publishes it with S3 conditional copy (`If-None-Match: *`). A matching
+operation marker makes a restarted operation a no-op; an existing unrelated
+object fails. Staging is deleted on success and every failure path. The
+configured S3 endpoint, bucket credentials, and path style come from the target
+connection Secret. These external copy phases are not one transaction:
+checkpoint completion occurs only after conditional publication. If crash
+timing leaves a final object but no checkpoint, a retry verifies its operation
+marker before completing idempotently. The `destination.mode` field is retained
+for the shared connector API but does not alter an export.
+
+Runner pods receive an egress `NetworkPolicy`: DNS plus the selected DuckDB
+endpoint are allowed, while direct source and destination egress is denied.
+HTTP retrieval and S3 publication therefore occur inside the runtime behind
+the resolver/allowlist and object-store controls above.
 
 ## Incremental PostgreSQL import
 
@@ -155,9 +173,12 @@ spec:
       table: events
       incremental:
         watermarkColumn: updated_at
+        tieBreakerColumn: id
+        tieBreakerType: BigInt
         checkpointKey: analytics-public-events-updated-at
         watermarkType: Timestamp
         initialValue: "1970-01-01T00:00:00Z"
+        initialTieBreakerValue: "0"
         maxRows: 100000
     destination:
       schema: lake
@@ -165,11 +186,12 @@ spec:
       mode: Append
 ```
 
-`watermarkType` is `BigInt`, `Timestamp`, or `String`. The lower bound is
-exclusive. The job orders the source by the watermark and limits each run.
-The watermark must be monotonic and must not be updated in a way that moves an
-old row behind an already committed value. `Create` is rejected for
-incremental jobs.
+`watermarkType` is `BigInt`, `Timestamp`, or `String`. Both lower bounds are
+exclusive as a tuple. The source is ordered by `(watermark, tie-breaker)` and
+limited each run. The tie-breaker must be unique and deterministic for equal
+watermarks, so a tie at the batch boundary advances safely without skipping or
+duplicating rows. The checkpoint is derived from the exact temporary source
+batch, never from the destination table's global state. `Create` is rejected.
 
 Each successful incremental run stores a pipeline checkpoint separately from
 the per-run idempotency checkpoint. Data insertion, the watermark update, row

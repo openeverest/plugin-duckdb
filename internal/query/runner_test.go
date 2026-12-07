@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -318,22 +319,25 @@ func TestIdempotencyTableMatchesTarget(t *testing.T) {
 
 func TestIncrementalStatementUsesAtomicWatermarkCheckpoint(t *testing.T) {
 	script := statementScript(
-		`INSERT INTO "lake"."events" SELECT * FROM source`,
+		`SELECT * FROM source ORDER BY updated_at, id LIMIT 100`,
 		"run-123",
 		"ducklake",
 		false,
 		&StatementProgress{Schema: "lake", Table: "events", Delta: true},
 		&IncrementalProgress{
-			CheckpointKey:   "events-watermark",
-			WatermarkColumn: "updated_at",
-			Schema:          "lake",
-			Table:           "events",
+			CheckpointKey:    "events-watermark",
+			WatermarkColumn:  "updated_at",
+			TieBreakerColumn: "id",
+			Schema:           "lake",
+			Table:            "events",
 		},
 	)
 	for _, required := range []string{
 		"CREATE TABLE IF NOT EXISTS lake.__plugin_duckdb_import_checkpoints",
 		"__plugin_duckdb_import_watermark",
-		`INSERT INTO "lake"."events"`,
+		"CREATE OR REPLACE TEMP TABLE __plugin_duckdb_import_batch AS SELECT",
+		`INSERT INTO "lake"."events" SELECT * FROM __plugin_duckdb_import_batch`,
+		"FROM __plugin_duckdb_import_batch ORDER BY \"updated_at\" DESC, \"id\" DESC",
 		"ON CONFLICT (checkpoint_key) DO UPDATE",
 		"UPDATE lake.__plugin_duckdb_job_checkpoints",
 		"COMMIT;",
@@ -342,6 +346,84 @@ func TestIncrementalStatementUsesAtomicWatermarkCheckpoint(t *testing.T) {
 		if !strings.Contains(script, required) {
 			t.Fatalf("incremental script missing %q: %q", required, script)
 		}
+	}
+}
+
+func TestIncrementalBatchCheckpointDoesNotReadDestinationGlobalState(t *testing.T) {
+	script := statementScript(
+		`SELECT * FROM postgres_scan('redacted', 'public', 'events') ORDER BY updated_at, id LIMIT 3`,
+		"run-2", "ducklake", false,
+		&StatementProgress{Schema: "lake", Table: "events", Delta: true},
+		&IncrementalProgress{
+			CheckpointKey: "events-v1", WatermarkColumn: "updated_at",
+			TieBreakerColumn: "id", Schema: "lake", Table: "events",
+		},
+	)
+	checkpointIndex := strings.Index(script, "INSERT INTO lake.__plugin_duckdb_import_checkpoints")
+	destinationIndex := strings.Index(script, `INSERT INTO "lake"."events"`)
+	batchIndex := strings.Index(script, "CREATE OR REPLACE TEMP TABLE __plugin_duckdb_import_batch")
+	if checkpointIndex < 0 || destinationIndex < batchIndex ||
+		!strings.Contains(script[checkpointIndex:], "FROM __plugin_duckdb_import_batch") {
+		t.Fatalf("batch checkpoint script = %q", script)
+	}
+
+	if strings.Contains(script[checkpointIndex:], `MAX("updated_at")`) ||
+		strings.Contains(script[checkpointIndex:], `FROM "lake"."events"`) {
+		t.Fatalf("checkpoint derives from destination global state: %q", script)
+	}
+}
+
+func TestIncrementalSeededBoundaryTieAdvancesOnlyExactTuple(t *testing.T) {
+	seed := []struct {
+		watermark string
+		id        int
+	}{
+		{"2026-01-01", 1},
+		{"2026-01-02", 1},
+		{"2026-01-02", 2},
+		{"2026-01-02", 3},
+		{"2026-01-02", 4},
+	}
+	limit := 3
+	first := seed[:limit]
+	checkpoint := first[len(first)-1]
+	next := make([]string, 0)
+	for _, row := range seed[limit:] {
+		if row.watermark > checkpoint.watermark ||
+			(row.watermark == checkpoint.watermark && row.id > checkpoint.id) {
+			next = append(next, strconv.Itoa(row.id))
+		}
+	}
+	if checkpoint.watermark != "2026-01-02" || checkpoint.id != 2 ||
+		len(next) != 2 || next[0] != "3" || next[1] != "4" {
+		t.Fatalf("checkpoint = %#v, next = %v", checkpoint, next)
+	}
+
+	script := statementScript(
+		`SELECT * FROM source ORDER BY updated_at, id LIMIT 3`,
+		"tie-boundary", "ducklake", false,
+		&StatementProgress{Schema: "lake", Table: "events", Delta: true},
+		&IncrementalProgress{
+			CheckpointKey: "events-v1", WatermarkColumn: "updated_at",
+			TieBreakerColumn: "id", Schema: "lake", Table: "events",
+		},
+	)
+	if !strings.Contains(script, `ORDER BY "updated_at" DESC, "id" DESC LIMIT 1`) {
+		t.Fatalf("tie-breaker checkpoint is not tuple ordered: %q", script)
+	}
+}
+
+func TestExportScriptUsesBoundedProgressAndDefersCheckpoint(t *testing.T) {
+	script := statementScript(
+		`COPY (SELECT * FROM "lake"."events" LIMIT 25) TO 's3://bucket/events.staging' (FORMAT PARQUET)`,
+		"export-1", "ducklake", true,
+		&StatementProgress{Schema: "lake", Table: "events"},
+		&ExportProgress{OperationKey: "export-1", RowLimit: 25},
+	)
+	if !strings.Contains(script, `LEAST((SELECT count(*)::BIGINT FROM "lake"."events"), 25::BIGINT)`) ||
+		strings.Contains(script, "UPDATE lake.__plugin_duckdb_job_checkpoints") ||
+		strings.Contains(script, "COMMIT;") {
+		t.Fatalf("export staging script = %q", script)
 	}
 }
 

@@ -14379,9 +14379,12 @@ var f1 = So(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.4
 			sourceTable: "",
 			importMode: "full",
 			watermarkColumn: "",
+			tieBreakerColumn: "",
+			tieBreakerType: "BigInt",
 			checkpointKey: "",
 			watermarkType: "BigInt",
 			initialValue: "",
+			initialTieBreakerValue: "",
 			maxRows: "100000"
 		},
 		fields: ({ values: e, setValue: t }) => /* @__PURE__ */ p(lg, {
@@ -14444,38 +14447,75 @@ var f1 = So(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.4
 								sm: "row"
 							},
 							spacing: 2,
-							children: [/* @__PURE__ */ f(A_, {
-								required: !0,
-								fullWidth: !0,
-								label: "Watermark column",
-								value: e.watermarkColumn ?? "",
-								onChange: (e) => t("watermarkColumn", e.target.value)
-							}), /* @__PURE__ */ p(Op, {
-								fullWidth: !0,
-								children: [/* @__PURE__ */ f(am, {
-									id: "watermark-type-label",
-									children: "Watermark type"
-								}), /* @__PURE__ */ p(Gh, {
-									labelId: "watermark-type-label",
-									label: "Watermark type",
-									value: e.watermarkType ?? "BigInt",
-									onChange: (e) => t("watermarkType", e.target.value),
-									children: [
-										/* @__PURE__ */ f(Xh, {
-											value: "BigInt",
-											children: "BigInt"
-										}),
-										/* @__PURE__ */ f(Xh, {
-											value: "Timestamp",
-											children: "Timestamp"
-										}),
-										/* @__PURE__ */ f(Xh, {
-											value: "String",
-											children: "String"
-										})
-									]
-								})]
-							})]
+							children: [
+								/* @__PURE__ */ f(A_, {
+									required: !0,
+									fullWidth: !0,
+									label: "Watermark column",
+									value: e.watermarkColumn ?? "",
+									onChange: (e) => t("watermarkColumn", e.target.value)
+								}),
+								/* @__PURE__ */ f(A_, {
+									required: !0,
+									fullWidth: !0,
+									label: "Tie-breaker column",
+									helperText: "Unique deterministic key for equal watermarks",
+									value: e.tieBreakerColumn ?? "",
+									onChange: (e) => t("tieBreakerColumn", e.target.value)
+								}),
+								/* @__PURE__ */ p(Op, {
+									fullWidth: !0,
+									children: [/* @__PURE__ */ f(am, {
+										id: "tie-breaker-type-label",
+										children: "Tie-breaker type"
+									}), /* @__PURE__ */ p(Gh, {
+										labelId: "tie-breaker-type-label",
+										label: "Tie-breaker type",
+										value: e.tieBreakerType ?? "BigInt",
+										onChange: (e) => t("tieBreakerType", e.target.value),
+										children: [
+											/* @__PURE__ */ f(Xh, {
+												value: "BigInt",
+												children: "BigInt"
+											}),
+											/* @__PURE__ */ f(Xh, {
+												value: "Timestamp",
+												children: "Timestamp"
+											}),
+											/* @__PURE__ */ f(Xh, {
+												value: "String",
+												children: "String"
+											})
+										]
+									})]
+								}),
+								/* @__PURE__ */ p(Op, {
+									fullWidth: !0,
+									children: [/* @__PURE__ */ f(am, {
+										id: "watermark-type-label",
+										children: "Watermark type"
+									}), /* @__PURE__ */ p(Gh, {
+										labelId: "watermark-type-label",
+										label: "Watermark type",
+										value: e.watermarkType ?? "BigInt",
+										onChange: (e) => t("watermarkType", e.target.value),
+										children: [
+											/* @__PURE__ */ f(Xh, {
+												value: "BigInt",
+												children: "BigInt"
+											}),
+											/* @__PURE__ */ f(Xh, {
+												value: "Timestamp",
+												children: "Timestamp"
+											}),
+											/* @__PURE__ */ f(Xh, {
+												value: "String",
+												children: "String"
+											})
+										]
+									})]
+								})
+							]
 						}),
 						/* @__PURE__ */ f(A_, {
 							required: !0,
@@ -14490,25 +14530,35 @@ var f1 = So(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.4
 								sm: "row"
 							},
 							spacing: 2,
-							children: [/* @__PURE__ */ f(A_, {
-								required: !0,
-								fullWidth: !0,
-								label: "Initial value",
-								helperText: "Exclusive lower bound for the first run",
-								value: e.initialValue ?? "",
-								onChange: (e) => t("initialValue", e.target.value)
-							}), /* @__PURE__ */ f(A_, {
-								required: !0,
-								fullWidth: !0,
-								type: "number",
-								label: "Rows per run",
-								inputProps: {
-									min: 1,
-									max: 1e5
-								},
-								value: e.maxRows ?? "100000",
-								onChange: (e) => t("maxRows", e.target.value)
-							})]
+							children: [
+								/* @__PURE__ */ f(A_, {
+									required: !0,
+									fullWidth: !0,
+									label: "Initial value",
+									helperText: "Exclusive lower bound for the first run",
+									value: e.initialValue ?? "",
+									onChange: (e) => t("initialValue", e.target.value)
+								}),
+								/* @__PURE__ */ f(A_, {
+									required: !0,
+									fullWidth: !0,
+									label: "Initial tie-breaker",
+									value: e.initialTieBreakerValue ?? "",
+									onChange: (e) => t("initialTieBreakerValue", e.target.value)
+								}),
+								/* @__PURE__ */ f(A_, {
+									required: !0,
+									fullWidth: !0,
+									type: "number",
+									label: "Rows per run",
+									inputProps: {
+										min: 1,
+										max: 1e5
+									},
+									value: e.maxRows ?? "100000",
+									onChange: (e) => t("maxRows", e.target.value)
+								})
+							]
 						})
 					]
 				})
@@ -14521,8 +14571,10 @@ var f1 = So(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.4
 			if (!p1.test(e.sourceTable ?? "")) return "Source table is invalid.";
 			if (e.importMode === "incremental") {
 				if (!p1.test(e.watermarkColumn ?? "")) return "Watermark column is invalid.";
+				if (!p1.test(e.tieBreakerColumn ?? "")) return "Tie-breaker column is invalid.";
 				if (!e.checkpointKey?.trim()) return "Checkpoint key is required.";
 				if (!e.initialValue?.trim()) return "Initial watermark is required.";
+				if (!e.initialTieBreakerValue?.trim()) return "Initial tie-breaker is required.";
 				let t = Number(e.maxRows);
 				if (!Number.isInteger(t) || t < 1 || t > 1e5) return "Rows per run must be between 1 and 100,000.";
 			}
@@ -14536,9 +14588,12 @@ var f1 = So(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.4
 				table: e.sourceTable.trim(),
 				...e.importMode === "incremental" ? { incremental: {
 					watermarkColumn: e.watermarkColumn.trim(),
+					tieBreakerColumn: e.tieBreakerColumn.trim(),
+					tieBreakerType: e.tieBreakerType,
 					checkpointKey: e.checkpointKey.trim(),
 					watermarkType: e.watermarkType,
 					initialValue: e.initialValue.trim(),
+					initialTieBreakerValue: e.initialTieBreakerValue.trim(),
 					maxRows: Number(e.maxRows)
 				} } : {}
 			},
@@ -14556,66 +14611,83 @@ var f1 = So(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.4
 			sourceKind: "uri",
 			uri: "",
 			secretName: "",
-			uriKey: "uri"
+			uriKey: "uri",
+			allowedHosts: ""
 		},
 		fields: ({ values: e, setValue: t }) => /* @__PURE__ */ p(lg, {
 			spacing: 2,
-			children: [/* @__PURE__ */ p(U_, {
-				exclusive: !0,
-				fullWidth: !0,
-				size: "small",
-				value: e.sourceKind ?? "uri",
-				onChange: (e, n) => n && t("sourceKind", n),
-				"aria-label": "Parquet source",
-				children: [/* @__PURE__ */ f(R_, {
-					value: "uri",
-					children: "URL or path"
-				}), /* @__PURE__ */ f(R_, {
-					value: "secret",
-					children: "Secret"
-				})]
-			}), e.sourceKind === "secret" ? /* @__PURE__ */ p(lg, {
-				direction: {
-					xs: "column",
-					sm: "row"
-				},
-				spacing: 2,
-				children: [/* @__PURE__ */ f(A_, {
-					required: !0,
+			children: [
+				/* @__PURE__ */ p(U_, {
+					exclusive: !0,
 					fullWidth: !0,
-					label: "Source Secret",
-					value: e.secretName ?? "",
-					onChange: (e) => t("secretName", e.target.value)
-				}), /* @__PURE__ */ f(A_, {
+					size: "small",
+					value: e.sourceKind ?? "uri",
+					onChange: (e, n) => n && t("sourceKind", n),
+					"aria-label": "Parquet source",
+					children: [/* @__PURE__ */ f(R_, {
+						value: "uri",
+						children: "URL or path"
+					}), /* @__PURE__ */ f(R_, {
+						value: "secret",
+						children: "Secret"
+					})]
+				}),
+				e.sourceKind === "secret" ? /* @__PURE__ */ p(lg, {
+					direction: {
+						xs: "column",
+						sm: "row"
+					},
+					spacing: 2,
+					children: [/* @__PURE__ */ f(A_, {
+						required: !0,
+						fullWidth: !0,
+						label: "Source Secret",
+						value: e.secretName ?? "",
+						onChange: (e) => t("secretName", e.target.value)
+					}), /* @__PURE__ */ f(A_, {
+						required: !0,
+						fullWidth: !0,
+						label: "Secret key",
+						value: e.uriKey ?? "uri",
+						onChange: (e) => t("uriKey", e.target.value)
+					})]
+				}) : /* @__PURE__ */ f(A_, {
 					required: !0,
-					fullWidth: !0,
-					label: "Secret key",
-					value: e.uriKey ?? "uri",
-					onChange: (e) => t("uriKey", e.target.value)
-				})]
-			}) : /* @__PURE__ */ f(A_, {
-				required: !0,
-				label: "Parquet URI",
-				placeholder: "s3://bucket/path/*.parquet",
-				helperText: "Public S3/HTTP URI or a path visible to the DuckDB runtime",
-				value: e.uri ?? "",
-				onChange: (e) => t("uri", e.target.value)
-			})]
+					label: "Parquet URI",
+					placeholder: "s3://bucket/path/*.parquet",
+					helperText: "Public S3/HTTP URI or a path visible to the DuckDB runtime",
+					value: e.uri ?? "",
+					onChange: (e) => t("uri", e.target.value)
+				}),
+				/* @__PURE__ */ f(A_, {
+					label: "Allowed HTTP hosts",
+					helperText: "Comma-separated; required for HTTP(S)",
+					value: e.allowedHosts ?? "",
+					onChange: (e) => t("allowedHosts", e.target.value)
+				})
+			]
 		}),
 		validate: (e) => {
 			if (e.sourceKind === "secret") {
 				if (!e.secretName?.trim()) return "Source Secret is required.";
 				if (!e.uriKey?.trim()) return "Secret key is required.";
 			} else if (!e.uri?.trim()) return "Parquet URI is required.";
+			if (/^https?:\/\//i.test(e.uri ?? "") && !e.allowedHosts?.trim()) return "Allowed HTTP hosts are required.";
 		},
 		buildConnector: (e, t) => e.sourceKind === "secret" ? {
 			type: "Parquet",
 			secretRef: { name: e.secretName.trim() },
-			parquet: { uriKey: e.uriKey.trim() },
+			parquet: {
+				uriKey: e.uriKey.trim(),
+				...e.allowedHosts?.trim() ? { allowedHosts: e.allowedHosts.split(",").map((e) => e.trim()).filter(Boolean) } : {}
+			},
 			destination: t
 		} : {
 			type: "Parquet",
-			parquet: { uri: e.uri.trim() },
+			parquet: {
+				uri: e.uri.trim(),
+				...e.allowedHosts?.trim() ? { allowedHosts: e.allowedHosts.split(",").map((e) => e.trim()).filter(Boolean) } : {}
+			},
 			destination: t
 		}
 	},
@@ -14630,7 +14702,8 @@ var f1 = So(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.4
 			uriKey: "uri",
 			delimiter: ",",
 			jsonFormat: "auto",
-			maxRows: "100000"
+			maxRows: "100000",
+			allowedHosts: ""
 		},
 		fields: ({ values: t, setValue: n }) => /* @__PURE__ */ p(lg, {
 			spacing: 2,
@@ -14717,6 +14790,12 @@ var f1 = So(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.4
 					},
 					value: t.maxRows ?? "100000",
 					onChange: (e) => n("maxRows", e.target.value)
+				}),
+				/* @__PURE__ */ f(A_, {
+					label: "Allowed HTTP hosts",
+					helperText: "Comma-separated exact hosts; required for HTTP(S), unused for object storage",
+					value: t.allowedHosts ?? "",
+					onChange: (e) => n("allowedHosts", e.target.value)
 				})
 			]
 		}),
@@ -14728,11 +14807,13 @@ var f1 = So(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.4
 			if (e === "CSV" && [...t.delimiter ?? ""].length !== 1) return "CSV delimiter must be one character.";
 			let n = Number(t.maxRows);
 			if (!Number.isInteger(n) || n < 1 || n > 1e6) return "Maximum rows must be between 1 and 1,000,000.";
+			if (/^https?:\/\//i.test(t.uri ?? "") && !t.allowedHosts?.trim()) return "Allowed HTTP hosts are required.";
 		},
 		buildConnector: (t, n) => {
 			let r = {
 				...t.sourceKind === "secret" ? { uriKey: t.uriKey.trim() } : { uri: t.uri.trim() },
 				maxRows: Number(t.maxRows),
+				...t.allowedHosts?.trim() ? { allowedHosts: t.allowedHosts.split(",").map((e) => e.trim()).filter(Boolean) } : {},
 				...e === "CSV" ? {
 					delimiter: t.delimiter,
 					header: !0
