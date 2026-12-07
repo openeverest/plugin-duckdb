@@ -23,6 +23,7 @@ type Config struct {
 	MaxMemoryBytes  int64
 	MaxSpillBytes   int64
 	MaxQueries      int32
+	MaxJobs         int32
 	StartupSQL      string
 	SecretMountName string
 	SecretRevision  string
@@ -89,6 +90,10 @@ func Resolve(
 	if maxQueries == 0 {
 		maxQueries = 4
 	}
+	maxJobs := endpoint.Spec.Quotas.MaxConcurrentJobs
+	if maxJobs == 0 {
+		maxJobs = 2
+	}
 	secretRevision := resolved.SecretResourceVersion
 	if resolved.Revision != "" {
 		secretRevision = resolved.Revision + "@" + secretRevision
@@ -105,6 +110,7 @@ func Resolve(
 		MaxMemoryBytes:  maxMemoryBytes,
 		MaxSpillBytes:   maxSpillBytes,
 		MaxQueries:      maxQueries,
+		MaxJobs:         maxJobs,
 		StartupSQL:      resolved.Startup.SQL,
 		SecretMountName: resolved.SecretMount.Name,
 		SecretRevision:  secretRevision,

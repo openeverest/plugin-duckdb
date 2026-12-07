@@ -22,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -32,19 +33,21 @@ import (
 )
 
 const (
-	jobEndpointIndex  = ".spec.endpointRef.name"
-	jobLabel          = "duckdb.openeverest.io/job"
-	jobRunLabel       = "duckdb.openeverest.io/run"
-	jobConditionReady = "Ready"
-	jobFinalizer      = "duckdb.openeverest.io/job-cleanup"
-	defaultJobRetries = int32(2)
-	defaultJobTimeout = 30 * time.Minute
+	jobEndpointIndex       = ".spec.endpointRef.name"
+	jobLabel               = "duckdb.openeverest.io/job"
+	jobRunLabel            = "duckdb.openeverest.io/run"
+	jobConditionReady      = "Ready"
+	jobFinalizer           = "duckdb.openeverest.io/job-cleanup"
+	defaultJobRetries      = int32(2)
+	defaultJobTimeout      = 30 * time.Minute
+	reasonJobQuotaExceeded = "JobQuotaExceeded"
 )
 
 type JobReconciler struct {
 	client.Client
 	Scheme          *runtime.Scheme
 	DefaultJobImage string
+	Recorder        record.EventRecorder
 }
 
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbjobs,verbs=get;list;watch;create;update;patch;delete
@@ -100,6 +103,31 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	}
 	if endpoint.Spec.AccessMode != duckdbv1alpha1.AccessModeReadWrite {
 		return r.jobFailure(ctx, original, job, "jobs require a ReadWrite endpoint")
+	}
+
+	quotaAvailable, err := r.jobQuotaAvailable(ctx, job, endpoint)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !quotaAvailable {
+		job.Status.ObservedGeneration = job.Generation
+		job.Status.Phase = duckdbv1alpha1.DuckDBJobPending
+		job.Status.Message = "waiting for endpoint job concurrency quota"
+		meta.SetStatusCondition(&job.Status.Conditions, metav1.Condition{
+			Type: jobConditionReady, Status: metav1.ConditionFalse,
+			ObservedGeneration: job.Generation, Reason: reasonJobQuotaExceeded,
+			Message: job.Status.Message,
+		})
+		if err := r.Status().Patch(ctx, job, client.MergeFrom(original)); err != nil {
+			return ctrl.Result{}, err
+		}
+		if r.Recorder != nil && original.Status.Message != job.Status.Message {
+			r.Recorder.Event(job, corev1.EventTypeWarning, reasonJobQuotaExceeded, job.Status.Message)
+		}
+		if original.Status.Message != job.Status.Message {
+			duckDBJobQuotaRejections.Inc()
+		}
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 
 	if job.Spec.Schedule != "" {
@@ -185,6 +213,37 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	return ctrl.Result{}, nil
 }
 
+func (r *JobReconciler) jobQuotaAvailable(
+	ctx context.Context,
+	job *duckdbv1alpha1.DuckDBJob,
+	endpoint *duckdbv1alpha1.DuckDBEndpoint,
+) (bool, error) {
+	limit := endpoint.Spec.Quotas.MaxConcurrentJobs
+	if limit == 0 {
+		limit = 2
+	}
+	runs := &batchv1.JobList{}
+	if err := r.List(ctx, runs,
+		client.InNamespace(job.Namespace),
+		client.MatchingLabels{endpointLabel: endpoint.Name},
+	); err != nil {
+		return false, err
+	}
+	active := int32(0)
+	ownActive := false
+	for i := range runs.Items {
+		run := &runs.Items[i]
+		if jobComplete(run) || jobFailed(run) {
+			continue
+		}
+		active++
+		if run.Labels[jobLabel] == job.Name {
+			ownActive = true
+		}
+	}
+	return active < limit || ownActive, nil
+}
+
 func (r *JobReconciler) recordJobPhaseEvent(
 	ctx context.Context,
 	job *duckdbv1alpha1.DuckDBJob,
@@ -202,6 +261,9 @@ func (r *JobReconciler) recordJobPhaseEvent(
 		"openeverest.io/phase-from": string(previous),
 		"openeverest.io/phase-to":   string(job.Status.Phase),
 		"openeverest.io/provider":   "ducklake",
+	}
+	if actor := job.GetAnnotations()["plugin-duckdb.openeverest.io/actor-id"]; actor != "" {
+		annotations["openeverest.io/actor-id"] = actor
 	}
 	if endpoint != nil {
 		annotations["openeverest.io/instance"] =
@@ -363,8 +425,9 @@ func configureRunJob(
 		return fmt.Errorf("job runner image is not configured")
 	}
 	labels := map[string]string{
-		jobLabel:    job.Name,
-		jobRunLabel: oneShotJobName(job),
+		jobLabel:      job.Name,
+		jobRunLabel:   oneShotJobName(job),
+		endpointLabel: endpoint.Name,
 	}
 	run.Labels = mergeStringMap(run.Labels, labels)
 	backoff := job.Spec.Retries

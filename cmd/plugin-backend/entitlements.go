@@ -33,6 +33,8 @@ const (
 
 type callerIdentity struct {
 	Candidates []string
+	Subject    string
+	Groups     []string
 }
 
 func identityFromToken(raw string) (callerIdentity, error) {
@@ -80,7 +82,21 @@ func identityFromToken(raw string) (callerIdentity, error) {
 	if len(unique) == 0 {
 		return callerIdentity{}, fmt.Errorf("X-Everest-User has no subject or groups")
 	}
-	return callerIdentity{Candidates: unique}, nil
+	subject := claims.Subject
+	if subject == "" {
+		subject = claims.PreferredUsername
+	}
+	if subject == "" {
+		subject = claims.Email
+	}
+	if subject == "" && len(claims.Groups) > 0 {
+		subject = claims.Groups[0]
+	}
+	return callerIdentity{
+		Candidates: unique,
+		Subject:    subject,
+		Groups:     append([]string(nil), claims.Groups...),
+	}, nil
 }
 
 func (s *backendServer) instanceGrantRoles(

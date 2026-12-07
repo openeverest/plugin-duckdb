@@ -395,7 +395,7 @@ func TestQueryProxyUsesEndpointTokenAndCallerAuthorization(t *testing.T) {
 		t.Fatalf("audit events = %d", len(events.Items))
 	}
 	for _, event := range events.Items {
-		if event.Annotations["openeverest.io/actor-id"] != "alice:login" {
+		if event.Annotations["openeverest.io/actor-id"] != "sha256:e89b3ae6494d2eef" {
 			t.Fatalf("audit actor = %q", event.Annotations["openeverest.io/actor-id"])
 		}
 		if strings.Contains(event.Note, "SELECT 1") {

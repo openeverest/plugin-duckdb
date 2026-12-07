@@ -38,6 +38,10 @@ type DuckDBEndpointSpec struct {
 	// Query defines transport-neutral server-side limits.
 	Query QueryLimits `json:"query,omitempty"`
 
+	// Quotas defines plugin-enforced usage scopes beyond per-query resource
+	// bounds. These limits compose with the endpoint and Kubernetes quotas.
+	Quotas QuotaSpec `json:"quotas,omitempty"`
+
 	// Exposure defaults to a cluster-internal endpoint.
 	Exposure ExposureSpec `json:"exposure,omitempty"`
 
@@ -110,6 +114,46 @@ type QueryLimits struct {
 	MaxConcurrent int32 `json:"maxConcurrent,omitempty"`
 }
 
+type QuotaSpec struct {
+	// Identity applies independently to each authenticated subject.
+	// +kubebuilder:default={maxConcurrent:2}
+	Identity QueryQuota `json:"identity,omitempty"`
+
+	// Group applies independently to every authenticated group membership.
+	// +kubebuilder:default={maxConcurrent:8}
+	Group QueryQuota `json:"group,omitempty"`
+
+	// MaxConcurrentJobs bounds active jobs for this endpoint.
+	// +kubebuilder:default=2
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1000
+	MaxConcurrentJobs int32 `json:"maxConcurrentJobs,omitempty"`
+}
+
+type QueryQuota struct {
+	// MaxConcurrent bounds active queries in this usage scope.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1000
+	// +optional
+	MaxConcurrent int32 `json:"maxConcurrent,omitempty"`
+
+	// Timeout caps one query even when the endpoint timeout is larger.
+	// +optional
+	Timeout metav1.Duration `json:"timeout,omitempty"`
+
+	// MaxResultRows caps one query result.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1000000
+	// +optional
+	MaxResultRows int64 `json:"maxResultRows,omitempty"`
+
+	// MaxResultBytes caps one encoded query result.
+	// +kubebuilder:validation:Minimum=1024
+	// +kubebuilder:validation:Maximum=8388608
+	// +optional
+	MaxResultBytes int64 `json:"maxResultBytes,omitempty"`
+}
+
 type ExposureSpec struct {
 	// Port is the internal query API port.
 	// +kubebuilder:default=8080
@@ -176,8 +220,18 @@ type DuckDBEndpointStatus struct {
 	// ReadyReplicas mirrors the managed endpoint rollout.
 	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
 
+	// EffectiveQuotas reports non-secret plugin policy after controller
+	// defaulting. This is policy, not an external accounting balance.
+	EffectiveQuotas EffectiveQuotas `json:"effectiveQuotas,omitempty"`
+
 	// Conditions describe target resolution and rollout state.
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+type EffectiveQuotas struct {
+	Identity          QueryQuota `json:"identity,omitempty"`
+	Group             QueryQuota `json:"group,omitempty"`
+	MaxConcurrentJobs int32      `json:"maxConcurrentJobs,omitempty"`
 }
 
 // +kubebuilder:object:root=true

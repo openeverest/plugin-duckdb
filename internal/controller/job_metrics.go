@@ -16,10 +16,14 @@ var (
 		Name: "duckdb_job_runs_total",
 		Help: "DuckDB job runs reaching a terminal state.",
 	}, []string{"outcome"})
+	duckDBJobQuotaRejections = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "duckdb_job_quota_rejections_total",
+		Help: "DuckDB jobs delayed by the endpoint concurrency quota.",
+	})
 )
 
 func init() {
-	metrics.Registry.MustRegister(duckDBJobs, duckDBJobRuns)
+	metrics.Registry.MustRegister(duckDBJobs, duckDBJobRuns, duckDBJobQuotaRejections)
 }
 
 func recordJobMetrics(job, previous *duckdbv1alpha1.DuckDBJob) {

@@ -7,11 +7,12 @@ import (
 )
 
 type Metrics struct {
-	active      prometheus.Gauge
-	queries     *prometheus.CounterVec
-	duration    prometheus.Histogram
-	rows        prometheus.Histogram
-	resultBytes prometheus.Histogram
+	active        prometheus.Gauge
+	queries       *prometheus.CounterVec
+	duration      prometheus.Histogram
+	rows          prometheus.Histogram
+	resultBytes   prometheus.Histogram
+	quotaRejected *prometheus.CounterVec
 }
 
 func NewMetrics(registerer prometheus.Registerer) *Metrics {
@@ -38,13 +39,25 @@ func NewMetrics(registerer prometheus.Registerer) *Metrics {
 		Help:    "Response bytes returned by successful DuckDB queries.",
 		Buckets: prometheus.ExponentialBuckets(128, 4, 9),
 	})
-	registerer.MustRegister(active, queries, duration, rows, resultBytes)
+	quotaRejected := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "duckdb_quota_rejections_total",
+		Help: "DuckDB admissions rejected by quota scope.",
+	}, []string{"scope"})
+	registerer.MustRegister(active, queries, duration, rows, resultBytes, quotaRejected)
 	return &Metrics{
-		active:      active,
-		queries:     queries,
-		duration:    duration,
-		rows:        rows,
-		resultBytes: resultBytes,
+		active:        active,
+		queries:       queries,
+		duration:      duration,
+		rows:          rows,
+		resultBytes:   resultBytes,
+		quotaRejected: quotaRejected,
+	}
+}
+
+func (m *Metrics) rejectedQuota(scope string) {
+	if m != nil {
+		m.rejected()
+		m.quotaRejected.WithLabelValues(scope).Inc()
 	}
 }
 

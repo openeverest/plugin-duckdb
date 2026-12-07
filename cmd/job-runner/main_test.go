@@ -81,6 +81,37 @@ func TestRunSubmitsConnectorStatement(t *testing.T) {
 	}
 }
 
+func TestRunRetriesRetryableQuotaResponse(t *testing.T) {
+	submissions := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
+		submissions++
+		if r.Header.Get("X-DuckDB-Workload") != "job" {
+			t.Fatal("job workload class was not propagated")
+		}
+		if submissions == 1 {
+			w.Header().Set("Retry-After", "0")
+			http.Error(w, `{"error":{"code":"job_quota_exceeded"}}`, http.StatusTooManyRequests)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(queryResult{QueryID: "query-1"})
+	}))
+	defer server.Close()
+	_, err := run(config{
+		endpointURL: server.URL, token: "token", queryID: "query-1",
+		sql: "INSERT INTO events VALUES (1)", timeout: 3 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if submissions != 2 {
+		t.Fatalf("submissions = %d", submissions)
+	}
+}
+
 func TestRunReturnsExistingSuccessfulQuery(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {

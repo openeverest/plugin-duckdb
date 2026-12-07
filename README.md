@@ -50,6 +50,8 @@ admission.
 See [the architecture](docs/architecture.md) and the
 [connection contract](docs/connection-contract.md). See
 [the runtime policy](docs/runtime.md) for image, version, and extension rules.
+See [quotas and usage accounting](docs/quotas.md) for hard admission controls,
+redacted accounting, and defaults.
 
 ## Development
 

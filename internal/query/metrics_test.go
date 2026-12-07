@@ -17,7 +17,7 @@ func TestMetricsExposeBoundedQueryOutcomes(t *testing.T) {
 	metrics := NewMetrics(registry)
 	metrics.started()
 	metrics.finished("succeeded", 25*time.Millisecond, 3, 128)
-	metrics.rejected()
+	metrics.rejectedQuota("identity")
 
 	if got := testutil.ToFloat64(metrics.active); got != 0 {
 		t.Fatalf("active queries = %v", got)
@@ -28,6 +28,9 @@ func TestMetricsExposeBoundedQueryOutcomes(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(metrics.queries.WithLabelValues("rejected")); got != 1 {
 		t.Fatalf("rejected queries = %v", got)
+	}
+	if got := testutil.ToFloat64(metrics.quotaRejected.WithLabelValues("identity")); got != 1 {
+		t.Fatalf("quota rejections = %v", got)
 	}
 	if count := testutil.CollectAndCount(metrics.duration); count != 1 {
 		t.Fatalf("duration metric families = %d", count)

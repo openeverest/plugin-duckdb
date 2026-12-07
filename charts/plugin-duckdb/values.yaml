@@ -15,6 +15,28 @@ controller:
       memory: 256Mi
   leaderElection: false
 
+quotas:
+  namespace:
+    maxConcurrentQueries: 32
+    maxQueryDuration: 2m
+    maxResultRows: 1000000
+    maxResultBytes: 8388608
+  instance:
+    maxConcurrentQueries: 16
+    maxQueryDuration: 1m
+    maxResultRows: 100000
+    maxResultBytes: 8388608
+  identity:
+    maxConcurrentQueries: 2
+    maxQueryDuration: 30s
+    maxResultRows: 1000
+    maxResultBytes: 4194304
+  group:
+    maxConcurrentQueries: 8
+    maxQueryDuration: 1m
+    maxResultRows: 10000
+    maxResultBytes: 8388608
+
 openeverest:
   enabled: false
   displayName: DuckDB

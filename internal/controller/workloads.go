@@ -117,6 +117,7 @@ func (r *EndpointReconciler) reconcileWorkloads(
 				{Name: "DUCKDB_MAX_MEMORY_BYTES", Value: strconv.FormatInt(runtime.MaxMemoryBytes, 10)},
 				{Name: "DUCKDB_MAX_SPILL_BYTES", Value: strconv.FormatInt(runtime.MaxSpillBytes, 10)},
 				{Name: "DUCKDB_MAX_CONCURRENT", Value: strconv.FormatInt(int64(runtime.MaxQueries), 10)},
+				{Name: "DUCKDB_MAX_CONCURRENT_JOBS", Value: strconv.FormatInt(int64(runtime.MaxJobs), 10)},
 				{Name: "DUCKDB_STARTUP_SQL", Value: runtime.StartupSQL},
 				{Name: "DUCKDB_CONNECTION_PATH", Value: connectionMountPath},
 				{Name: "DUCKDB_LAUNCHER_PATH", Value: "/duckdb-launcher"},

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -21,13 +22,14 @@ const (
 var errExplicitCancel = errors.New("query explicitly canceled")
 
 type ServerConfig struct {
-	Executor       Executor
-	Token          string
-	Timeout        time.Duration
-	MaxRows        int64
-	MaxResultBytes int64
-	MaxConcurrent  int
-	Metrics        *Metrics
+	Executor          Executor
+	Token             string
+	Timeout           time.Duration
+	MaxRows           int64
+	MaxResultBytes    int64
+	MaxConcurrent     int
+	MaxConcurrentJobs int
+	Metrics           *Metrics
 }
 
 type apiError struct {
@@ -40,9 +42,10 @@ type errorBody struct {
 }
 
 type queryServer struct {
-	config  ServerConfig
-	permit  chan struct{}
-	queries *queryRegistry
+	config    ServerConfig
+	permit    chan struct{}
+	jobPermit chan struct{}
+	queries   *queryRegistry
 }
 
 func NewHandler(config ServerConfig) (http.Handler, error) {
@@ -64,10 +67,17 @@ func NewHandler(config ServerConfig) (http.Handler, error) {
 	if config.MaxConcurrent <= 0 {
 		return nil, fmt.Errorf("max concurrent queries must be positive")
 	}
+	if config.MaxConcurrentJobs < 0 {
+		return nil, fmt.Errorf("max concurrent jobs must be positive")
+	}
+	if config.MaxConcurrentJobs == 0 {
+		config.MaxConcurrentJobs = 2
+	}
 	server := &queryServer{
-		config:  config,
-		permit:  make(chan struct{}, config.MaxConcurrent),
-		queries: newQueryRegistry(),
+		config:    config,
+		permit:    make(chan struct{}, config.MaxConcurrent),
+		jobPermit: make(chan struct{}, config.MaxConcurrentJobs),
+		queries:   newQueryRegistry(),
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /api/v1/query", http.HandlerFunc(server.query))
@@ -91,6 +101,13 @@ func (s *queryServer) authenticate(next http.Handler) http.Handler {
 }
 
 func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
+	limits, err := s.requestLimits(r)
+	if err != nil {
+		s.config.Metrics.rejectedQuota("invalid")
+		w.Header().Set("Retry-After", "1")
+		writeError(w, http.StatusTooManyRequests, "quota_exceeded", "query quota is invalid")
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
 	decoder := json.NewDecoder(r.Body)
 	decoder.UseNumber()
@@ -129,14 +146,26 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !acquire(s.permit) {
-		s.config.Metrics.rejected()
-		writeError(w, http.StatusTooManyRequests, "too_many_requests", "query concurrency limit reached")
+		s.config.Metrics.rejectedQuota("endpoint")
+		w.Header().Set("Retry-After", "1")
+		writeError(w, http.StatusTooManyRequests, "quota_exceeded", "endpoint query concurrency limit reached")
 		return
 	}
 	defer release(s.permit)
+	isJob := r.Header.Get("X-DuckDB-Workload") == "job"
+	if isJob {
+		if !acquire(s.jobPermit) {
+			s.config.Metrics.rejectedQuota("job")
+			w.Header().Set("Retry-After", "1")
+			writeError(w, http.StatusTooManyRequests, "job_quota_exceeded",
+				"endpoint job concurrency limit reached")
+			return
+		}
+		defer release(s.jobPermit)
+	}
 
 	cancelContext, cancelCause := context.WithCancelCause(r.Context())
-	ctx, cancelTimeout := context.WithTimeout(cancelContext, s.config.Timeout)
+	ctx, cancelTimeout := context.WithTimeout(cancelContext, limits.timeout)
 	defer cancelTimeout()
 	defer cancelCause(nil)
 	if !s.queries.start(queryID, cancelCause) {
@@ -190,8 +219,8 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if int64(len(result.Rows)) > s.config.MaxRows {
-		result.Rows = result.Rows[:s.config.MaxRows]
+	if int64(len(result.Rows)) > limits.maxRows {
+		result.Rows = result.Rows[:limits.maxRows]
 		result.RowCount = len(result.Rows)
 		result.Truncated = true
 	}
@@ -203,18 +232,70 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 		writeQueryError(w, http.StatusInternalServerError, queryID, queryErr)
 		return
 	}
-	if int64(len(encoded)) > s.config.MaxResultBytes {
+	if int64(len(encoded)) > limits.maxResultBytes {
 		resultBytes = len(encoded)
+		w.Header().Set("X-DuckDB-Usage-Bytes", strconv.Itoa(len(encoded)))
 		queryErr := &errorBody{Code: "result_too_large", Message: "query result exceeds the configured byte limit"}
 		s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
 		writeQueryError(w, http.StatusUnprocessableEntity, queryID, queryErr)
 		return
 	}
+
 	s.queries.finish(queryID, QueryStateSucceeded, &result, nil)
 	outcome = "succeeded"
 	resultRows = result.RowCount
 	resultBytes = len(encoded)
+	w.Header().Set("X-DuckDB-Usage-Rows", strconv.FormatInt(int64(result.RowCount), 10))
+	w.Header().Set("X-DuckDB-Usage-Bytes", strconv.Itoa(len(encoded)))
 	writeJSON(w, http.StatusOK, result)
+}
+
+type requestLimits struct {
+	timeout        time.Duration
+	maxRows        int64
+	maxResultBytes int64
+}
+
+func (s *queryServer) requestLimits(r *http.Request) (requestLimits, error) {
+	limits := requestLimits{
+		timeout:        s.config.Timeout,
+		maxRows:        s.config.MaxRows,
+		maxResultBytes: s.config.MaxResultBytes,
+	}
+	if raw := r.Header.Get("X-DuckDB-Quota-Timeout"); raw != "" {
+		value, err := time.ParseDuration(raw)
+		if err != nil || value <= 0 || value > limits.timeout {
+			return requestLimits{}, fmt.Errorf("invalid query timeout quota")
+		}
+		limits.timeout = value
+	}
+	for raw, setter := range map[string]func(int64) error{
+		"X-DuckDB-Quota-Max-Rows": func(value int64) error {
+			if value <= 0 || value > limits.maxRows {
+				return fmt.Errorf("invalid result row quota")
+			}
+			limits.maxRows = value
+			return nil
+		},
+		"X-DuckDB-Quota-Max-Bytes": func(value int64) error {
+			if value <= 0 || value > limits.maxResultBytes {
+				return fmt.Errorf("invalid result byte quota")
+			}
+			limits.maxResultBytes = value
+			return nil
+		},
+	} {
+		if value := r.Header.Get(raw); value != "" {
+			parsed, err := strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				return requestLimits{}, err
+			}
+			if err := setter(parsed); err != nil {
+				return requestLimits{}, err
+			}
+		}
+	}
+	return limits, nil
 }
 
 func (s *queryServer) queryStatus(w http.ResponseWriter, r *http.Request) {

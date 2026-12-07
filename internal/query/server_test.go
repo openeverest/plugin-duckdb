@@ -89,11 +89,12 @@ func TestQueryHandlerEnforcesTimeoutAndCancellation(t *testing.T) {
 			<-ctx.Done()
 			return Result{}, ErrCanceled
 		}),
-		Token:          "secret",
-		Timeout:        10 * time.Millisecond,
-		MaxRows:        10,
-		MaxResultBytes: 1024,
-		MaxConcurrent:  1,
+		Token:             "secret",
+		Timeout:           10 * time.Millisecond,
+		MaxRows:           10,
+		MaxResultBytes:    1024,
+		MaxConcurrent:     1,
+		MaxConcurrentJobs: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -114,11 +115,12 @@ func TestQueryHandlerBoundsRowsAndConcurrency(t *testing.T) {
 			<-releaseQuery
 			return Result{Rows: []map[string]any{{"n": 1}, {"n": 2}}, RowCount: 2}, nil
 		}),
-		Token:          "secret",
-		Timeout:        time.Second,
-		MaxRows:        1,
-		MaxResultBytes: 1024,
-		MaxConcurrent:  1,
+		Token:             "secret",
+		Timeout:           time.Second,
+		MaxRows:           1,
+		MaxResultBytes:    1024,
+		MaxConcurrent:     1,
+		MaxConcurrentJobs: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -155,11 +157,12 @@ func TestQueryHandlerReportsAndCancelsActiveQuery(t *testing.T) {
 			<-ctx.Done()
 			return Result{}, ErrCanceled
 		}),
-		Token:          "secret",
-		Timeout:        time.Second,
-		MaxRows:        10,
-		MaxResultBytes: 1024,
-		MaxConcurrent:  1,
+		Token:             "secret",
+		Timeout:           time.Second,
+		MaxRows:           10,
+		MaxResultBytes:    1024,
+		MaxConcurrent:     1,
+		MaxConcurrentJobs: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -202,11 +205,12 @@ func TestQueryHandlerRejectsDuplicateAndInvalidQueryIDs(t *testing.T) {
 			<-releaseQuery
 			return Result{}, nil
 		}),
-		Token:          "secret",
-		Timeout:        time.Second,
-		MaxRows:        10,
-		MaxResultBytes: 1024,
-		MaxConcurrent:  2,
+		Token:             "secret",
+		Timeout:           time.Second,
+		MaxRows:           10,
+		MaxResultBytes:    1024,
+		MaxConcurrent:     2,
+		MaxConcurrentJobs: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -236,11 +240,12 @@ func TestQueryHandlerEnforcesResultByteLimit(t *testing.T) {
 				Rows:    []map[string]any{{"value": strings.Repeat("x", 256)}},
 			}, nil
 		}),
-		Token:          "secret",
-		Timeout:        time.Second,
-		MaxRows:        10,
-		MaxResultBytes: 128,
-		MaxConcurrent:  1,
+		Token:             "secret",
+		Timeout:           time.Second,
+		MaxRows:           10,
+		MaxResultBytes:    128,
+		MaxConcurrent:     1,
+		MaxConcurrentJobs: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -256,15 +261,72 @@ func TestQueryHandlerEnforcesResultByteLimit(t *testing.T) {
 	}
 }
 
+func TestQueryHandlerEnforcesJobAndPrincipalLimits(t *testing.T) {
+	started := make(chan struct{})
+	releaseQuery := make(chan struct{})
+	handler, err := NewHandler(ServerConfig{
+		Executor: executorFunc(func(ctx context.Context, _ Request) (Result, error) {
+			select {
+			case <-started:
+			default:
+				close(started)
+			}
+			select {
+			case <-releaseQuery:
+				return Result{Rows: []map[string]any{{"n": 1}, {"n": 2}}}, nil
+			case <-ctx.Done():
+				return Result{}, ErrCanceled
+			}
+		}),
+		Token: "secret", Timeout: time.Second, MaxRows: 10,
+		MaxResultBytes: 1024, MaxConcurrent: 2, MaxConcurrentJobs: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/query", strings.NewReader(`{"sql":"SELECT 1"}`))
+		request.Header.Set("Authorization", "Bearer secret")
+		request.Header.Set("X-DuckDB-Workload", "job")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		firstDone <- response
+	}()
+	<-started
+	secondRequest := httptest.NewRequest(http.MethodPost, "/api/v1/query", strings.NewReader(`{"sql":"SELECT 2"}`))
+	secondRequest.Header.Set("Authorization", "Bearer secret")
+	secondRequest.Header.Set("X-DuckDB-Workload", "job")
+	second := httptest.NewRecorder()
+	handler.ServeHTTP(second, secondRequest)
+	if second.Code != http.StatusTooManyRequests ||
+		second.Header().Get("Retry-After") != "1" ||
+		!strings.Contains(second.Body.String(), `"job_quota_exceeded"`) {
+		t.Fatalf("job quota response = %d %q", second.Code, second.Body.String())
+	}
+	close(releaseQuery)
+	<-firstDone
+
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/query", strings.NewReader(`{"sql":"SELECT 1"}`))
+	request.Header.Set("Authorization", "Bearer secret")
+	request.Header.Set("X-DuckDB-Quota-Max-Rows", "1")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"truncated":true`) {
+		t.Fatalf("principal row quota response = %d %q", response.Code, response.Body.String())
+	}
+}
+
 func testHandler(t *testing.T, executor Executor) http.Handler {
 	t.Helper()
 	handler, err := NewHandler(ServerConfig{
-		Executor:       executor,
-		Token:          "secret",
-		Timeout:        time.Second,
-		MaxRows:        100,
-		MaxResultBytes: 1024 * 1024,
-		MaxConcurrent:  2,
+		Executor:          executor,
+		Token:             "secret",
+		Timeout:           time.Second,
+		MaxRows:           100,
+		MaxResultBytes:    1024 * 1024,
+		MaxConcurrent:     2,
+		MaxConcurrentJobs: 1,
 	})
 	if err != nil {
 		t.Fatal(err)

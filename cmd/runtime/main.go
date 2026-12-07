@@ -78,6 +78,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	maxConcurrentJobs, err := parsePositiveInt("DUCKDB_MAX_CONCURRENT_JOBS")
+	if err != nil {
+		log.Fatal(err)
+	}
 	authToken, err := os.ReadFile(requiredEnv("DUCKDB_AUTH_TOKEN_FILE"))
 	if err != nil {
 		log.Fatalf("read query authentication token: %v", err)
@@ -108,13 +112,14 @@ func main() {
 	}()
 	queryMetrics := query.NewMetrics(prometheus.DefaultRegisterer)
 	queryHandler, err := query.NewHandler(query.ServerConfig{
-		Executor:       runner,
-		Token:          token,
-		Timeout:        timeout,
-		MaxRows:        maxRows,
-		MaxResultBytes: maxResultBytes,
-		MaxConcurrent:  maxConcurrent,
-		Metrics:        queryMetrics,
+		Executor:          runner,
+		Token:             token,
+		Timeout:           timeout,
+		MaxRows:           maxRows,
+		MaxResultBytes:    maxResultBytes,
+		MaxConcurrent:     maxConcurrent,
+		MaxConcurrentJobs: maxConcurrentJobs,
+		Metrics:           queryMetrics,
 	})
 	if err != nil {
 		log.Fatalf("configure query handler: %v", err)

@@ -18,6 +18,8 @@
 - `spec.runtime.image` may override the endpoint runtime image.
 - `spec.query` declares transport-neutral timeout, row/byte, memory, spill, and
   concurrency bounds.
+- `spec.quotas` bounds each authenticated identity and group and the endpoint's
+  active jobs. See [Quotas and usage accounting](quotas.md).
 - `spec.exposure` declares an internal query endpoint; public exposure is
   intentionally deferred.
 
@@ -101,7 +103,7 @@ Stable statuses are:
 | `401` | Missing or invalid bearer token |
 | `413` | Request exceeds 1 MiB |
 | `422` | DuckDB rejected the SQL/parameter or the result byte limit was exceeded |
-| `429` | Endpoint concurrency bound reached |
+| `429` | Endpoint, namespace, Instance, identity, group, or job quota reached; retry |
 | `404` | Query status record is unknown or expired |
 | `409` | Query ID conflict, completed-query cancel, or explicit cancellation |
 | `504` | Query timeout |
@@ -116,6 +118,7 @@ Status contains:
 - endpoint address and ready replica information when available;
 - the endpoint-owned query Secret reference, without its value;
 - standard Kubernetes conditions.
+- effective identity, group, and job quota policy.
 
 The `Ready` condition reflects the endpoint Deployment rollout. A resolved
 target whose workers are unavailable is reported as `WorkloadProgressing`.

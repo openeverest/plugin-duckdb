@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -180,35 +181,59 @@ func run(config config) (queryResult, error) {
 	if err != nil {
 		return queryResult{}, err
 	}
-	request, err := http.NewRequestWithContext(
-		ctx, http.MethodPost, config.endpointURL+"/api/v1/query", bytes.NewReader(body),
-	)
-	if err != nil {
-		return queryResult{}, err
+	for {
+		request, err := http.NewRequestWithContext(
+			ctx, http.MethodPost, config.endpointURL+"/api/v1/query", bytes.NewReader(body),
+		)
+		if err != nil {
+			return queryResult{}, err
+		}
+		request.Header.Set("Authorization", "Bearer "+config.token)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("X-DuckDB-Workload", "job")
+		response, err := client.Do(request)
+		if err != nil {
+			return queryResult{}, fmt.Errorf("submit DuckDB job: %w", err)
+		}
+		var result queryResult
+		data, readErr := io.ReadAll(io.LimitReader(response.Body, maxQueryResponse))
+		_ = response.Body.Close()
+		if readErr != nil {
+			return queryResult{}, readErr
+		}
+		if err := json.Unmarshal(data, &result); err != nil {
+			return queryResult{}, fmt.Errorf("decode DuckDB job response: %w", err)
+		}
+		if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
+			return result, nil
+		}
+		if response.StatusCode == http.StatusTooManyRequests {
+			timer := time.NewTimer(retryAfter(response.Header.Get("Retry-After")))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return queryResult{}, fmt.Errorf("DuckDB job quota remained exhausted: %w", ctx.Err())
+			case <-timer.C:
+				continue
+			}
+		}
+		if result.Error != nil {
+			return queryResult{}, fmt.Errorf("DuckDB job failed (%s): %s",
+				result.Error.Code, result.Error.Message)
+		}
+		return queryResult{}, fmt.Errorf("DuckDB job returned %d: %s", response.StatusCode, data)
 	}
-	request.Header.Set("Authorization", "Bearer "+config.token)
-	request.Header.Set("Content-Type", "application/json")
-	response, err := client.Do(request)
-	if err != nil {
-		return queryResult{}, fmt.Errorf("submit DuckDB job: %w", err)
+}
+
+func retryAfter(value string) time.Duration {
+	delay := time.Second
+	if seconds, err := strconv.Atoi(value); err == nil && seconds > 0 {
+		delay = time.Duration(seconds) * time.Second
 	}
-	defer response.Body.Close()
-	var result queryResult
-	data, err := io.ReadAll(io.LimitReader(response.Body, maxQueryResponse))
-	if err != nil {
-		return queryResult{}, err
+	if delay > time.Minute {
+		delay = time.Minute
 	}
-	if err := json.Unmarshal(data, &result); err != nil {
-		return queryResult{}, fmt.Errorf("decode DuckDB job response: %w", err)
-	}
-	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices {
-		return result, nil
-	}
-	if result.Error != nil {
-		return queryResult{}, fmt.Errorf("DuckDB job failed (%s): %s",
-			result.Error.Code, result.Error.Message)
-	}
-	return queryResult{}, fmt.Errorf("DuckDB job returned %d: %s", response.StatusCode, data)
+	return delay
 }
 
 var connectorIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

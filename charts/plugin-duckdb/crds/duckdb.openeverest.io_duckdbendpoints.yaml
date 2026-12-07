@@ -247,6 +247,79 @@ spec:
                     description: Timeout is the maximum wall-clock execution time.
                     type: string
                 type: object
+              quotas:
+                description: |-
+                  Quotas defines plugin-enforced usage scopes beyond per-query resource
+                  bounds. These limits compose with the endpoint and Kubernetes quotas.
+                properties:
+                  group:
+                    default:
+                      maxConcurrent: 8
+                    description: Group applies independently to every authenticated
+                      group membership.
+                    properties:
+                      maxConcurrent:
+                        description: MaxConcurrent bounds active queries in this usage
+                          scope.
+                        format: int32
+                        maximum: 1000
+                        minimum: 1
+                        type: integer
+                      maxResultBytes:
+                        description: MaxResultBytes caps one encoded query result.
+                        format: int64
+                        maximum: 8388608
+                        minimum: 1024
+                        type: integer
+                      maxResultRows:
+                        description: MaxResultRows caps one query result.
+                        format: int64
+                        maximum: 1000000
+                        minimum: 1
+                        type: integer
+                      timeout:
+                        description: Timeout caps one query even when the endpoint
+                          timeout is larger.
+                        type: string
+                    type: object
+                  identity:
+                    default:
+                      maxConcurrent: 2
+                    description: Identity applies independently to each authenticated
+                      subject.
+                    properties:
+                      maxConcurrent:
+                        description: MaxConcurrent bounds active queries in this usage
+                          scope.
+                        format: int32
+                        maximum: 1000
+                        minimum: 1
+                        type: integer
+                      maxResultBytes:
+                        description: MaxResultBytes caps one encoded query result.
+                        format: int64
+                        maximum: 8388608
+                        minimum: 1024
+                        type: integer
+                      maxResultRows:
+                        description: MaxResultRows caps one query result.
+                        format: int64
+                        maximum: 1000000
+                        minimum: 1
+                        type: integer
+                      timeout:
+                        description: Timeout caps one query even when the endpoint
+                          timeout is larger.
+                        type: string
+                    type: object
+                  maxConcurrentJobs:
+                    default: 2
+                    description: MaxConcurrentJobs bounds active jobs for this endpoint.
+                    format: int32
+                    maximum: 1000
+                    minimum: 1
+                    type: integer
+                type: object
               replicas:
                 default: 1
                 description: Replicas is the fixed worker count until autoscaling
@@ -365,6 +438,67 @@ spec:
                   - type
                   type: object
                 type: array
+              effectiveQuotas:
+                description: |-
+                  EffectiveQuotas reports non-secret plugin policy after controller
+                  defaulting. This is policy, not an external accounting balance.
+                properties:
+                  group:
+                    properties:
+                      maxConcurrent:
+                        description: MaxConcurrent bounds active queries in this usage
+                          scope.
+                        format: int32
+                        maximum: 1000
+                        minimum: 1
+                        type: integer
+                      maxResultBytes:
+                        description: MaxResultBytes caps one encoded query result.
+                        format: int64
+                        maximum: 8388608
+                        minimum: 1024
+                        type: integer
+                      maxResultRows:
+                        description: MaxResultRows caps one query result.
+                        format: int64
+                        maximum: 1000000
+                        minimum: 1
+                        type: integer
+                      timeout:
+                        description: Timeout caps one query even when the endpoint
+                          timeout is larger.
+                        type: string
+                    type: object
+                  identity:
+                    properties:
+                      maxConcurrent:
+                        description: MaxConcurrent bounds active queries in this usage
+                          scope.
+                        format: int32
+                        maximum: 1000
+                        minimum: 1
+                        type: integer
+                      maxResultBytes:
+                        description: MaxResultBytes caps one encoded query result.
+                        format: int64
+                        maximum: 8388608
+                        minimum: 1024
+                        type: integer
+                      maxResultRows:
+                        description: MaxResultRows caps one query result.
+                        format: int64
+                        maximum: 1000000
+                        minimum: 1
+                        type: integer
+                      timeout:
+                        description: Timeout caps one query even when the endpoint
+                          timeout is larger.
+                        type: string
+                    type: object
+                  maxConcurrentJobs:
+                    format: int32
+                    type: integer
+                type: object
               endpoint:
                 description: Endpoint is the internal address once a workload exists.
                 type: string

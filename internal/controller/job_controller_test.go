@@ -104,6 +104,25 @@ func TestJobReconcilerRejectsReadOnlyEndpoint(t *testing.T) {
 	}
 }
 
+func TestJobQuotaAvailableBlocksEndpointOverload(t *testing.T) {
+	job, endpoint := testJobObjects()
+	endpoint.Spec.Quotas.MaxConcurrentJobs = 1
+	active := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Name: "other-run", Namespace: job.Namespace,
+		Labels: map[string]string{
+			jobLabel: "other", endpointLabel: endpoint.Name,
+		},
+	}}
+	reconciler, _ := testJobReconciler(t, job, endpoint, active)
+	available, err := reconciler.jobQuotaAvailable(context.Background(), job, endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if available {
+		t.Fatal("endpoint overload was accepted")
+	}
+}
+
 func TestConfigureRunJobRejectsInvalidParameters(t *testing.T) {
 	job, endpoint := testJobObjects()
 	job.Spec.Parameters = &runtime.RawExtension{Raw: []byte(`{"not":"an array"}`)}

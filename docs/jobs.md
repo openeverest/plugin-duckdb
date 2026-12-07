@@ -120,6 +120,10 @@ Set `spec.schedule` to a standard five-field cron expression. Scheduled runs use
 `ForbidConcurrent` and inherit the normal retry, timeout, resource, and
 idempotency settings. The Kubernetes Job name is appended to the idempotency
 key so each scheduled run is independent.
+The endpoint's `spec.quotas.maxConcurrentJobs` bounds active jobs across
+one-shot and scheduled objects. Excess runs are delayed by the controller and,
+as a second hard admission boundary, the query gateway returns a retryable
+quota error that the runner waits on.
 
 ## Idempotency and retries
 
@@ -150,6 +154,7 @@ or secrets:
 - run, success, and failure counts;
 - last start/completion time;
 - controller condition and failure reason.
+- endpoint quota delay reason when the concurrency bound is full.
 
 The Kubernetes Job/CronJob objects retain detailed operational state and are
 garbage-collected by their owner references with the `DuckDBJob`.

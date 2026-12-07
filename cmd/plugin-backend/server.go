@@ -16,9 +16,13 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/openeverest/plugin-duckdb/internal/quota"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/robfig/cron/v3"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
@@ -44,6 +48,15 @@ type backendServer struct {
 	httpClient           *http.Client
 	clientSessions       *clientSessionStore
 	clientTrustedProxies []*net.IPNet
+	quotas               gatewayQuotas
+	quotaManager         *quota.Manager
+	queryOwnersMu        sync.Mutex
+	queryOwners          map[string]queryOwnership
+}
+
+type queryOwnership struct {
+	actor   string
+	expires time.Time
 }
 
 type duckLakeInstance struct {
@@ -136,6 +149,9 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 		httpClient:           &http.Client{Timeout: 60 * time.Second},
 		clientSessions:       newClientSessionStore(),
 		clientTrustedProxies: clientTrustedProxyNetworks(),
+		quotas:               quotasFromEnvironment(),
+		quotaManager:         quota.NewManager(),
+		queryOwners:          make(map[string]queryOwnership),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /main.js", func(w http.ResponseWriter, _ *http.Request) {
@@ -159,6 +175,7 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]string{"status": "ok"})
 	})
+	mux.Handle("GET /metrics", promhttp.Handler())
 	mux.HandleFunc("GET /api/v1/info", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]string{
 			"name":       "plugin-duckdb",
@@ -432,7 +449,7 @@ func (s *backendServer) handleCreateJob(w http.ResponseWriter, r *http.Request) 
 		apiError(w, http.StatusBadRequest, "namespace and endpoint are required")
 		return
 	}
-	_, endpoint, _, err := s.authorizeEndpoint(
+	jwt, endpoint, _, err := s.authorizeEndpoint(
 		r.Context(), callerRequestJWT(r), req.Namespace, req.Endpoint, roleReadWrite,
 	)
 	if err != nil {
@@ -454,6 +471,11 @@ func (s *backendServer) handleCreateJob(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	identity, err := identityFromToken(jwt)
+	if err != nil {
+		writeEntitlementError(w, &everestError{status: http.StatusUnauthorized, body: err.Error()})
+		return
+	}
 
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
@@ -473,6 +495,9 @@ func (s *backendServer) handleCreateJob(w http.ResponseWriter, r *http.Request) 
 			Namespace: req.Namespace,
 			Labels: map[string]string{
 				"app.kubernetes.io/managed-by": "plugin-duckdb",
+			},
+			Annotations: map[string]string{
+				"plugin-duckdb.openeverest.io/actor-id": redactedSubject(identity),
 			},
 		},
 		Spec: duckdbv1alpha1.DuckDBJobSpec{
@@ -631,6 +656,25 @@ func (s *backendServer) handleProxyQuery(w http.ResponseWriter, r *http.Request)
 		writeEverestError(w, err)
 		return
 	}
+	identity, err := identityFromToken(jwt)
+	if err != nil {
+		writeEntitlementError(w, &everestError{status: http.StatusUnauthorized, body: err.Error()})
+		return
+	}
+	lease, limits, err := s.acquireQueryQuota(r, endpoint, instance, identity)
+	if err != nil {
+		quotaErrorResponse(w, err)
+		s.recordQueryEvent(
+			r.Context(), endpoint, instance, redactedSubject(identity),
+			safeAuditQueryID(req.ID), queryFingerprint(req.SQL), "QueryRejected", "Warning",
+			0, 0, "quota_exceeded",
+		)
+		gatewayAccounting("rejected", 0, 0, 0)
+		return
+	}
+	defer lease.Release()
+	gatewayQueryActive(1)
+	defer gatewayQueryActive(-1)
 	payload, err := json.Marshal(map[string]any{
 		"id":         req.ID,
 		"sql":        req.SQL,
@@ -642,17 +686,40 @@ func (s *backendServer) handleProxyQuery(w http.ResponseWriter, r *http.Request)
 	}
 	started := time.Now()
 	fingerprint := queryFingerprint(req.SQL)
-	subject := callerSubject(jwt)
+	subject := redactedSubject(identity)
 	auditID := safeAuditQueryID(req.ID)
+	ownerKey := req.Namespace + "/" + req.Endpoint + "/" + auditID
+	if auditID != "generated" && !s.claimQuery(ownerKey, subject) {
+		apiError(w, http.StatusConflict, "query id is owned by another caller")
+		return
+	}
 	s.recordQueryEvent(r.Context(), endpoint, instance, subject, auditID, fingerprint,
 		"QuerySubmitted", "Normal", 0, 0, "")
 	capture := &captureResponseWriter{ResponseWriter: w, status: http.StatusOK}
-	s.proxyEndpointRequest(capture, r, endpoint, http.MethodPost, "/api/v1/query", payload)
+	s.proxyEndpointRequest(capture, withRequestQuota(r, limits), endpoint,
+		http.MethodPost, "/api/v1/query", payload)
 	reason, severity := "QueryCompleted", "Normal"
 	if capture.status >= http.StatusBadRequest {
 		reason, severity = "QueryFailed", "Warning"
 	}
 	rows := responseRowCount(capture.body.Bytes())
+	if value := capture.Header().Get("X-DuckDB-Usage-Rows"); value != "" {
+		if parsed, err := strconv.Atoi(value); err == nil && parsed >= 0 {
+			rows = parsed
+		}
+	}
+	if auditID == "generated" {
+		if queryID := responseQueryID(capture.body.Bytes()); queryID != "" {
+			s.claimQuery(req.Namespace+"/"+req.Endpoint+"/"+queryID, subject)
+		}
+	}
+	usageBytes := capture.bytes
+	if value := capture.Header().Get("X-DuckDB-Usage-Bytes"); value != "" {
+		if parsed, err := strconv.Atoi(value); err == nil && parsed >= 0 {
+			usageBytes = parsed
+		}
+	}
+	gatewayAccounting(reason, time.Since(started), rows, usageBytes)
 	s.recordQueryEvent(r.Context(), endpoint, instance, subject, auditID, fingerprint,
 		reason, severity, time.Since(started), rows, responseErrorCode(capture.body.Bytes()))
 }
@@ -661,6 +728,7 @@ type captureResponseWriter struct {
 	http.ResponseWriter
 	status int
 	body   bytes.Buffer
+	bytes  int
 }
 
 func (w *captureResponseWriter) WriteHeader(status int) {
@@ -669,6 +737,7 @@ func (w *captureResponseWriter) WriteHeader(status int) {
 }
 
 func (w *captureResponseWriter) Write(data []byte) (int, error) {
+	w.bytes += len(data)
 	if w.body.Len() < 64*1024 {
 		remaining := 64*1024 - w.body.Len()
 		w.body.Write(data[:min(len(data), remaining)])
@@ -695,7 +764,7 @@ func callerSubject(jwt string) string {
 	if err != nil || len(identity.Candidates) == 0 {
 		return ""
 	}
-	return identity.Candidates[0]
+	return redactedSubject(identity)
 }
 
 func responseRowCount(body []byte) int {
@@ -704,6 +773,17 @@ func responseRowCount(body []byte) int {
 	}
 	_ = json.Unmarshal(body, &result)
 	return result.RowCount
+}
+
+func responseQueryID(body []byte) string {
+	var result struct {
+		QueryID string `json:"queryId"`
+	}
+	_ = json.Unmarshal(body, &result)
+	if !auditQueryID.MatchString(result.QueryID) {
+		return ""
+	}
+	return result.QueryID
 }
 
 func responseErrorCode(body []byte) string {
@@ -782,11 +862,15 @@ func (s *backendServer) recordQueryEvent(
 }
 
 func (s *backendServer) handleQueryStatus(w http.ResponseWriter, r *http.Request) {
-	_, endpoint, _, err := s.authorizeEndpoint(
+	jwt, endpoint, instance, err := s.authorizeEndpoint(
 		r.Context(), callerRequestJWT(r), r.PathValue("namespace"), r.PathValue("endpoint"), roleRead,
 	)
 	if err != nil {
 		writeEverestError(w, err)
+		return
+	}
+	if !s.authorizeQueryOwner(r.Context(), jwt, instance, endpoint, r.PathValue("id")) {
+		apiError(w, http.StatusForbidden, "query is owned by another caller")
 		return
 	}
 	path := "/api/v1/queries/" + url.PathEscape(r.PathValue("id"))
@@ -799,6 +883,10 @@ func (s *backendServer) handleCancelQuery(w http.ResponseWriter, r *http.Request
 	)
 	if err != nil {
 		writeEverestError(w, err)
+		return
+	}
+	if !s.authorizeQueryOwner(r.Context(), jwt, instance, endpoint, r.PathValue("id")) {
+		apiError(w, http.StatusForbidden, "query is owned by another caller")
 		return
 	}
 	path := "/api/v1/queries/" + url.PathEscape(r.PathValue("id"))
@@ -814,6 +902,52 @@ func (s *backendServer) handleCancelQuery(w http.ResponseWriter, r *http.Request
 		r.Context(), endpoint, instance, callerSubject(jwt), safeAuditQueryID(r.PathValue("id")),
 		"", reason, severity, 0, 0, errorCode,
 	)
+}
+
+func (s *backendServer) claimQuery(key, actor string) bool {
+	now := time.Now()
+	s.queryOwnersMu.Lock()
+	defer s.queryOwnersMu.Unlock()
+	for id, ownership := range s.queryOwners {
+		if now.After(ownership.expires) {
+			delete(s.queryOwners, id)
+		}
+	}
+	owned, ok := s.queryOwners[key]
+	if ok && owned.actor != actor {
+		return false
+	}
+	s.queryOwners[key] = queryOwnership{actor: actor, expires: now.Add(defaultQueryOwnershipRetention)}
+	return true
+}
+
+const defaultQueryOwnershipRetention = 10 * time.Minute
+
+func (s *backendServer) authorizeQueryOwner(
+	ctx context.Context,
+	jwt string,
+	instance duckLakeInstance,
+	endpoint *duckdbv1alpha1.DuckDBEndpoint,
+	queryID string,
+) bool {
+	identity, err := identityFromToken(jwt)
+	if err != nil {
+		return false
+	}
+	key := endpoint.Namespace + "/" + endpoint.Name + "/" + safeAuditQueryID(queryID)
+	s.queryOwnersMu.Lock()
+	owned, known := s.queryOwners[key]
+	if known && time.Now().After(owned.expires) {
+		delete(s.queryOwners, key)
+		known = false
+	}
+	s.queryOwnersMu.Unlock()
+	actor := redactedSubject(identity)
+	if known {
+		return owned.actor == actor
+	}
+	roles, err := s.instanceGrantRoles(ctx, jwt, instance)
+	return err == nil && roleAllows(roles, roleAdmin)
 }
 
 func (s *backendServer) authorizeEndpoint(
@@ -941,6 +1075,17 @@ func (s *backendServer) endpointRequest(
 		return 0, "", nil, fmt.Errorf("build endpoint request: %w", err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
+	if limits, ok := r.Context().Value(requestQuotaContextKey{}).(quota.Limits); ok {
+		if limits.Timeout > 0 {
+			request.Header.Set("X-DuckDB-Quota-Timeout", limits.Timeout.String())
+		}
+		if limits.MaxResultRows > 0 {
+			request.Header.Set("X-DuckDB-Quota-Max-Rows", strconv.FormatInt(limits.MaxResultRows, 10))
+		}
+		if limits.MaxResultBytes > 0 {
+			request.Header.Set("X-DuckDB-Quota-Max-Bytes", strconv.FormatInt(limits.MaxResultBytes, 10))
+		}
+	}
 	if len(body) != 0 {
 		request.Header.Set("Content-Type", "application/json")
 	}

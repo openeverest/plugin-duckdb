@@ -188,6 +188,23 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		Name: queryAuthSecretName(endpoint.Name),
 	}
 	endpoint.Status.ReadyReplicas = deployment.Status.ReadyReplicas
+	maxJobs := endpoint.Spec.Quotas.MaxConcurrentJobs
+	if maxJobs == 0 {
+		maxJobs = 2
+	}
+	identity := endpoint.Spec.Quotas.Identity
+	if identity.MaxConcurrent == 0 {
+		identity.MaxConcurrent = 2
+	}
+	group := endpoint.Spec.Quotas.Group
+	if group.MaxConcurrent == 0 {
+		group.MaxConcurrent = 8
+	}
+	endpoint.Status.EffectiveQuotas = duckdbv1alpha1.EffectiveQuotas{
+		Identity:          identity,
+		Group:             group,
+		MaxConcurrentJobs: maxJobs,
+	}
 	rolloutObserved := deployment.Status.ObservedGeneration >= deployment.Generation
 	ready := rolloutObserved && deployment.Status.ReadyReplicas >= desiredReplicas(endpoint)
 	conditionStatus := metav1.ConditionFalse
