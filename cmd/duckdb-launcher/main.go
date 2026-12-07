@@ -36,6 +36,10 @@ func restrictFilesystem(duckDBPath string) error {
 	read := uint64(unix.LANDLOCK_ACCESS_FS_READ_FILE |
 		unix.LANDLOCK_ACCESS_FS_READ_DIR |
 		unix.LANDLOCK_ACCESS_FS_EXECUTE)
+	executable := uint64(unix.LANDLOCK_ACCESS_FS_READ_FILE |
+		unix.LANDLOCK_ACCESS_FS_EXECUTE)
+	readOnly := uint64(unix.LANDLOCK_ACCESS_FS_READ_FILE |
+		unix.LANDLOCK_ACCESS_FS_READ_DIR)
 	temp := uint64(unix.LANDLOCK_ACCESS_FS_READ_FILE |
 		unix.LANDLOCK_ACCESS_FS_READ_DIR |
 		unix.LANDLOCK_ACCESS_FS_WRITE_FILE |
@@ -72,14 +76,14 @@ func restrictFilesystem(duckDBPath string) error {
 	defer unix.Close(rulesetFD)
 
 	rules := []pathRule{
-		{path: duckDBPath, access: read},
+		{path: duckDBPath, access: executable},
 		{path: "/lib", access: read},
 		{path: "/lib64", access: read},
 		{path: "/usr/lib", access: read},
 		{path: "/usr/lib64", access: read},
-		{path: "/etc/ssl", access: read},
-		{path: "/etc", access: unix.LANDLOCK_ACCESS_FS_READ_FILE},
-		{path: "/home/nonroot/.duckdb/extensions", access: read},
+		{path: "/etc/ssl", access: readOnly},
+		{path: "/etc", access: readOnly},
+		{path: "/home/nonroot/.duckdb/extensions", access: readOnly},
 		{path: "/tmp/duckdb-temp", access: temp},
 	}
 	for _, rule := range rules {
@@ -102,7 +106,7 @@ func restrictFilesystem(duckDBPath string) error {
 			0, 0, 0,
 		)
 		_ = unix.Close(parent)
-		if ruleErrno != 0 && ruleErrno != unix.EINVAL {
+		if ruleErrno != 0 {
 			return fmt.Errorf("allow sandbox path %q: %w", rule.path, ruleErrno)
 		}
 	}
