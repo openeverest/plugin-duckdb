@@ -116,12 +116,40 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 		})
 	})
 	mux.HandleFunc("GET /api/endpoints", server.handleListEndpoints)
+	mux.HandleFunc("GET /api/instances", server.handleListInstances)
 	mux.HandleFunc("POST /api/endpoints", server.handleCreateEndpoint)
 	mux.HandleFunc("DELETE /api/endpoints/{namespace}/{endpoint}", server.handleDeleteEndpoint)
 	mux.HandleFunc("POST /api/query", server.handleProxyQuery)
 	mux.HandleFunc("GET /api/queries/{namespace}/{endpoint}/{id}", server.handleQueryStatus)
 	mux.HandleFunc("DELETE /api/queries/{namespace}/{endpoint}/{id}", server.handleCancelQuery)
 	return mux
+}
+
+func (s *backendServer) handleListInstances(w http.ResponseWriter, r *http.Request) {
+	jwt, err := callerJWT(r)
+	if err != nil {
+		apiError(w, http.StatusUnauthorized, err.Error())
+		return
+	}
+	instances, err := s.discoverDuckLakeInstances(r.Context(), jwt, r.URL.Query().Get("k8sCluster"))
+	if err != nil {
+		writeEverestError(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"instances": instancesToView(instances)})
+}
+
+func instancesToView(instances []duckLakeInstance) []map[string]string {
+	result := make([]map[string]string, 0, len(instances))
+	for _, instance := range instances {
+		result = append(result, map[string]string{
+			"k8sCluster": instance.K8sCluster,
+			"namespace":  instance.Namespace,
+			"name":       instance.Name,
+			"provider":   instance.Provider,
+		})
+	}
+	return result
 }
 
 func (s *backendServer) handleListEndpoints(w http.ResponseWriter, r *http.Request) {

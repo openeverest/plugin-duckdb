@@ -20,6 +20,12 @@ spec:
         label: DuckDB
       - type: sidebarItem
         label: DuckDB
+      - type: clusterDetailTab
+        label: DuckDB Explorer
+        path: duckdb-explorer
+        providers:
+          - ducklake
+          - provider-ducklake
   backend:
     serviceRef:
       namespace: {{ .Release.Namespace }}

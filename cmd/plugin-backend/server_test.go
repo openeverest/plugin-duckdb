@@ -41,6 +41,22 @@ func TestListEndpointsUsesCallerVisibleDuckLakeInstances(t *testing.T) {
 	}
 }
 
+func TestListInstancesDoesNotExposeConnectionSecretNames(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	handler, _ := testBackend(t, everest.URL)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/instances", nil)
+	request.Header.Set("X-Everest-User", "user-token")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), `"name":"analytics"`) ||
+		strings.Contains(response.Body.String(), "analytics-conn") {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
 func TestListEndpointsRequiresOpenEverestIdentity(t *testing.T) {
 	everest := newEverestServer(t, true)
 	defer everest.Close()
