@@ -1,4 +1,5 @@
 import { pluginFetch } from "./plugin-runtime";
+import type { DuckLakeExplorerView } from "./result-utils";
 
 export interface DuckLakeInstance {
   k8sCluster: string;
@@ -303,6 +304,24 @@ export async function cancelQuery(endpoint: DuckDBEndpoint, id: string): Promise
     `/queries/${encodeURIComponent(endpoint.namespace)}/${encodeURIComponent(endpoint.name)}/${encodeURIComponent(id)}`,
     { method: "DELETE" },
   );
+}
+
+export async function runDuckLakeExplorer(
+  endpoint: DuckDBEndpoint,
+  view: DuckLakeExplorerView,
+  id = crypto.randomUUID(),
+): Promise<{ query: QueryResult; id: string }> {
+  const result = (await apiFetch("/ducklake/explorer", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      namespace: endpoint.namespace,
+      endpoint: endpoint.name,
+      id,
+      view,
+    }),
+  })) as QueryResult;
+  return { query: result, id: result.queryId || id };
 }
 
 function quoteIdentifier(value: string): string {

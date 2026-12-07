@@ -135,6 +135,13 @@ type proxyQueryRequest struct {
 	Parameters []any  `json:"parameters,omitempty"`
 }
 
+type duckLakeExplorerRequest struct {
+	Namespace string `json:"namespace"`
+	Endpoint  string `json:"endpoint"`
+	ID        string `json:"id,omitempty"`
+	View      string `json:"view"`
+}
+
 type everestError struct {
 	status int
 	body   string
@@ -193,6 +200,7 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 	mux.HandleFunc("POST /api/endpoints", server.handleCreateEndpoint)
 	mux.HandleFunc("DELETE /api/endpoints/{namespace}/{endpoint}", server.handleDeleteEndpoint)
 	mux.HandleFunc("POST /api/query", server.handleProxyQuery)
+	mux.HandleFunc("POST /api/ducklake/explorer", server.handleDuckLakeExplorer)
 	mux.HandleFunc("GET /api/queries/{namespace}/{endpoint}/{id}", server.handleQueryStatus)
 	mux.HandleFunc("DELETE /api/queries/{namespace}/{endpoint}/{id}", server.handleCancelQuery)
 	mux.HandleFunc("GET /api/jobs", server.handleListJobs)
@@ -910,6 +918,70 @@ func (s *backendServer) handleProxyQuery(w http.ResponseWriter, r *http.Request)
 		apiError(w, http.StatusBadRequest, "namespace, endpoint, and sql are required")
 		return
 	}
+	s.proxyAuthorizedQuery(w, r, req, false)
+}
+
+func (s *backendServer) handleDuckLakeExplorer(w http.ResponseWriter, r *http.Request) {
+	var req duckLakeExplorerRequest
+	if err := decodeJSONBody(r, maxBackendQueryBody, &req); err != nil {
+		apiError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Namespace == "" || req.Endpoint == "" {
+		apiError(w, http.StatusBadRequest, "namespace and endpoint are required")
+		return
+	}
+	sql, ok := reviewedDuckLakeExplorerSQL(req.View)
+	if !ok {
+		apiError(w, http.StatusBadRequest, "view must be snapshots or tables")
+		return
+	}
+	s.proxyAuthorizedQuery(w, r, proxyQueryRequest{
+		Namespace: req.Namespace,
+		Endpoint:  req.Endpoint,
+		ID:        req.ID,
+		SQL:       sql,
+	}, true)
+}
+
+func reviewedDuckLakeExplorerSQL(view string) (string, bool) {
+	switch view {
+	case "snapshots":
+		return `SELECT snapshot_id, schema_version, changes
+FROM ducklake_snapshots('lake')
+ORDER BY snapshot_id DESC
+LIMIT 100`, true
+	case "tables":
+		return `SELECT table_name, file_count, file_size_bytes
+FROM ducklake_table_info('lake')
+ORDER BY table_name
+LIMIT 100`, true
+	default:
+		return "", false
+	}
+}
+
+func duckLakeHistoryCapable(endpoint *duckdbv1alpha1.DuckDBEndpoint) bool {
+	if endpoint == nil ||
+		endpoint.Spec.Target.Adapter != "ducklake" ||
+		endpoint.Status.ResolvedTarget == nil ||
+		endpoint.Status.ResolvedTarget.Type != "ducklake" {
+		return false
+	}
+	for _, capability := range endpoint.Status.ResolvedTarget.Capabilities {
+		if capability == "read" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *backendServer) proxyAuthorizedQuery(
+	w http.ResponseWriter,
+	r *http.Request,
+	req proxyQueryRequest,
+	duckLakeHistory bool,
+) {
 	if strings.TrimSpace(req.ID) == "" {
 		random := make([]byte, 16)
 		if _, err := rand.Read(random); err != nil {
@@ -941,6 +1013,10 @@ func (s *backendServer) handleProxyQuery(w http.ResponseWriter, r *http.Request)
 			)
 		}
 		writeEverestError(w, err)
+		return
+	}
+	if duckLakeHistory && !duckLakeHistoryCapable(endpoint) {
+		apiError(w, http.StatusForbidden, "DuckLake history is not available for this endpoint")
 		return
 	}
 	identity, err := identityFromToken(jwt)

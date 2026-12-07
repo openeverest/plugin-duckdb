@@ -108,8 +108,20 @@ authorization, and query proxy behavior.
 
 The OpenEverest UI includes a DuckDB Explorer route and a tab on DuckLake
 Instances. It can create a read-only endpoint, run/cancel SQL, browse schemas,
-tables, columns, and preview bounded rows. Query and table-management writes
-remain disabled.
+tables, columns, and preview bounded rows. Returned rows can be searched,
+profiled, charted, and downloaded as CSV or JSON. Truncated and large bounded
+results are labeled as samples. CSV data cells use JSON scalar encoding so
+strings, numbers, booleans, objects, empty strings, and `null` remain
+distinguishable; JSON downloads retain the original decoded values.
+
+Query history is disabled by default. When explicitly enabled, redacted
+worksheets are held only in React state for the current browser session; there
+is no storage, credential, result, or server-side history persistence. History
+entries are review aids rather than authoritative audit records. The DuckLake
+metadata explorer is available only to read-capable DuckLake endpoints and
+submits fixed, reviewed snapshot/table queries when the user selects a view.
+Profiling and visualization operate over rows already returned and never issue
+hidden aggregate queries. Query and table-management writes remain disabled.
 
 `DuckDBJob` resources provide one-shot and scheduled SQL, bounded CSV/JSON and
 PostgreSQL/Parquet imports, exact-object Parquet/CSV exports, and incremental

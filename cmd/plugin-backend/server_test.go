@@ -570,6 +570,93 @@ func TestQueryProxyReportsConnectionLossAsRetryable(t *testing.T) {
 	}
 }
 
+func TestDuckLakeExplorerUsesOnlyReviewedBoundedSQL(t *testing.T) {
+	var runtimeSQL string
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request proxyQueryRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		runtimeSQL = request.SQL
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"queryId":"history-1","columns":["snapshot_id"],"rows":[{"snapshot_id":1}],"rowCount":1,"truncated":false}`))
+	}))
+	defer runtime.Close()
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+
+	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
+	endpoint.Status.Endpoint = strings.TrimPrefix(runtime.URL, "http://")
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "analytics-duckdb-auth",
+			Namespace: "team",
+		},
+		Data: map[string][]byte{"token": []byte("endpoint-token")},
+	}
+	handler, _ := testBackend(t, everest.URL, endpoint, secret)
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/ducklake/explorer",
+		strings.NewReader(`{
+			"namespace":"team",
+			"endpoint":"analytics-duckdb",
+			"id":"history-1",
+			"view":"snapshots"
+		}`),
+	)
+	request.Header.Set("X-Everest-User", testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	expected, ok := reviewedDuckLakeExplorerSQL("snapshots")
+	if !ok || response.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if runtimeSQL != expected || strings.Contains(runtimeSQL, "DROP TABLE") || !strings.Contains(runtimeSQL, "LIMIT 100") {
+		t.Fatalf("runtime SQL = %q", runtimeSQL)
+	}
+}
+
+func TestDuckLakeExplorerRequiresCapabilitiesAndKnownView(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
+	endpoint.Status.ResolvedTarget.Capabilities = []string{"write"}
+	handler, _ := testBackend(t, everest.URL, endpoint)
+
+	for _, test := range []struct {
+		name string
+		body string
+	}{
+		{
+			name: "missing read capability",
+			body: `{"namespace":"team","endpoint":"analytics-duckdb","view":"tables"}`,
+		},
+		{
+			name: "unknown view",
+			body: `{"namespace":"team","endpoint":"analytics-duckdb","view":"mutations"}`,
+		},
+		{
+			name: "caller supplied sql",
+			body: `{"namespace":"team","endpoint":"analytics-duckdb","view":"tables","sql":"DROP TABLE events"}`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/api/ducklake/explorer", strings.NewReader(test.body))
+			request.Header.Set("X-Everest-User", testUserJWT)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			expected := http.StatusForbidden
+			if test.name != "missing read capability" {
+				expected = http.StatusBadRequest
+			}
+			if response.Code != expected {
+				t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
 func TestQueryLifecycleProxyPreservesStatusAndCancellation(t *testing.T) {
 	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

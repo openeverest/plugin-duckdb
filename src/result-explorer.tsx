@@ -2,7 +2,9 @@ import type { ReactElement, ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
 import BarChartIcon from "@mui/icons-material/BarChart";
 import ClearIcon from "@mui/icons-material/Clear";
+import DownloadIcon from "@mui/icons-material/Download";
 import SearchIcon from "@mui/icons-material/Search";
+import ShowChartIcon from "@mui/icons-material/ShowChart";
 import TableRowsIcon from "@mui/icons-material/TableRows";
 import {
   Alert,
@@ -14,6 +16,7 @@ import {
   IconButton,
   InputAdornment,
   LinearProgress,
+  MenuItem,
   Stack,
   Tab,
   Table,
@@ -28,6 +31,7 @@ import {
   Typography,
 } from "@mui/material";
 import type { ColumnRef, QueryResult } from "./api";
+import { resultEncodedBytes, resultToCSV, resultToJSON } from "./result-utils";
 
 export type ResultExplorerViewID = string;
 
@@ -343,6 +347,252 @@ function DistributionChart({
   );
 }
 
+function downloadResult(result: QueryResult, format: "csv" | "json") {
+  const content = format === "csv" ? resultToCSV(result) : resultToJSON(result);
+  const blob = new Blob([content], {
+    type: format === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8",
+  });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  const safeID = result.queryId.replace(/[^A-Za-z0-9_-]/g, "-") || "duckdb-result";
+  anchor.href = url;
+  anchor.download = `${safeID}.${format}`;
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
+
+function ResultDownloads({ result }: { result: QueryResult }) {
+  return (
+    <Stack direction="row" spacing={1}>
+      <Button size="small" startIcon={<DownloadIcon />} onClick={() => downloadResult(result, "csv")}>
+        CSV
+      </Button>
+      <Button size="small" startIcon={<DownloadIcon />} onClick={() => downloadResult(result, "json")}>
+        JSON
+      </Button>
+    </Stack>
+  );
+}
+
+type ChartKind = "bar" | "histogram" | "line" | "scatter";
+
+interface ChartPoint {
+  label: string;
+  x: number;
+  y: number;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function Plot({
+  title,
+  points,
+  bars,
+}: {
+  title: string;
+  points?: ChartPoint[];
+  bars?: { label: string; value: number }[];
+}) {
+  const width = 640;
+  const height = 280;
+  const left = 48;
+  const right = 16;
+  const top = 18;
+  const bottom = 42;
+  const plotWidth = width - left - right;
+  const plotHeight = height - top - bottom;
+  if (bars) {
+    const max = Math.max(...bars.map((bar) => bar.value), 1);
+    const barWidth = plotWidth / Math.max(bars.length, 1);
+    return (
+      <>
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          width="100%"
+          role="img"
+          aria-label={title}
+        >
+          <title>{title}</title>
+          <line x1={left} x2={left} y1={top} y2={height - bottom} stroke="currentColor" />
+          <line x1={left} x2={width - right} y1={height - bottom} y2={height - bottom} stroke="currentColor" />
+          {bars.map((bar, index) => {
+            const barHeight = (bar.value / max) * plotHeight;
+            return (
+              <g key={`${bar.label}-${index}`}>
+                <rect
+                  x={left + index * barWidth + 3}
+                  y={height - bottom - barHeight}
+                  width={Math.max(barWidth - 6, 1)}
+                  height={barHeight}
+                  fill="rgb(25, 118, 210)"
+                  rx={2}
+                >
+                  <title>{`${bar.label}: ${bar.value}`}</title>
+                </rect>
+                <text
+                  x={left + (index + 0.5) * barWidth}
+                  y={height - bottom + 14}
+                  textAnchor="middle"
+                  fontSize="10"
+                >
+                  {bar.label.length > 10 ? `${bar.label.slice(0, 9)}…` : bar.label}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+        <Typography variant="caption" color="text.secondary">
+          {bars.map((bar) => `${bar.label}: ${bar.value}`).join(" · ")}
+        </Typography>
+      </>
+    );
+  }
+
+  if (!points?.length) {
+    return <Alert severity="info">Select columns with numeric values to draw this chart.</Alert>;
+  }
+  const minX = Math.min(...points.map((point) => point.x));
+  const maxX = Math.max(...points.map((point) => point.x));
+  const minY = Math.min(...points.map((point) => point.y));
+  const maxY = Math.max(...points.map((point) => point.y));
+  const x = (value: number) => left + ((value - minX) / (maxX - minX || 1)) * plotWidth;
+  const y = (value: number) =>
+    height - bottom - ((value - minY) / (maxY - minY || 1)) * plotHeight;
+  const path = points
+    .map((point, index) => `${index === 0 ? "M" : "L"} ${x(point.x)} ${y(point.y)}`)
+    .join(" ");
+  return (
+    <>
+      <svg viewBox={`0 0 ${width} ${height}`} width="100%" role="img" aria-label={title}>
+        <title>{title}</title>
+        <line x1={left} x2={left} y1={top} y2={height - bottom} stroke="currentColor" />
+        <line x1={left} x2={width - right} y1={height - bottom} y2={height - bottom} stroke="currentColor" />
+        {title.startsWith("Line") && (
+          <path d={path} fill="none" stroke="rgb(25, 118, 210)" strokeWidth={2} />
+        )}
+        {points.map((point, index) => (
+          <circle key={`${point.label}-${index}`} cx={x(point.x)} cy={y(point.y)} r={4} fill="rgb(25, 118, 210)">
+            <title>{`${point.label}: ${point.x}, ${point.y}`}</title>
+          </circle>
+        ))}
+      </svg>
+      <Typography variant="caption" color="text.secondary">
+        X range {minX}–{maxX}; Y range {minY}–{maxY}; {points.length} bounded rows plotted.
+      </Typography>
+    </>
+  );
+}
+
+function ResultVisualizations({ result, columns }: ResultExplorerContext) {
+  const profiles = useMemo(() => profileResult(result, columns), [result, columns]);
+  const numeric = profiles.filter((profile) => profile.numericValues.length > 0);
+  const [kind, setKind] = useState<ChartKind>(numeric.length >= 2 ? "line" : "bar");
+  const [xColumn, setXColumn] = useState(numeric[0]?.name ?? profiles[0]?.name ?? "");
+  const [yColumn, setYColumn] = useState(numeric[1]?.name ?? numeric[0]?.name ?? "");
+  const xProfile = profiles.find((profile) => profile.name === xColumn);
+  const availableKinds: ChartKind[] = [
+    "bar",
+    ...(xProfile?.numericValues.length ? (["histogram"] as ChartKind[]) : []),
+    ...(numeric.length >= 2 ? (["line", "scatter"] as ChartKind[]) : []),
+  ];
+  useEffect(() => {
+    if (!profiles.some((profile) => profile.name === xColumn)) {
+      setXColumn(profiles[0]?.name ?? "");
+    }
+    if (!profiles.some((profile) => profile.name === yColumn)) {
+      setYColumn(numeric[0]?.name ?? "");
+    }
+  }, [numeric, profiles, xColumn, yColumn]);
+  useEffect(() => {
+    if (!availableKinds.includes(kind)) setKind(availableKinds[0] ?? "bar");
+  }, [availableKinds, kind]);
+
+  let chart;
+  if (kind === "bar" || kind === "histogram") {
+    const items =
+      (kind === "histogram" && xProfile ? numericHistogram(xProfile) : undefined) ??
+      (xProfile ? frequencyDistribution(xProfile) : []);
+    chart = (
+      <Plot
+        title={`${kind === "histogram" ? "Histogram" : "Bar"} of ${xColumn}`}
+        bars={items.slice(0, 10).map((item) => ({ label: item.label, value: item.count }))}
+      />
+    );
+  } else {
+    const points = result.rows.flatMap((row, index) => {
+      const x = row[xColumn];
+      const y = row[yColumn];
+      return isFiniteNumber(x) && isFiniteNumber(y)
+        ? [{ label: `Row ${index + 1}`, x, y }]
+        : [];
+    });
+    chart = <Plot title={`${kind === "line" ? "Line" : "Scatter"} chart: ${xColumn} by ${yColumn}`} points={points} />;
+  }
+
+  return (
+    <Stack spacing={2} sx={{ p: 2 }}>
+      <Alert severity="info">
+        Charts use only the {result.rows.length} bounded rows already returned. They never issue
+        an aggregate, profile, or sampling query.
+      </Alert>
+      <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
+        <TextField
+          select
+          size="small"
+          label="Chart"
+          value={kind}
+          onChange={(event) => {
+            const next = event.target.value as ChartKind;
+            setKind(next);
+            if (
+              (next === "line" || next === "scatter") &&
+              !numeric.some((profile) => profile.name === xColumn)
+            ) {
+              setXColumn(numeric[0]?.name ?? "");
+            }
+          }}
+          sx={{ minWidth: 150 }}
+        >
+          {availableKinds.map((item) => (
+            <MenuItem key={item} value={item}>{item[0].toUpperCase() + item.slice(1)}</MenuItem>
+          ))}
+        </TextField>
+        <TextField
+          select
+          size="small"
+          label={kind === "line" || kind === "scatter" ? "X column" : "Column"}
+          value={xColumn}
+          onChange={(event) => setXColumn(event.target.value)}
+          sx={{ minWidth: 180 }}
+        >
+          {(kind === "line" || kind === "scatter" ? numeric : profiles).map((profile) => (
+            <MenuItem key={profile.name} value={profile.name}>{profile.name}</MenuItem>
+          ))}
+        </TextField>
+        {(kind === "line" || kind === "scatter") && (
+          <TextField
+            select
+            size="small"
+            label="Y column"
+            value={yColumn}
+            onChange={(event) => setYColumn(event.target.value)}
+            sx={{ minWidth: 180 }}
+          >
+            {numeric.map((profile) => (
+              <MenuItem key={profile.name} value={profile.name}>{profile.name}</MenuItem>
+            ))}
+          </TextField>
+        )}
+      </Stack>
+      <Box sx={{ maxWidth: 760, width: "100%" }}>{chart}</Box>
+    </Stack>
+  );
+}
+
 function ResultProfile({
   result,
   columns,
@@ -475,6 +725,12 @@ export const DEFAULT_RESULT_EXPLORER_VIEWS: ResultExplorerView[] = [
     icon: <BarChartIcon />,
     render: (context) => <ResultProfile {...context} />,
   },
+  {
+    id: "visualize",
+    label: "Visualize",
+    icon: <ShowChartIcon />,
+    render: (context) => <ResultVisualizations {...context} />,
+  },
 ];
 
 export function ResultExplorer({
@@ -501,21 +757,42 @@ export function ResultExplorer({
   };
   return (
     <>
-      <Tabs
-        value={selected.id}
-        onChange={(_, value: ResultExplorerViewID) => onViewChange(value)}
-        sx={{ px: 2, borderBottom: 1, borderColor: "divider" }}
+      {result.truncated && (
+        <Alert severity="warning" sx={{ m: 2, mb: 0 }}>
+          This is a truncated sample. Only the {result.rowCount} rows returned by the endpoint are
+          available for search, profiling, visualization, or export; it is not the full result set.
+        </Alert>
+      )}
+      {!result.truncated &&
+        (result.rowCount >= 500 || resultEncodedBytes(result) >= 1_000_000) && (
+        <Alert severity="info" sx={{ m: 2, mb: 0 }}>
+          This bounded result is relatively large. Browser operations and exports may be slower.
+        </Alert>
+      )}
+      <Stack
+        direction={{ xs: "column", md: "row" }}
+        alignItems={{ xs: "stretch", md: "center" }}
+        justifyContent="space-between"
+        sx={{ borderBottom: 1, borderColor: "divider", pl: 2, pr: 1 }}
       >
-        {views.map((view) => (
-          <Tab
-            key={view.id}
-            value={view.id}
-            icon={view.icon}
-            iconPosition="start"
-            label={view.label}
-          />
-        ))}
-      </Tabs>
+        <Tabs
+          value={selected.id}
+          onChange={(_, value: ResultExplorerViewID) => onViewChange(value)}
+          variant="scrollable"
+          scrollButtons="auto"
+        >
+          {views.map((view) => (
+            <Tab
+              key={view.id}
+              value={view.id}
+              icon={view.icon}
+              iconPosition="start"
+              label={view.label}
+            />
+          ))}
+        </Tabs>
+        <ResultDownloads result={result} />
+      </Stack>
       {selected.render({
         result,
         columns,

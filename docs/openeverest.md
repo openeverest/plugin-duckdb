@@ -27,6 +27,7 @@ Secrets.
 | `POST /api/endpoints` | Create an idempotent read-only endpoint |
 | `DELETE /api/endpoints/{namespace}/{endpoint}` | Delete an authorized endpoint |
 | `POST /api/query` | Submit a bounded endpoint query |
+| `POST /api/ducklake/explorer` | Submit one reviewed, bounded DuckLake metadata query |
 | `GET /api/queries/{namespace}/{endpoint}/{id}` | Read query status/result |
 | `DELETE /api/queries/{namespace}/{endpoint}/{id}` | Cancel an active query |
 
@@ -46,6 +47,32 @@ DuckLake Instances through OpenEverest with the caller's JWT and never guesses
 provider-owned CNPG or BackupStorage resource names. It only exposes an endpoint
 when its target Secret matches an authorized DuckLake Instance in the same
 namespace.
+
+## Bounded browser model
+
+The result explorer works only with rows returned by the endpoint. Search,
+column profiles, distributions, bar/histogram/line/scatter charts, and CSV/JSON
+exports do not issue follow-up queries. The UI warns when a result is truncated
+and when returned data is large enough to make browser work expensive.
+
+CSV cells are JSON-encoded before CSV quoting: for example, null is `null`,
+false is `false`, and a string `"null"` contains a quoted JSON string. This
+avoids silently converting types or nulls during export. The JSON format
+contains the ordered columns, decoded rows, returned row count, and truncation
+flag.
+
+Redacted query worksheets are opt-in, capped to 12 entries, and stored only in
+component state until the page closes or the option is disabled. They do not
+persist credentials or result rows and are explicitly non-authoritative. The
+redactor masks SQL literals and comments before adding an entry.
+
+The snapshot/table explorer appears only when the endpoint reports the
+`ducklake` target type with read capability. Its backend accepts a view enum,
+not caller SQL, generates one fixed function call, and limits metadata output
+to 100 rows. Selection of either view is an explicit query submission; there is
+no hidden catalog/profile request. The endpoint and provider lifecycle remain
+authoritative and no snapshot expiry, restore, or object-store mutation is
+exposed.
 
 ## Configuration
 

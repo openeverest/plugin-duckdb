@@ -121,6 +121,31 @@ Stable statuses are:
 | `504` | Query timeout |
 | `503` | DuckDB process unavailable |
 
+## Reviewed DuckLake explorer query
+
+The OpenEverest backend additionally exposes `POST /api/ducklake/explorer`.
+The request contains only:
+
+```json
+{
+  "namespace": "team",
+  "endpoint": "analytics-duckdb",
+  "id": "history-42",
+  "view": "snapshots"
+}
+```
+
+`view` is `snapshots` or `tables`. The backend rejects caller-supplied SQL and
+unknown views, requires the endpoint's existing read authorization and a
+resolved DuckLake read capability, and proxies one reviewed metadata query:
+
+- snapshots: `ducklake_snapshots('lake')`, newest snapshot first;
+- tables: `ducklake_table_info('lake')`, ordered by table name.
+
+Both are bounded with `LIMIT 100` and return the normal query response. The
+route is read-only and does not expire snapshots, restore tables, or mutate
+provider-owned storage or lifecycle state.
+
 ### Status
 
 Status contains:

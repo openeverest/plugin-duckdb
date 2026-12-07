@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import CloudUploadIcon from "@mui/icons-material/CloudUpload";
+import HistoryIcon from "@mui/icons-material/History";
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import StopIcon from "@mui/icons-material/Stop";
@@ -11,6 +12,7 @@ import {
   Chip,
   CircularProgress,
   Divider,
+  FormControlLabel,
   FormControl,
   IconButton,
   InputLabel,
@@ -22,6 +24,7 @@ import {
   Paper,
   Select,
   Stack,
+  Switch,
   Table,
   TableBody,
   TableCell,
@@ -46,6 +49,7 @@ import {
   fetchPreview,
   fetchTables,
   instanceKey,
+  runDuckLakeExplorer,
   runQuery,
   waitForEndpointReady,
   type ColumnRef,
@@ -65,6 +69,12 @@ import {
   type ResultExplorerView,
   type ResultExplorerViewID,
 } from "./result-explorer";
+import {
+  canExploreDuckLakeHistory,
+  duckLakeExplorerSQL,
+  redactSQL,
+  type DuckLakeExplorerView,
+} from "./result-utils";
 
 const DEFAULT_SQL = "SELECT 1 AS value";
 
@@ -98,6 +108,14 @@ export function DuckDBExplorer({
   const [activeQueryID, setActiveQueryID] = useState("");
   const [importOpen, setImportOpen] = useState(false);
   const [resultView, setResultView] = useState<ResultExplorerViewID>("data");
+  const [rememberQueries, setRememberQueries] = useState(false);
+  const [queryHistory, setQueryHistory] = useState<Array<{
+    id: string;
+    at: string;
+    status: "succeeded" | "failed";
+    sql: string;
+    rowCount?: number;
+  }>>([]);
   const [trackedImport, setTrackedImport] = useState<{
     job: DuckDBJob;
     destination: DuckDBJob["destination"];
@@ -143,6 +161,25 @@ export function DuckDBExplorer({
         : undefined,
     [jobs, trackedImport],
   );
+  const canExploreHistory = Boolean(endpoint && canExploreDuckLakeHistory(endpoint));
+
+  const rememberQuery = (
+    queryID: string,
+    status: "succeeded" | "failed",
+    rowCount?: number,
+  ) => {
+    if (!rememberQueries) return;
+    setQueryHistory((current) => [
+      {
+        id: queryID,
+        at: new Date().toLocaleTimeString(),
+        status,
+        sql: redactSQL(sql),
+        rowCount,
+      },
+      ...current,
+    ].slice(0, 12));
+  };
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -248,11 +285,58 @@ export function DuckDBExplorer({
     try {
       const executed = await runQuery(endpoint, sql, [], id);
       setResult(executed.query);
+      rememberQuery(id, "succeeded", executed.query.rowCount);
       setSelectedTable(undefined);
       setColumns([]);
       setResultView("data");
     } catch (queryError) {
       setError(queryError instanceof Error ? queryError.message : String(queryError));
+      rememberQuery(id, "failed");
+    } finally {
+      setRunning(false);
+      setActiveQueryID("");
+    }
+  };
+
+  const exploreDuckLake = async (view: DuckLakeExplorerView) => {
+    if (!endpoint || !canExploreHistory) return;
+    const id = crypto.randomUUID();
+    const reviewedSQL = duckLakeExplorerSQL(view);
+    setActiveQueryID(id);
+    setRunning(true);
+    setError("");
+    setSQL(reviewedSQL);
+    try {
+      const executed = await runDuckLakeExplorer(endpoint, view, id);
+      setResult(executed.query);
+      setSelectedTable(undefined);
+      setColumns([]);
+      setResultView("data");
+      if (rememberQueries) {
+        setQueryHistory((current) => [
+          {
+            id,
+            at: new Date().toLocaleTimeString(),
+            status: "succeeded" as const,
+            sql: reviewedSQL,
+            rowCount: executed.query.rowCount,
+          },
+          ...current,
+        ].slice(0, 12));
+      }
+    } catch (queryError) {
+      setError(queryError instanceof Error ? queryError.message : String(queryError));
+      if (rememberQueries) {
+        setQueryHistory((current) => [
+          {
+            id,
+            at: new Date().toLocaleTimeString(),
+            status: "failed" as const,
+            sql: reviewedSQL,
+          },
+          ...current,
+        ].slice(0, 12));
+      }
     } finally {
       setRunning(false);
       setActiveQueryID("");
@@ -447,6 +531,31 @@ export function DuckDBExplorer({
                 <Chip size="small" label={endpoint.accessMode} />
               </Stack>
             )}
+            {canExploreHistory && (
+              <Alert severity="info">
+                DuckLake metadata is available through reviewed, bounded read-only queries.
+                <Stack spacing={1} mt={1}>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<HistoryIcon />}
+                    disabled={loading || running}
+                    onClick={() => void exploreDuckLake("snapshots")}
+                  >
+                    Snapshot history
+                  </Button>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<StorageIcon />}
+                    disabled={loading || running}
+                    onClick={() => void exploreDuckLake("tables")}
+                  >
+                    Table inventory
+                  </Button>
+                </Stack>
+              </Alert>
+            )}
             <Button
               variant="contained"
               startIcon={<CloudUploadIcon />}
@@ -516,7 +625,11 @@ export function DuckDBExplorer({
           />
           <Stack direction="row" spacing={1} justifyContent="space-between" mt={1.5}>
             <Typography variant="body2" color="text.secondary">
-              {activeQueryID ? `Query ${activeQueryID}` : "Read-only endpoint"}
+              {activeQueryID
+                ? `Query ${activeQueryID}`
+                : endpoint?.accessMode === "ReadWrite"
+                  ? "Write-capable endpoint"
+                  : "Read-only endpoint"}
             </Typography>
             <Stack direction="row" spacing={1}>
               {running && (
@@ -539,6 +652,70 @@ export function DuckDBExplorer({
               </Button>
             </Stack>
           </Stack>
+        </Paper>
+
+        <Paper variant="outlined" sx={{ p: 2 }}>
+          <Stack direction={{ xs: "column", sm: "row" }} justifyContent="space-between" gap={1}>
+            <Box>
+              <Typography variant="subtitle1">Session query worksheets</Typography>
+              <Typography variant="body2" color="text.secondary">
+                Off by default. Redacted statements stay in this browser session only and are not
+                authoritative query or audit records.
+              </Typography>
+            </Box>
+            <FormControlLabel
+              control={
+                <Switch
+                  checked={rememberQueries}
+                  onChange={(event) => {
+                    setRememberQueries(event.target.checked);
+                    if (!event.target.checked) setQueryHistory([]);
+                  }}
+                />
+              }
+              label="Remember redacted queries"
+            />
+          </Stack>
+          {rememberQueries && (
+            <Stack spacing={1} mt={1.5}>
+              <Stack direction="row" justifyContent="space-between" alignItems="center">
+                <Typography variant="body2" color="text.secondary">
+                  {queryHistory.length} session worksheet{queryHistory.length === 1 ? "" : "s"}
+                </Typography>
+                <Button
+                  size="small"
+                  disabled={queryHistory.length === 0}
+                  onClick={() => setQueryHistory([])}
+                >
+                  Clear
+                </Button>
+              </Stack>
+              {queryHistory.map((entry) => (
+                <Paper key={entry.id} variant="outlined" sx={{ p: 1.5 }}>
+                  <Stack direction="row" justifyContent="space-between" gap={1}>
+                    <Typography variant="caption">
+                      {entry.at} · {entry.status}
+                      {entry.rowCount === undefined ? "" : ` · ${entry.rowCount} rows`}
+                    </Typography>
+                    <Button size="small" onClick={() => setSQL(entry.sql)}>
+                      Load redacted worksheet
+                    </Button>
+                  </Stack>
+                  <Box
+                    component="pre"
+                    sx={{ m: 0, mt: 1, whiteSpace: "pre-wrap", wordBreak: "break-word" }}
+                  >
+                    {entry.sql}
+                  </Box>
+                </Paper>
+              ))}
+              {queryHistory.length === 0 && (
+                <Typography color="text.secondary" variant="body2">
+                  Run a query to add a redacted worksheet.
+                </Typography>
+              )}
+            </Stack>
+          )}
         </Paper>
 
         {selectedTable && (
