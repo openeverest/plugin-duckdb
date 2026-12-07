@@ -11,7 +11,7 @@ docker.io/duckdb/duckdb@sha256:6f42e04517e2445b525d105dcfd12ef774c30d29f7e124c72
 ```
 
 The image installs the pinned `postgres` and `httpfs` extensions at build
-time. Runtime pods load them from `/opt/duckdb-extensions` before disabling
+time. Runtime pods load them from their non-root home before disabling
 the local filesystem; connector execution does not download extensions at
 query time.
 
