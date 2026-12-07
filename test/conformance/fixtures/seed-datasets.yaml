@@ -1,0 +1,59 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: conformance-seed-datasets
+  namespace: __NAMESPACE__
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      initContainers:
+        - name: seed-postgres
+          image: postgres:17-alpine
+          env:
+            - name: SOURCE_URI
+              valueFrom:
+                secretKeyRef:
+                  name: __POSTGRES_SECRET__
+                  key: uri
+          command:
+            - sh
+            - -ec
+            - |
+              psql "$SOURCE_URI" -v ON_ERROR_STOP=1 <<'SQL'
+              DROP TABLE IF EXISTS public.source_rows;
+              CREATE TABLE public.source_rows (id INTEGER, label TEXT);
+              INSERT INTO public.source_rows VALUES
+                (1, 'alpha'), (2, 'beta'), (3, 'gamma');
+              SQL
+      containers:
+        - name: seed-parquet
+          image: duckdb/duckdb:1.5.6
+          env:
+            - name: PARQUET_URI
+              value: __PARQUET_URI__
+            - name: STORAGE_ENDPOINT
+              value: __STORAGE_ENDPOINT__
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: __STORAGE_SECRET__
+                  key: AWS_ACCESS_KEY_ID
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: __STORAGE_SECRET__
+                  key: AWS_SECRET_ACCESS_KEY
+          command:
+            - sh
+            - -ec
+            - |
+              duckdb -c "INSTALL httpfs; LOAD httpfs;
+                CREATE SECRET (TYPE s3, KEY_ID getenv('AWS_ACCESS_KEY_ID'),
+                  SECRET getenv('AWS_SECRET_ACCESS_KEY'),
+                  ENDPOINT getenv('STORAGE_ENDPOINT'),
+                  URL_STYLE 'path', USE_SSL false);
+                COPY (SELECT * FROM VALUES
+                  (1, 'alpha'), (2, 'beta'), (3, 'gamma')) t(id, label))
+                  TO '$PARQUET_URI' (FORMAT PARQUET, OVERWRITE_OR_IGNORE);"

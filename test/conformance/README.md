@@ -16,7 +16,9 @@ implementation.
 - No token or credential in the configuration or request fixtures.
 
 The PostgreSQL Secret must be in the conformance namespace and contain key
-`uri`. The token is read only from `DUCKDB_CONFORMANCE_TOKEN`. The rotated
+`uri`. `fixtureManifest` must seed exactly three deterministic rows into
+PostgreSQL and Parquet; the supplied Job does this without embedding
+credentials. The token is read only from `DUCKDB_CONFORMANCE_TOKEN`. The rotated
 storage credential is read only from the environment variable named by
 `rotationValueEnv`.
 
@@ -37,6 +39,13 @@ make test-conformance \
   CONFORMANCE_EVIDENCE=conformance-evidence.json
 ```
 
+Validate fixtures without cluster access and gate completed evidence with:
+
+```sh
+make conformance-validate
+make conformance-gate CONFORMANCE_EVIDENCE=conformance-evidence.json
+```
+
 Run one diagnostic journey without weakening release mode:
 
 ```sh
@@ -55,17 +64,18 @@ file is mode `0600` and never records tokens or credential values.
 | Journey | Behavior that must happen | Evidence that remains |
 | --- | --- | --- |
 | `create-and-grant` | OpenEverest accepts the DuckLake Instance, grants authorize the subject, endpoint becomes ready | HTTP 201/200 and ready replica count |
-| `external-python-client` | An ordinary Python process, with no DuckDB SDK, submits a query and reads a row | Python stdout with query ID and answer |
+| `legacy-object-upgrade` | A minimal old endpoint shape remains serviceable after candidate reconciliation | current generation and fresh rollout |
+| `external-python-client` | An ordinary Python process submits a query using the full service DNS address | answer hash plus runtime metric outcome |
 | `read-scaling` | Read-only endpoint reaches the requested replicas and serves a query while ready | ready replica count and successful query |
 | `quota-rejection-retry` | One of two concurrent queries is rejected with 429; retry later succeeds | both HTTP results and retry answer |
-| `imports-and-export` | PostgreSQL and Parquet jobs produce tables; Parquet export can be read | row results from all three behaviors |
+| `imports-and-export` | Seeded PostgreSQL and Parquet jobs produce exact values; export preserves them | exact row count and aggregates |
 | `query-cancellation` | Cancellation of an active query terminates it with conflict | DELETE and query HTTP statuses |
 | `job-restart-idempotency` | Deleting an active runner retries the Job without duplicating committed data | interrupted Pod and row count one |
 | `credential-rotation` | Secret rotation rolls workers and a new query succeeds | old/new observed Secret resource versions |
 | `endpoint-upgrade-controller-restart` | Runtime image rollout and controller Pod restart preserve service | controller Pod count and candidate image |
-| `backup-pitr-restore` | Provider backup and PITR restore reach terminal state and restored data matches | API terminal state and verification rows |
-| `inventory-freshness` | Mutated instance state and current status appear through inventory | current instance and optional metric probe |
-| `maintenance-safety` | Dry-run leaves resource version unchanged; rejected destructive action leaves UID intact | dry-run and destructive operation results |
+| `backup-pitr-restore` | Backup completes, primary gets a sentinel, and a separate restored target lacks it | terminal state and restored-target aggregates |
+| `inventory-freshness` | Mutated state appears through inventory and a named provider metric changes | instance presence and metric change |
+| `maintenance-safety` | Dry-run is immutable and a real DELETE of an isolated probe is rejected | resource version, HTTP status, and preserved UID |
 
 ## Failure triage
 

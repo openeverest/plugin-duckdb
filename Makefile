@@ -34,6 +34,15 @@ test-conformance: ## Run the DuckDB/DuckLake release conformance suite against a
 	go run ./test/conformance -config "$(CONFORMANCE_CONFIG)" \
 		-evidence "$${CONFORMANCE_EVIDENCE:-conformance-evidence.json}"
 
+.PHONY: conformance-validate
+conformance-validate: ## Validate the portable fixture/config contract without a cluster.
+	go run ./test/conformance -validate-only -config test/conformance/config.example.json
+
+.PHONY: conformance-gate
+conformance-gate: ## Require complete release evidence from all journeys.
+	@test -n "$(CONFORMANCE_EVIDENCE)" || (echo "CONFORMANCE_EVIDENCE is required"; exit 1)
+	go run ./test/conformance -check-evidence "$(CONFORMANCE_EVIDENCE)"
+
 .PHONY: lint
 lint: ## Run vet, generated frontend type checks, and Helm lint.
 	go vet ./...

@@ -6,6 +6,7 @@ This matrix is the release contract for the six DuckDB/DuckLake epic lanes. A
 | Journey | Client/API lane | Quota lane | Scaling lane | Data movement lane | UI/analyst lane | DuckLake operations lane | Minimum contract |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Create and grant | required | — | — | — | required | required | OpenEverest create + plugin entitlement + ready endpoint |
+| Legacy endpoint upgrade | required | — | required | — | — | — | Minimal old object reconciles with current generation and fresh Pods |
 | Python client query | required | — | required | — | — | required | stock client, bearer query, real result |
 | Read-only scale | required | — | required | — | — | — | requested replicas ready and queryable |
 | Quota/retry | required | required | — | — | — | — | deterministic 429 then successful retry |
@@ -39,3 +40,7 @@ Supported API pairs:
 
 The test configuration is the compatibility adapter. Product code is never
 detected by a string/branch constant.
+
+Endpoint readiness is accepted only when replicas, `observedGeneration`, and
+the `Ready=True` condition match the current object generation. Rollouts must
+also replace every affected Pod UID.

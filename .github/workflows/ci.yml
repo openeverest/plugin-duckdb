@@ -27,6 +27,7 @@ jobs:
       - run: git diff --exit-code
       - run: npm ci
       - run: make test
+      - run: make conformance-validate
       - run: make lint
       - run: make build
       - run: make helm-template

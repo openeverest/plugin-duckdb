@@ -6,6 +6,9 @@
   "instance": "lakehouse",
   "subject": "analyst@example.test",
   "instanceManifest": "fixtures/instance.json",
+  "legacyEndpointManifest": "fixtures/legacy-endpoint.json",
+  "legacyEndpointName": "lakehouse-legacy",
+  "fixtureManifest": "fixtures/seed-datasets.yaml",
   "endpointName": "lakehouse-read",
   "endpointReplicas": 3,
   "queryTimeout": "30s",
@@ -13,6 +16,8 @@
   "postgresSecret": "source-postgres",
   "parquetURI": "https://example.invalid/conformance/source.parquet",
   "exportURI": "s3://conformance-exports/lakehouse/result.parquet",
+  "storageSecret": "conformance-storage-credentials",
+  "storageEndpoint": "object-storage:8333",
   "rotationSecret": "lakehouse-connection",
   "rotationKey": "storageSecretAccessKey",
   "rotationValueEnv": "DUCKDB_CONFORMANCE_ROTATED_CREDENTIAL",
@@ -37,29 +42,32 @@
     "wantStatus": [201],
     "pollPath": "/clusters/main/namespaces/conformance/restores/conformance-pitr",
     "pollUntil": {"status": {"phase": "Completed"}},
-    "verifyQuery": "SELECT count(*) AS n FROM main.from_parquet",
-    "expectedRows": [{"n": 2}]
+    "verifyQuery": "SELECT count(*) AS n, sum(id) AS id_sum FROM lake.from_parquet",
+    "expectedRows": [{"n": 3, "id_sum": 6}]
   },
+  "restoredInstance": "lakehouse-restored",
+  "restoredEndpoint": "lakehouse-restored-read",
   "inventoryPatch": "fixtures/inventory-patch.json",
-  "inventoryWantField": "inventory",
+  "inventoryWantField": "conformance.openeverest.io/inventory",
   "inventoryWantValue": "fresh",
-  "inventoryMetricProbe": {
-    "target": "plugin",
-    "method": "GET",
-    "path": "/metrics",
-    "wantStatus": [200]
+  "providerMetrics": {
+    "namespace": "everest-system",
+    "service": "provider-ducklake",
+    "port": "metrics",
+    "metric": "ducklake_instance_last_verified_unix"
   },
+  "maintenanceManifest": "fixtures/maintenance-instance.json",
   "maintenanceDryRun": {
     "target": "everest",
     "method": "PATCH",
-    "path": "/clusters/main/namespaces/conformance/instances/lakehouse?dryRun=All",
+    "path": "/clusters/main/namespaces/conformance/instances/lakehouse-maintenance-probe?dryRun=All",
     "bodyFile": "fixtures/maintenance.json",
     "wantStatus": [200]
   },
   "maintenanceDestructive": {
     "target": "everest",
     "method": "DELETE",
-    "path": "/clusters/main/namespaces/conformance/instances/lakehouse?dryRun=All",
+    "path": "/clusters/main/namespaces/conformance/instances/lakehouse-maintenance-probe",
     "wantStatus": [422, 409]
   }
 }

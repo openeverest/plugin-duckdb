@@ -32,12 +32,14 @@
 ## Evidence and sign-off
 
 - [ ] `conformance-evidence.json` has `passed: true`.
-- [ ] All 12 named journeys have at least one `checks` entry.
+- [ ] All 13 named journeys have at least one `checks` entry.
 - [ ] Evidence includes no token, password, URI credential, cloud identifier,
       or response body containing connection data.
 - [ ] An old release can create/read its original DuckLake and endpoint objects
       after the candidate upgrade.
 - [ ] Release notes link the compatibility matrix and the command above.
+- [ ] `.github/workflows/release-conformance.yml` completed and the gate
+      accepted the uploaded evidence.
 - [ ] A failure was reproduced by mutating at least one behavior in each new
       implementation branch's focused unit or integration test.
 

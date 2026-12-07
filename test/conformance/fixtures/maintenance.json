@@ -1,9 +1,7 @@
 {
   "spec": {
-    "parameters": {
-      "maintenance": {
-        "dryRun": true
-      }
+    "maintenance": {
+      "autoApproveUpTo": "NonDisruptive"
     }
   }
 }
