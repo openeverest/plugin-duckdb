@@ -46,6 +46,7 @@ The endpoint runtime exposes:
 
 - `GET /healthz` — process liveness;
 - `GET /readyz` — readiness after the DuckDB version check;
+- `GET /metrics` — bounded-cardinality Prometheus runtime metrics;
 - `GET /api/v1/info` — non-secret endpoint, runtime, and access-mode metadata;
 - `POST /api/v1/query` — authenticated, bounded query execution;
 - `GET /api/v1/queries/{id}` — query status and retained result;
@@ -60,6 +61,25 @@ The gateway adds a random response marker and reads only that bounded command
 result. The server enforces row and encoded-byte limits, while DuckDB is
 configured with explicit memory and temporary-directory limits. Client or
 explicit cancellation terminates and recreates the DuckDB session.
+
+## Observability
+
+The runtime exposes query counts by fixed outcome (`succeeded`, `failed`,
+`timed_out`, `canceled`, and `rejected`), active queries, duration, returned
+rows, and response bytes. Labels never include SQL, parameters, query IDs,
+endpoint names, or Secret-derived values.
+
+For endpoints created with an OpenEverest lakehouse label, the controller also
+reconciles an optional Prometheus Operator `PodMonitor`. If the `PodMonitor` CRD
+is unavailable, endpoint reconciliation continues without it. The monitor is
+owned by the endpoint and scoped to its runtime pods.
+
+The plugin backend records redacted OpenEverest lifecycle events for interactive
+query submission, completion, rejection, failure, and cancellation. Job phase
+changes are recorded by the controller. Notes contain actor attribution,
+endpoint/Instance identity, a truncated SQL fingerprint, timing, row count, or
+an error code; they never contain SQL text, parameters, result data, tokens, or
+provider/source Secrets.
 
 The controller creates an endpoint-owned query token Secret. The runtime mounts
 the token and requires a matching bearer token for every query. The connection
