@@ -17,9 +17,10 @@ spec:
     bundlePath: /main.js
     extensionPoints:
       - type: route
-        label: DuckDB
+        label: DuckDB Explorer
       - type: sidebarItem
-        label: DuckDB
+        label: DuckDB Explorer
+        icon: /icon.svg
       - type: clusterDetailTab
         label: DuckDB Explorer
         path: duckdb-explorer
