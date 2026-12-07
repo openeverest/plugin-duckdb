@@ -146,9 +146,13 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 	}
 	startedAt := time.Now()
 	s.config.Metrics.started()
+	outcome := "failed"
+	resultRows, resultBytes := 0, 0
+	defer func() {
+		s.config.Metrics.finished(outcome, time.Since(startedAt), resultRows, resultBytes)
+	}()
 	result, err := s.config.Executor.Execute(ctx, request)
 	if err != nil {
-		outcome := "failed"
 		switch {
 		case errors.Is(err, ErrCanceled):
 			if r.Context().Err() != nil {
@@ -184,7 +188,6 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 			s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
 			writeQueryError(w, http.StatusInternalServerError, queryID, queryErr)
 		}
-		s.config.Metrics.finished(outcome, time.Since(startedAt), 0, 0)
 		return
 	}
 	if int64(len(result.Rows)) > s.config.MaxRows {
@@ -195,21 +198,22 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 	result.QueryID = queryID
 	encoded, err := json.Marshal(result)
 	if err != nil {
-		s.config.Metrics.finished("failed", time.Since(startedAt), 0, 0)
 		queryErr := &errorBody{Code: "query_failed", Message: "query result could not be encoded"}
 		s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
 		writeQueryError(w, http.StatusInternalServerError, queryID, queryErr)
 		return
 	}
 	if int64(len(encoded)) > s.config.MaxResultBytes {
-		s.config.Metrics.finished("failed", time.Since(startedAt), 0, len(encoded))
+		resultBytes = len(encoded)
 		queryErr := &errorBody{Code: "result_too_large", Message: "query result exceeds the configured byte limit"}
 		s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
 		writeQueryError(w, http.StatusUnprocessableEntity, queryID, queryErr)
 		return
 	}
 	s.queries.finish(queryID, QueryStateSucceeded, &result, nil)
-	s.config.Metrics.finished("succeeded", time.Since(startedAt), result.RowCount, len(encoded))
+	outcome = "succeeded"
+	resultRows = result.RowCount
+	resultBytes = len(encoded)
 	writeJSON(w, http.StatusOK, result)
 }
 
