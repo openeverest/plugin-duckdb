@@ -41,6 +41,9 @@ func TestJobReconcilerCreatesOneShotRunner(t *testing.T) {
 		env["DUCKDB_JOB_IDEMPOTENCY_KEY"] != oneShotJobName(job) {
 		t.Fatalf("job env = %#v", env)
 	}
+	if runEnv(container.Env, "DUCKDB_JOB_RUN").ValueFrom != nil {
+		t.Fatal("one-shot job idempotency was suffixed with the Kubernetes Job name")
+	}
 	if run.Spec.Template.Spec.Volumes[0].Secret == nil ||
 		run.Spec.Template.Spec.Volumes[0].Secret.SecretName != endpoint.Status.QuerySecretRef.Name {
 		t.Fatalf("job auth volume = %#v", run.Spec.Template.Spec.Volumes)
@@ -77,6 +80,10 @@ func TestJobReconcilerCreatesScheduledForbidConcurrentCronJob(t *testing.T) {
 	}
 	if cronJob.Spec.JobTemplate.Labels[jobLabel] != job.Name {
 		t.Fatalf("cron job labels = %#v", cronJob.Spec.JobTemplate.Labels)
+	}
+	if runEnv(cronJob.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Env,
+		"DUCKDB_JOB_RUN").ValueFrom == nil {
+		t.Fatal("scheduled job run identity is not available to the runner")
 	}
 }
 
@@ -243,4 +250,13 @@ func envMap(values []corev1.EnvVar) map[string]string {
 		result[value.Name] = value.Value
 	}
 	return result
+}
+
+func runEnv(values []corev1.EnvVar, name string) corev1.EnvVar {
+	for _, value := range values {
+		if value.Name == name {
+			return value
+		}
+	}
+	return corev1.EnvVar{}
 }

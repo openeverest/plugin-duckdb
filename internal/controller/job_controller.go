@@ -405,6 +405,14 @@ func configureRunJob(
 	run.Spec.Template.ObjectMeta.Labels = mergeStringMap(run.Spec.Template.ObjectMeta.Labels, labels)
 	run.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyNever
 	run.Spec.Template.Spec.ServiceAccountName = job.Spec.ServiceAccountName
+	jobRun := corev1.EnvVar{Name: "DUCKDB_JOB_RUN"}
+	if job.Spec.Schedule != "" {
+		jobRun.ValueFrom = &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{
+				FieldPath: "metadata.labels['batch.kubernetes.io/job-name']",
+			},
+		}
+	}
 	run.Spec.Template.Spec.Containers = []corev1.Container{{
 		Name:            "job-runner",
 		Image:           image,
@@ -418,11 +426,7 @@ func configureRunJob(
 			{Name: "DUCKDB_JOB_CONNECTOR", Value: connector},
 			{Name: "DUCKDB_JOB_IDEMPOTENCY_KEY", Value: idempotency},
 			{Name: "DUCKDB_JOB_TIMEOUT", Value: timeout.String()},
-			{Name: "DUCKDB_JOB_RUN", ValueFrom: &corev1.EnvVarSource{
-				FieldRef: &corev1.ObjectFieldSelector{
-					FieldPath: "metadata.labels['batch.kubernetes.io/job-name']",
-				},
-			}},
+			jobRun,
 		},
 		Resources: job.Spec.Resources,
 		SecurityContext: &corev1.SecurityContext{
