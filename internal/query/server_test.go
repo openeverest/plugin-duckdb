@@ -44,6 +44,17 @@ func TestQueryHandlerAuthenticationAndSuccess(t *testing.T) {
 	if !strings.Contains(response.Body.String(), `"answer":42`) {
 		t.Fatalf("response = %s", response.Body.String())
 	}
+	var result Result
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.QueryID == "" {
+		t.Fatal("query id is empty")
+	}
+	status := performMethod(handler, http.MethodGet, "/api/v1/queries/"+result.QueryID, "secret", "")
+	if status.Code != http.StatusOK || !strings.Contains(status.Body.String(), `"state":"succeeded"`) {
+		t.Fatalf("status = %d, body = %s", status.Code, status.Body.String())
+	}
 }
 
 func TestQueryHandlerRejectsInvalidBodies(t *testing.T) {
@@ -78,10 +89,11 @@ func TestQueryHandlerEnforcesTimeoutAndCancellation(t *testing.T) {
 			<-ctx.Done()
 			return Result{}, ErrCanceled
 		}),
-		Token:         "secret",
-		Timeout:       10 * time.Millisecond,
-		MaxRows:       10,
-		MaxConcurrent: 1,
+		Token:          "secret",
+		Timeout:        10 * time.Millisecond,
+		MaxRows:        10,
+		MaxResultBytes: 1024,
+		MaxConcurrent:  1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -102,10 +114,11 @@ func TestQueryHandlerBoundsRowsAndConcurrency(t *testing.T) {
 			<-releaseQuery
 			return Result{Rows: []map[string]any{{"n": 1}, {"n": 2}}, RowCount: 2}, nil
 		}),
-		Token:         "secret",
-		Timeout:       time.Second,
-		MaxRows:       1,
-		MaxConcurrent: 1,
+		Token:          "secret",
+		Timeout:        time.Second,
+		MaxRows:        1,
+		MaxResultBytes: 1024,
+		MaxConcurrent:  1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -134,14 +147,124 @@ func TestQueryHandlerBoundsRowsAndConcurrency(t *testing.T) {
 	}
 }
 
+func TestQueryHandlerReportsAndCancelsActiveQuery(t *testing.T) {
+	started := make(chan struct{})
+	handler, err := NewHandler(ServerConfig{
+		Executor: executorFunc(func(ctx context.Context, _ Request) (Result, error) {
+			close(started)
+			<-ctx.Done()
+			return Result{}, ErrCanceled
+		}),
+		Token:          "secret",
+		Timeout:        time.Second,
+		MaxRows:        10,
+		MaxResultBytes: 1024,
+		MaxConcurrent:  1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	queryDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		queryDone <- performRequest(handler, "secret", `{"id":"cancel-me","sql":"SELECT sleep(1)"}`)
+	}()
+	<-started
+
+	running := performMethod(
+		handler, http.MethodGet, "/api/v1/queries/cancel-me", "secret", "")
+	if running.Code != http.StatusOK || !strings.Contains(running.Body.String(), `"state":"running"`) {
+		t.Fatalf("running status = %d, body = %s", running.Code, running.Body.String())
+	}
+	canceled := performMethod(
+		handler, http.MethodDelete, "/api/v1/queries/cancel-me", "secret", "")
+	if canceled.Code != http.StatusAccepted {
+		t.Fatalf("cancel status = %d, body = %s", canceled.Code, canceled.Body.String())
+	}
+	response := <-queryDone
+	if response.Code != http.StatusConflict ||
+		!strings.Contains(response.Body.String(), `"code":"query_canceled"`) {
+		t.Fatalf("query status = %d, body = %s", response.Code, response.Body.String())
+	}
+	finished := performMethod(
+		handler, http.MethodGet, "/api/v1/queries/cancel-me", "secret", "")
+	if finished.Code != http.StatusOK || !strings.Contains(finished.Body.String(), `"state":"canceled"`) {
+		t.Fatalf("finished status = %d, body = %s", finished.Code, finished.Body.String())
+	}
+}
+
+func TestQueryHandlerRejectsDuplicateAndInvalidQueryIDs(t *testing.T) {
+	started := make(chan struct{})
+	releaseQuery := make(chan struct{})
+	handler, err := NewHandler(ServerConfig{
+		Executor: executorFunc(func(context.Context, Request) (Result, error) {
+			close(started)
+			<-releaseQuery
+			return Result{}, nil
+		}),
+		Token:          "secret",
+		Timeout:        time.Second,
+		MaxRows:        10,
+		MaxResultBytes: 1024,
+		MaxConcurrent:  2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		firstDone <- performRequest(handler, "secret", `{"id":"same","sql":"SELECT 1"}`)
+	}()
+	<-started
+	duplicate := performRequest(handler, "secret", `{"id":"same","sql":"SELECT 2"}`)
+	if duplicate.Code != http.StatusConflict {
+		t.Fatalf("duplicate status = %d, body = %s", duplicate.Code, duplicate.Body.String())
+	}
+	invalid := performRequest(handler, "secret", `{"id":"bad id","sql":"SELECT 1"}`)
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("invalid id status = %d, body = %s", invalid.Code, invalid.Body.String())
+	}
+	close(releaseQuery)
+	<-firstDone
+}
+
+func TestQueryHandlerEnforcesResultByteLimit(t *testing.T) {
+	handler, err := NewHandler(ServerConfig{
+		Executor: executorFunc(func(context.Context, Request) (Result, error) {
+			return Result{
+				Columns: []string{"value"},
+				Rows:    []map[string]any{{"value": strings.Repeat("x", 256)}},
+			}, nil
+		}),
+		Token:          "secret",
+		Timeout:        time.Second,
+		MaxRows:        10,
+		MaxResultBytes: 128,
+		MaxConcurrent:  1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := performRequest(handler, "secret", `{"id":"large","sql":"SELECT 1"}`)
+	if response.Code != http.StatusUnprocessableEntity ||
+		!strings.Contains(response.Body.String(), `"code":"result_too_large"`) {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+	status := performMethod(handler, http.MethodGet, "/api/v1/queries/large", "secret", "")
+	if status.Code != http.StatusOK || !strings.Contains(status.Body.String(), `"state":"failed"`) {
+		t.Fatalf("status = %d, body = %s", status.Code, status.Body.String())
+	}
+}
+
 func testHandler(t *testing.T, executor Executor) http.Handler {
 	t.Helper()
 	handler, err := NewHandler(ServerConfig{
-		Executor:      executor,
-		Token:         "secret",
-		Timeout:       time.Second,
-		MaxRows:       100,
-		MaxConcurrent: 2,
+		Executor:       executor,
+		Token:          "secret",
+		Timeout:        time.Second,
+		MaxRows:        100,
+		MaxResultBytes: 1024 * 1024,
+		MaxConcurrent:  2,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +273,14 @@ func testHandler(t *testing.T, executor Executor) http.Handler {
 }
 
 func performRequest(handler http.Handler, token, body string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/query", strings.NewReader(body))
+	return performMethod(handler, http.MethodPost, "/api/v1/query", token, body)
+}
+
+func performMethod(
+	handler http.Handler,
+	method, path, token, body string,
+) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}

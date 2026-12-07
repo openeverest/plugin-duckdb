@@ -11,6 +11,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -108,6 +109,9 @@ func (r *EndpointReconciler) reconcileWorkloads(
 				{Name: "DUCKDB_ACCESS_MODE", Value: string(runtime.Access)},
 				{Name: "DUCKDB_QUERY_TIMEOUT", Value: runtime.Timeout},
 				{Name: "DUCKDB_MAX_RESULT_ROWS", Value: strconv.FormatInt(runtime.MaxRows, 10)},
+				{Name: "DUCKDB_MAX_RESULT_BYTES", Value: strconv.FormatInt(runtime.MaxResultBytes, 10)},
+				{Name: "DUCKDB_MAX_MEMORY_BYTES", Value: strconv.FormatInt(runtime.MaxMemoryBytes, 10)},
+				{Name: "DUCKDB_MAX_SPILL_BYTES", Value: strconv.FormatInt(runtime.MaxSpillBytes, 10)},
 				{Name: "DUCKDB_MAX_CONCURRENT", Value: strconv.FormatInt(int64(runtime.MaxQueries), 10)},
 				{Name: "DUCKDB_STARTUP_SQL", Value: runtime.StartupSQL},
 				{Name: "DUCKDB_CONNECTION_PATH", Value: connectionMountPath},
@@ -156,7 +160,9 @@ func (r *EndpointReconciler) reconcileWorkloads(
 					},
 				},
 			},
-			{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
+				SizeLimit: resource.NewQuantity(runtime.MaxSpillBytes, resource.BinarySI),
+			}}},
 		}
 		return nil
 	})

@@ -18,6 +18,9 @@ type Config struct {
 	Access          duckdbv1alpha1.AccessMode
 	Timeout         string
 	MaxRows         int64
+	MaxResultBytes  int64
+	MaxMemoryBytes  int64
+	MaxSpillBytes   int64
 	MaxQueries      int32
 	StartupSQL      string
 	SecretMountName string
@@ -69,9 +72,25 @@ func Resolve(
 	if maxRows == 0 {
 		maxRows = 1000
 	}
+	maxResultBytes := endpoint.Spec.Query.MaxResultBytes
+	if maxResultBytes == 0 {
+		maxResultBytes = 4 * 1024 * 1024
+	}
+	maxMemoryBytes := endpoint.Spec.Query.MaxMemoryBytes
+	if maxMemoryBytes == 0 {
+		maxMemoryBytes = 512 * 1024 * 1024
+	}
+	maxSpillBytes := endpoint.Spec.Query.MaxSpillBytes
+	if maxSpillBytes == 0 {
+		maxSpillBytes = 4 * 1024 * 1024 * 1024
+	}
 	maxQueries := endpoint.Spec.Query.MaxConcurrent
 	if maxQueries == 0 {
 		maxQueries = 4
+	}
+	secretRevision := resolved.SecretResourceVersion
+	if resolved.Revision != "" {
+		secretRevision = resolved.Revision + "@" + secretRevision
 	}
 
 	return Config{
@@ -80,9 +99,12 @@ func Resolve(
 		Access:          access,
 		Timeout:         timeout,
 		MaxRows:         maxRows,
+		MaxResultBytes:  maxResultBytes,
+		MaxMemoryBytes:  maxMemoryBytes,
+		MaxSpillBytes:   maxSpillBytes,
 		MaxQueries:      maxQueries,
 		StartupSQL:      resolved.Startup.SQL,
 		SecretMountName: resolved.SecretMount.Name,
-		SecretRevision:  resolved.SecretResourceVersion,
+		SecretRevision:  secretRevision,
 	}, nil
 }

@@ -20,7 +20,8 @@ type DuckDBEndpointSpec struct {
 	// Target selects a connection adapter and its referenced contract.
 	Target TargetReference `json:"target"`
 
-	// AccessMode defaults to ReadOnly.
+	// AccessMode defaults to ReadOnly. ReadWrite is a single-writer mode:
+	// plugin-managed endpoints acquire a target-wide Lease and run one replica.
 	// +kubebuilder:default=ReadOnly
 	// +kubebuilder:validation:Enum=ReadOnly;ReadWrite
 	AccessMode AccessMode `json:"accessMode,omitempty"`
@@ -46,8 +47,8 @@ type DuckDBEndpointSpec struct {
 }
 
 type TargetReference struct {
-	// Adapter identifies how the connection Secret is interpreted. The core
-	// currently supports the generic adapter.
+	// Adapter identifies how the connection Secret is interpreted. Supported
+	// adapters are generic and ducklake.
 	// +kubebuilder:default=generic
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
@@ -83,6 +84,24 @@ type QueryLimits struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=1000000
 	MaxResultRows int64 `json:"maxResultRows,omitempty"`
+
+	// MaxResultBytes bounds the encoded JSON result returned to a client.
+	// +kubebuilder:default=4194304
+	// +kubebuilder:validation:Minimum=1024
+	// +kubebuilder:validation:Maximum=8388608
+	MaxResultBytes int64 `json:"maxResultBytes,omitempty"`
+
+	// MaxMemoryBytes bounds the DuckDB process memory used by queries.
+	// +kubebuilder:default=536870912
+	// +kubebuilder:validation:Minimum=1048576
+	// +kubebuilder:validation:Maximum=68719476736
+	MaxMemoryBytes int64 `json:"maxMemoryBytes,omitempty"`
+
+	// MaxSpillBytes bounds DuckDB temp/spill storage for one endpoint replica.
+	// +kubebuilder:default=4294967296
+	// +kubebuilder:validation:Minimum=1048576
+	// +kubebuilder:validation:Maximum=107374182400
+	MaxSpillBytes int64 `json:"maxSpillBytes,omitempty"`
 
 	// MaxConcurrent is the per-replica in-flight query bound.
 	// +kubebuilder:default=4
@@ -149,6 +168,10 @@ type DuckDBEndpointStatus struct {
 
 	// Endpoint is the internal address once a workload exists.
 	Endpoint string `json:"endpoint,omitempty"`
+
+	// QuerySecretRef names the endpoint-owned Secret containing the query token.
+	// The backend uses the reference instead of inferring controller naming.
+	QuerySecretRef *corev1.LocalObjectReference `json:"querySecretRef,omitempty"`
 
 	// ReadyReplicas mirrors the managed endpoint rollout.
 	ReadyReplicas int32 `json:"readyReplicas,omitempty"`

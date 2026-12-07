@@ -19,12 +19,12 @@ import (
 )
 
 const (
-	maxErrorLength     = 4096
-	maxDuckDBOutput    = 8 * 1024 * 1024
-	markerColumn       = "__plugin_duckdb_marker__"
-	runtimeLockdownSQL = "SET disabled_filesystems = 'LocalFileSystem';\n" +
-		"SET allow_persistent_secrets = false;\n" +
+	maxErrorLength           = 4096
+	maxDuckDBOutput          = 8 * 1024 * 1024
+	markerColumn             = "__plugin_duckdb_marker__"
+	runtimeSecretLockdownSQL = "SET allow_persistent_secrets = false;\n" +
 		"SET allow_unredacted_secrets = false;"
+	runtimeFilesystemLockdownSQL = "SET disabled_filesystems = 'LocalFileSystem';"
 )
 
 var (
@@ -33,11 +33,13 @@ var (
 )
 
 type Request struct {
+	ID         string `json:"id,omitempty"`
 	SQL        string `json:"sql"`
 	Parameters []any  `json:"parameters,omitempty"`
 }
 
 type Result struct {
+	QueryID   string           `json:"queryId"`
 	Columns   []string         `json:"columns"`
 	Rows      []map[string]any `json:"rows"`
 	RowCount  int              `json:"rowCount"`
@@ -49,10 +51,12 @@ type Executor interface {
 }
 
 type RunnerConfig struct {
-	DuckDBPath    string
-	StartupSQL    string
-	ReadOnly      bool
-	MaxResultRows int64
+	DuckDBPath     string
+	StartupSQL     string
+	ReadOnly       bool
+	MaxResultRows  int64
+	MaxMemoryBytes int64
+	MaxSpillBytes  int64
 }
 
 type Runner struct {
@@ -89,6 +93,12 @@ func NewRunner(config RunnerConfig) (*Runner, error) {
 	if config.MaxResultRows <= 0 {
 		return nil, fmt.Errorf("max result rows must be positive")
 	}
+	if config.MaxMemoryBytes <= 0 {
+		return nil, fmt.Errorf("max memory bytes must be positive")
+	}
+	if config.MaxSpillBytes <= 0 {
+		return nil, fmt.Errorf("max spill bytes must be positive")
+	}
 	runner := &Runner{config: config}
 	if err := runner.restart(); err != nil {
 		return nil, err
@@ -119,24 +129,33 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 	}
 	execute += ";"
 
-	transaction := "BEGIN TRANSACTION"
-	if r.config.ReadOnly {
-		transaction += " READ ONLY"
-	}
-	script := strings.Join([]string{
-		transaction + ";",
-		"PREPARE plugin_query AS SELECT * FROM (" + request.SQL + ") AS plugin_result LIMIT " +
-			strconv.FormatInt(r.config.MaxResultRows+1, 10) + ";",
-		execute,
-		"DEALLOCATE PREPARE plugin_query;",
-		"ROLLBACK;",
-	}, "\n")
+	script := queryScript(request.SQL, execute, r.config.ReadOnly, r.config.MaxResultRows)
 
 	lines, err := r.run(ctx, script)
 	if err != nil {
 		return Result{}, err
 	}
 	return decodeResult(lines, int(r.config.MaxResultRows))
+}
+
+func queryScript(sql, execute string, readOnly bool, maxRows int64) string {
+	if !readOnly {
+		return strings.Join([]string{
+			"BEGIN TRANSACTION;",
+			"PREPARE plugin_query AS " + sql + ";",
+			execute,
+			"DEALLOCATE PREPARE plugin_query;",
+			"COMMIT;",
+		}, "\n")
+	}
+	return strings.Join([]string{
+		"BEGIN TRANSACTION READ ONLY;",
+		"PREPARE plugin_query AS SELECT * FROM (" + sql + ") AS plugin_result LIMIT " +
+			strconv.FormatInt(maxRows+1, 10) + ";",
+		execute,
+		"DEALLOCATE PREPARE plugin_query;",
+		"ROLLBACK;",
+	}, "\n")
 }
 
 func (r *Runner) Close() error {
@@ -161,17 +180,12 @@ func (r *Runner) restartLocked() error {
 	}
 	r.process = process
 
-	startup := strings.TrimSpace(r.config.StartupSQL)
-	if startup != "" {
-		startup = ensureStatement(startup) + "\n" + runtimeLockdownSQL
-	} else {
-		startup = runtimeLockdownSQL
-	}
+	startup := startupSQL(r.config)
 	lines, err := r.runProcess(context.Background(), process, startup)
 	if err == nil {
 		for _, line := range lines {
-			if isDuckDBError(line) {
-				err = errors.New("DuckDB reported a startup error")
+			if category := duckDBErrorCategory(line); category != "" {
+				err = fmt.Errorf("DuckDB reported a startup %s: %s", category, sanitizeDuckDBError(line))
 				break
 			}
 		}
@@ -181,6 +195,15 @@ func (r *Runner) restartLocked() error {
 	}
 	_ = r.stopLocked()
 	return fmt.Errorf("initialize DuckDB session: %w", err)
+}
+
+func startupSQL(config RunnerConfig) string {
+	startup := resourceLimitSQL(config.MaxMemoryBytes, config.MaxSpillBytes) +
+		"\n" + runtimeSecretLockdownSQL
+	if adapterStartup := strings.TrimSpace(config.StartupSQL); adapterStartup != "" {
+		startup += "\n" + ensureStatement(adapterStartup)
+	}
+	return startup + "\n" + runtimeFilesystemLockdownSQL
 }
 
 func (r *Runner) run(ctx context.Context, script string) ([]string, error) {
@@ -439,7 +462,22 @@ func ensureStatement(script string) string {
 	return script
 }
 
+func resourceLimitSQL(maxMemoryBytes, maxSpillBytes int64) string {
+	return fmt.Sprintf(
+		"SET extension_directory = '/tmp/duckdb-extensions';\n"+
+			"SET temp_directory = '/tmp/duckdb-temp';\n"+
+			"SET memory_limit = '%dB';\n"+
+			"SET max_temp_directory_size = '%dB';",
+		maxMemoryBytes,
+		maxSpillBytes,
+	)
+}
+
 func isDuckDBError(line string) bool {
+	return duckDBErrorCategory(line) != ""
+}
+
+func duckDBErrorCategory(line string) string {
 	for _, prefix := range []string{
 		"Binder Error:",
 		"Catalog Error:",
@@ -451,8 +489,37 @@ func isDuckDBError(line string) bool {
 		"TransactionContext Error:",
 	} {
 		if strings.HasPrefix(strings.TrimSpace(line), prefix) {
-			return true
+			return strings.TrimSuffix(prefix, ":")
 		}
 	}
-	return false
+	return ""
+}
+
+func sanitizeDuckDBError(line string) string {
+	line = strings.TrimSpace(line)
+	var result strings.Builder
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		current := line[i]
+		if quote == 0 && (current == '\'' || current == '"') {
+			quote = current
+			result.WriteString("<redacted>")
+			continue
+		}
+		if quote != 0 {
+			if current == quote {
+				if i+1 < len(line) && line[i+1] == quote {
+					i++
+					continue
+				}
+				quote = 0
+			}
+			continue
+		}
+		result.WriteByte(current)
+	}
+	if result.Len() > 512 {
+		return result.String()[:512] + "..."
+	}
+	return result.String()
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -33,6 +35,8 @@ const (
 	reasonSecretNotFound      = "ConnectionSecretNotFound"
 	reasonUnsupportedAdapter  = "UnsupportedAdapter"
 	reasonUnsupportedRuntime  = "UnsupportedRuntime"
+	reasonInvalidWriterPolicy = "InvalidWriterPolicy"
+	reasonWriterLeaseHeld     = "WriterLeaseHeld"
 	reasonWorkloadReady       = "WorkloadReady"
 	reasonWorkloadProgressing = "WorkloadProgressing"
 	connectionSecretIndex     = ".spec.target.connectionSecretRef.name"
@@ -52,6 +56,7 @@ type EndpointReconciler struct {
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
 
 func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
@@ -60,6 +65,16 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	original := endpoint.DeepCopy()
+	if !endpoint.DeletionTimestamp.IsZero() && controllerutil.ContainsFinalizer(endpoint, writerFinalizer) {
+		waiting, err := r.drainWriterEndpoint(ctx, endpoint)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if waiting {
+			return ctrl.Result{RequeueAfter: 3 * time.Second}, nil
+		}
+		return ctrl.Result{}, nil
+	}
 
 	adapters := r.Adapters
 	if adapters == nil {
@@ -70,8 +85,10 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		if adapter == "" {
 			adapter = connection.DefaultAdapter
 		}
-		r.recordFailure(endpoint, reasonUnsupportedAdapter, fmt.Sprintf("adapter %q is not available", adapter))
-		if err := r.deleteManagedWorkloads(ctx, endpoint); err != nil {
+		message := fmt.Sprintf("adapter %q is not available", adapter)
+		if err := r.rejectTargetChange(
+			ctx, endpoint, original, reasonUnsupportedAdapter, message,
+		); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, r.statusPatch(ctx, original, endpoint)
@@ -82,8 +99,10 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	err := r.Get(ctx, types.NamespacedName{Namespace: endpoint.Namespace, Name: secretName}, secret)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			r.recordFailure(endpoint, reasonSecretNotFound, fmt.Sprintf("connection Secret %q was not found", secretName))
-			if err := r.deleteManagedWorkloads(ctx, endpoint); err != nil {
+			message := fmt.Sprintf("connection Secret %q was not found", secretName)
+			if err := r.rejectTargetChange(
+				ctx, endpoint, original, reasonSecretNotFound, message,
+			); err != nil {
 				return ctrl.Result{}, err
 			}
 			return ctrl.Result{RequeueAfter: 30 * time.Second}, r.statusPatch(ctx, original, endpoint)
@@ -98,9 +117,10 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		if errors.As(err, &unknownAdapter) {
 			reason = reasonUnsupportedAdapter
 		}
-		r.recordFailure(endpoint, reason, err.Error())
-		if deleteErr := r.deleteManagedWorkloads(ctx, endpoint); deleteErr != nil {
-			return ctrl.Result{}, deleteErr
+		if rejectErr := r.rejectTargetChange(
+			ctx, endpoint, original, reason, err.Error(),
+		); rejectErr != nil {
+			return ctrl.Result{}, rejectErr
 		}
 		if r.Recorder != nil {
 			r.Recorder.Event(endpoint, corev1.EventTypeWarning, reason, err.Error())
@@ -108,11 +128,33 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, r.statusPatch(ctx, original, endpoint)
 	}
 
+	writerFinalizerAdded, err := r.reconcileWriterPolicy(ctx, endpoint)
+	if err != nil {
+		reason := reasonInvalidWriterPolicy
+		var conflict *writerLeaseConflict
+		if errors.As(err, &conflict) {
+			reason = reasonWriterLeaseHeld
+		}
+		if rejectErr := r.rejectTargetChange(
+			ctx, endpoint, original, reason, err.Error(),
+		); rejectErr != nil {
+			return ctrl.Result{}, rejectErr
+		}
+		if r.Recorder != nil {
+			r.Recorder.Event(endpoint, corev1.EventTypeWarning, reason, err.Error())
+		}
+		return ctrl.Result{}, r.statusPatch(ctx, original, endpoint)
+	}
+	if writerFinalizerAdded {
+		return ctrl.Result{Requeue: true}, nil
+	}
+
 	runtimeConfig, err := duckruntime.Resolve(endpoint, resolved, r.DefaultRuntimeImage)
 	if err != nil {
-		r.recordFailure(endpoint, reasonUnsupportedRuntime, err.Error())
-		if deleteErr := r.deleteManagedWorkloads(ctx, endpoint); deleteErr != nil {
-			return ctrl.Result{}, deleteErr
+		if rejectErr := r.rejectTargetChange(
+			ctx, endpoint, original, reasonUnsupportedRuntime, err.Error(),
+		); rejectErr != nil {
+			return ctrl.Result{}, rejectErr
 		}
 		if r.Recorder != nil {
 			r.Recorder.Event(endpoint, corev1.EventTypeWarning, reasonUnsupportedRuntime, err.Error())
@@ -141,6 +183,9 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		Message:            fmt.Sprintf("connection Secret %q satisfies the %s contract", secret.Name, resolved.ContractVersion),
 	})
 	endpoint.Status.Endpoint = endpointAddress(endpoint)
+	endpoint.Status.QuerySecretRef = &corev1.LocalObjectReference{
+		Name: queryAuthSecretName(endpoint.Name),
+	}
 	endpoint.Status.ReadyReplicas = deployment.Status.ReadyReplicas
 	rolloutObserved := deployment.Status.ObservedGeneration >= deployment.Generation
 	ready := rolloutObserved && deployment.Status.ReadyReplicas >= desiredReplicas(endpoint)
@@ -156,6 +201,13 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		)
 	}
 	if ready {
+		removed, err := r.releaseObsoleteWriterLeases(ctx, endpoint)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if removed {
+			return ctrl.Result{Requeue: true}, nil
+		}
 		conditionStatus = metav1.ConditionTrue
 		reason = reasonWorkloadReady
 		message = "endpoint workers are ready"
@@ -200,6 +252,10 @@ func (r *EndpointReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&duckdbv1alpha1.DuckDBEndpoint{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
+		Watches(
+			&coordinationv1.Lease{},
+			handler.EnqueueRequestsFromMapFunc(r.endpointsForWriterLease),
+		).
 		Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(r.endpointsForSecret),
@@ -248,10 +304,57 @@ func (r *EndpointReconciler) endpointsForSecret(ctx context.Context, object clie
 	return requests
 }
 
+func (r *EndpointReconciler) endpointsForWriterLease(
+	ctx context.Context,
+	object client.Object,
+) []reconcile.Request {
+	requests := make([]reconcile.Request, 0)
+	owner := metav1.GetControllerOf(object)
+	if owner != nil &&
+		owner.APIVersion == duckdbv1alpha1.GroupVersion.String() &&
+		owner.Kind == "DuckDBEndpoint" {
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{
+				Namespace: object.GetNamespace(),
+				Name:      owner.Name,
+			},
+		})
+	}
+	target := object.GetLabels()[writerLeaseLabelTarget]
+	if target == "" {
+		return requests
+	}
+	endpoints := &duckdbv1alpha1.DuckDBEndpointList{}
+	if err := r.List(
+		ctx,
+		endpoints,
+		client.InNamespace(object.GetNamespace()),
+		client.MatchingFields{connectionSecretIndex: target},
+	); err != nil {
+		log.FromContext(ctx).Error(err, "list endpoints for writer Lease")
+		return requests
+	}
+	for i := range endpoints.Items {
+		request := reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&endpoints.Items[i])}
+		found := false
+		for _, existing := range requests {
+			if existing == request {
+				found = true
+				break
+			}
+		}
+		if !found {
+			requests = append(requests, request)
+		}
+	}
+	return requests
+}
+
 func (r *EndpointReconciler) recordFailure(endpoint *duckdbv1alpha1.DuckDBEndpoint, reason, message string) {
 	endpoint.Status.ObservedGeneration = endpoint.Generation
 	endpoint.Status.ResolvedTarget = nil
 	endpoint.Status.Endpoint = ""
+	endpoint.Status.QuerySecretRef = nil
 	endpoint.Status.ReadyReplicas = 0
 	meta.SetStatusCondition(&endpoint.Status.Conditions, metav1.Condition{
 		Type:               conditionTargetResolved,
@@ -267,6 +370,40 @@ func (r *EndpointReconciler) recordFailure(endpoint *duckdbv1alpha1.DuckDBEndpoi
 		Reason:             reason,
 		Message:            message,
 	})
+}
+
+func (r *EndpointReconciler) rejectTargetChange(
+	ctx context.Context,
+	endpoint, original *duckdbv1alpha1.DuckDBEndpoint,
+	reason, message string,
+) error {
+	if original.Status.ResolvedTarget == nil {
+		r.recordFailure(endpoint, reason, message)
+		return r.deleteManagedWorkloads(ctx, endpoint)
+	}
+	endpoint.Status.ObservedGeneration = endpoint.Generation
+	endpoint.Status.ResolvedTarget = original.Status.ResolvedTarget.DeepCopy()
+	endpoint.Status.Endpoint = original.Status.Endpoint
+	if original.Status.QuerySecretRef != nil {
+		ref := *original.Status.QuerySecretRef
+		endpoint.Status.QuerySecretRef = &ref
+	}
+	endpoint.Status.ReadyReplicas = original.Status.ReadyReplicas
+	meta.SetStatusCondition(&endpoint.Status.Conditions, metav1.Condition{
+		Type:               conditionTargetResolved,
+		Status:             metav1.ConditionFalse,
+		ObservedGeneration: endpoint.Generation,
+		Reason:             reason,
+		Message:            message + "; retaining the last-known-good workload",
+	})
+	meta.SetStatusCondition(&endpoint.Status.Conditions, metav1.Condition{
+		Type:               conditionReady,
+		Status:             metav1.ConditionFalse,
+		ObservedGeneration: endpoint.Generation,
+		Reason:             reason,
+		Message:            "last-known-good endpoint retained; target update was rejected",
+	})
+	return nil
 }
 
 func (r *EndpointReconciler) statusPatch(

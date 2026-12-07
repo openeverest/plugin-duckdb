@@ -61,7 +61,9 @@ spec:
             properties:
               accessMode:
                 default: ReadOnly
-                description: AccessMode defaults to ReadOnly.
+                description: |-
+                  AccessMode defaults to ReadOnly. ReadWrite is a single-writer mode:
+                  plugin-managed endpoints acquire a target-wide Lease and run one replica.
                 enum:
                 - ReadOnly
                 - ReadWrite
@@ -209,12 +211,36 @@ spec:
                     maximum: 1000
                     minimum: 1
                     type: integer
+                  maxMemoryBytes:
+                    default: 536870912
+                    description: MaxMemoryBytes bounds the DuckDB process memory used
+                      by queries.
+                    format: int64
+                    maximum: 68719476736
+                    minimum: 1048576
+                    type: integer
+                  maxResultBytes:
+                    default: 4194304
+                    description: MaxResultBytes bounds the encoded JSON result returned
+                      to a client.
+                    format: int64
+                    maximum: 8388608
+                    minimum: 1024
+                    type: integer
                   maxResultRows:
                     default: 1000
                     description: MaxResultRows bounds one query result.
                     format: int64
                     maximum: 1000000
                     minimum: 1
+                    type: integer
+                  maxSpillBytes:
+                    default: 4294967296
+                    description: MaxSpillBytes bounds DuckDB temp/spill storage for
+                      one endpoint replica.
+                    format: int64
+                    maximum: 107374182400
+                    minimum: 1048576
                     type: integer
                   timeout:
                     default: 30s
@@ -255,8 +281,8 @@ spec:
                   adapter:
                     default: generic
                     description: |-
-                      Adapter identifies how the connection Secret is interpreted. The core
-                      currently supports the generic adapter.
+                      Adapter identifies how the connection Secret is interpreted. Supported
+                      adapters are generic and ducklake.
                     maxLength: 63
                     minLength: 1
                     type: string
@@ -346,6 +372,22 @@ spec:
                 description: ObservedGeneration is the generation most recently processed.
                 format: int64
                 type: integer
+              querySecretRef:
+                description: |-
+                  QuerySecretRef names the endpoint-owned Secret containing the query token.
+                  The backend uses the reference instead of inferring controller naming.
+                properties:
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
               readyReplicas:
                 description: ReadyReplicas mirrors the managed endpoint rollout.
                 format: int32

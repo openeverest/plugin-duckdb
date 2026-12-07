@@ -3,35 +3,34 @@ package main
 import (
 	"embed"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
 )
 
 //go:embed dist/main.js
 var frontend embed.FS
 
 func main() {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, map[string]string{"status": "ok"})
-	})
-	mux.HandleFunc("GET /main.js", func(w http.ResponseWriter, _ *http.Request) {
-		data, err := frontend.ReadFile("dist/main.js")
-		if err != nil {
-			http.Error(w, "frontend bundle is unavailable", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "text/javascript")
-		_, _ = w.Write(data)
-	})
-	mux.HandleFunc("GET /api/v1/info", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, map[string]string{
-			"name":  "plugin-duckdb",
-			"phase": "0",
-		})
-	})
+	kube, err := inClusterClient()
+	if err != nil {
+		log.Fatal(err)
+	}
+	mux := newBackendMux(
+		kube,
+		everestAPIURL(),
+		os.Getenv("EVEREST_K8S_CLUSTER"),
+	)
 
 	address := ":8080"
 	if value := os.Getenv("LISTEN_ADDRESS"); value != "" {
@@ -46,6 +45,32 @@ func main() {
 	if err := server.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func inClusterClient() (client.Client, error) {
+	config, err := rest.InClusterConfig()
+	if err != nil {
+		return nil, fmt.Errorf("read in-cluster Kubernetes config: %w", err)
+	}
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		return nil, err
+	}
+	if err := duckdbv1alpha1.AddToScheme(scheme); err != nil {
+		return nil, err
+	}
+	kube, err := client.New(config, client.Options{Scheme: scheme})
+	if err != nil {
+		return nil, fmt.Errorf("create Kubernetes client: %w", err)
+	}
+	return kube, nil
+}
+
+func everestAPIURL() string {
+	if value := os.Getenv("EVEREST_API_URL"); value != "" {
+		return strings.TrimRight(value, "/")
+	}
+	return "http://everest.everest-system.svc.cluster.local:8080"
 }
 
 func writeJSON(w http.ResponseWriter, value any) {

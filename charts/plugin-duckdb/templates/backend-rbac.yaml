@@ -1,0 +1,38 @@
+{{- if .Values.openeverest.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "plugin-duckdb.fullname" . }}-backend
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "plugin-duckdb.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "plugin-duckdb.fullname" . }}-backend
+  labels:
+    {{- include "plugin-duckdb.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["duckdb.openeverest.io"]
+    resources: ["duckdbendpoints"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "plugin-duckdb.fullname" . }}-backend
+  labels:
+    {{- include "plugin-duckdb.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "plugin-duckdb.fullname" . }}-backend
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "plugin-duckdb.fullname" . }}-backend
+{{- end }}

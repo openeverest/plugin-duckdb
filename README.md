@@ -66,8 +66,16 @@ spec:
 ```
 
 The referenced Secret is described in
-[docs/connection-contract.md](docs/connection-contract.md). OpenEverest and
-DuckLake-specific resolution is tracked in the Phase 2 backlog.
+[docs/connection-contract.md](docs/connection-contract.md). The `ducklake`
+adapter consumes the provider's published OpenEverest connection Secret and
+rolls endpoint workers when its scoped credentials or contract revision change.
+See [OpenEverest adapter](docs/openeverest.md) for endpoint discovery,
+authorization, and query proxy behavior.
+
+The OpenEverest UI includes a DuckDB Explorer route and a tab on DuckLake
+Instances. It can create a read-only endpoint, run/cancel SQL, browse schemas,
+tables, columns, and preview bounded rows. Query and table-management writes
+remain disabled.
 
 The endpoint query token is stored in the endpoint-owned Secret
 `<endpoint>-duckdb-auth` under key `token`. Retrieve it only through a

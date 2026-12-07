@@ -59,7 +59,7 @@ func NewRegistry(adapters ...Adapter) (*Registry, error) {
 }
 
 func DefaultRegistry() *Registry {
-	registry, err := NewRegistry(GenericAdapter{})
+	registry, err := NewRegistry(GenericAdapter{}, DuckLakeAdapter{})
 	if err != nil {
 		panic(err)
 	}
