@@ -55,3 +55,11 @@ func TestResourceLimitSQL(t *testing.T) {
 		t.Fatalf("resource SQL = %q, want %q", got, want)
 	}
 }
+
+func TestSanitizeDuckDBError(t *testing.T) {
+	input := `Invalid Input Error: secret 'hunter2' and path "/tmp/private" failed`
+	want := `Invalid Input Error: secret <redacted> and path <redacted> failed`
+	if got := sanitizeDuckDBError(input); got != want {
+		t.Fatalf("sanitized error = %q, want %q", got, want)
+	}
+}

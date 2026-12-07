@@ -181,7 +181,7 @@ func (r *Runner) restartLocked() error {
 	if err == nil {
 		for _, line := range lines {
 			if category := duckDBErrorCategory(line); category != "" {
-				err = fmt.Errorf("DuckDB reported a startup %s", category)
+				err = fmt.Errorf("DuckDB reported a startup %s: %s", category, sanitizeDuckDBError(line))
 				break
 			}
 		}
@@ -480,4 +480,33 @@ func duckDBErrorCategory(line string) string {
 		}
 	}
 	return ""
+}
+
+func sanitizeDuckDBError(line string) string {
+	line = strings.TrimSpace(line)
+	var result strings.Builder
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		current := line[i]
+		if quote == 0 && (current == '\'' || current == '"') {
+			quote = current
+			result.WriteString("<redacted>")
+			continue
+		}
+		if quote != 0 {
+			if current == quote {
+				if i+1 < len(line) && line[i+1] == quote {
+					i++
+					continue
+				}
+				quote = 0
+			}
+			continue
+		}
+		result.WriteByte(current)
+	}
+	if result.Len() > 512 {
+		return result.String()[:512] + "..."
+	}
+	return result.String()
 }
