@@ -1,2 +1,52 @@
-# OpenEverest adapter\n+\n+OpenEverest mode adds a management backend and UI while leaving the Kubernetes\n+`DuckDBEndpoint` API authoritative. The backend never receives or returns the\n+DuckLake catalog and object-store credentials to the browser.\n+\n+## Authorization\n+\n+Every API call requires `X-Everest-User`, injected by the OpenEverest plugin\n+proxy. Before an endpoint is listed, changed, queried, or deleted, the backend\n+matches it to a caller-visible DuckLake Instance and verifies access to that\n+Instance's connection endpoint. The endpoint query token remains in the\n+backend; only the caller's proxied query result reaches the browser.\n+\n+The plugin backend has a separate ServiceAccount from the controller. It can\n+manage `DuckDBEndpoint` resources and read named endpoint query-token Secrets,\n+but it cannot manage Deployments, Services, or connection/provider Secrets.\n+\n+## Endpoint API\n+\n+The host proxies these routes below the plugin base path:\n+\n+| Route | Purpose |\n+| --- | --- |\n+| `GET /api/endpoints` | List endpoints backed by caller-visible DuckLake Instances |\n+| `POST /api/endpoints` | Create an idempotent read-only endpoint for a DuckLake Instance |\n+| `DELETE /api/endpoints/{namespace}/{endpoint}` | Delete an authorized endpoint |\n+| `POST /api/query` | Submit and proxy a bounded endpoint query |\n+| `GET /api/queries/{namespace}/{endpoint}/{id}` | Read query status/result |\n+| `DELETE /api/queries/{namespace}/{endpoint}/{id}` | Cancel an active query |\n+\n+Endpoint creation defaults to `ReadOnly`. Mutating endpoints remain unavailable\n+through the OpenEverest backend until the writer-coordination policy is\n+implemented; direct Kubernetes administration remains subject to the endpoint\n+CRD's explicit access mode.\n+\n+## Discovery\n+\n+`openeverest.clusterName` selects the Kubernetes cluster represented by the\n+plugin installation (`main` by default). The backend lists namespaces and\n+DuckLake Instances through OpenEverest with the caller's JWT and never guesses\n+provider-owned CNPG or BackupStorage resource names. The backend only exposes\n+`DuckDBEndpoint` resources whose connection Secret matches an authorized\n+DuckLake Instance in the same namespace.\n+\n+## Configuration\n+\n+| Value | Purpose |\n+| --- | --- |\n+| `openeverest.clusterName` | OpenEverest Kubernetes cluster name handled by this plugin installation |\n+| `openeverest.apiURL` | Optional OpenEverest API URL override |\n+| `openeverest.enabled` | Install backend, Plugin CR, and frontend |\n*** End Patch
-| `GET /api/instances` | List caller-visible DuckLake Instances without connection Secrets |\n+| `POST /api/endpoints` | Create an idempotent read-only endpoint for a DuckLake Instance |\n+| `DELETE /api/endpoints/{namespace}/{endpoint}` | Delete an authorized endpoint |\n+| `POST /api/query` | Submit and proxy a bounded endpoint query |\n+| `GET /api/queries/{namespace}/{endpoint}/{id}` | Read query status/result |\n+| `DELETE /api/queries/{namespace}/{endpoint}/{id}` | Cancel an active query |\n+\n+Endpoint creation defaults to `ReadOnly`. Mutating endpoints remain unavailable\n+through the OpenEverest backend until the writer-coordination policy is\n+implemented; direct Kubernetes administration remains subject to the endpoint\n+CRD's explicit access mode.\n+\n+## Discovery\n+\n+`openeverest.clusterName` selects the Kubernetes cluster represented by the\n+plugin installation (`main` by default). The backend lists namespaces and\n+DuckLake Instances through OpenEverest with the caller's JWT and never guesses\n+provider-owned CNPG or BackupStorage resource names. The backend only exposes\n+`DuckDBEndpoint` resources whose connection Secret matches an authorized\n+DuckLake Instance in the same namespace.\n+\n+## Configuration\n+\n+| Value | Purpose |\n+| --- | --- |\n+| `openeverest.clusterName` | OpenEverest Kubernetes cluster name handled by this plugin installation |\n+| `openeverest.apiURL` | Optional OpenEverest API URL override |\n+| `openeverest.enabled` | Install backend, Plugin CR, and frontend |\n*** End Patch
+# OpenEverest adapter
+
+OpenEverest mode adds a management backend and UI while leaving the Kubernetes
+`DuckDBEndpoint` API authoritative. The backend never returns DuckLake catalog,
+object-store, or endpoint query credentials to the browser.
+
+## Authorization
+
+Every API call requires `X-Everest-User`, injected by the OpenEverest plugin
+proxy. Before an endpoint is listed, changed, queried, or deleted, the backend
+matches it to a caller-visible DuckLake Instance and verifies access to that
+Instance's connection endpoint. The endpoint query token remains in the
+backend; only the query result reaches the browser.
+
+The plugin backend has a ServiceAccount separate from the controller. It can
+manage `DuckDBEndpoint` resources and read endpoint query-token Secrets, but it
+cannot manage Deployments, Services, writer Leases, or provider connection
+Secrets.
+
+## Endpoint API
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/instances` | List caller-visible DuckLake Instances without connection Secrets |
+| `GET /api/endpoints` | List endpoints backed by caller-visible DuckLake Instances |
+| `POST /api/endpoints` | Create an idempotent read-only endpoint |
+| `DELETE /api/endpoints/{namespace}/{endpoint}` | Delete an authorized endpoint |
+| `POST /api/query` | Submit a bounded endpoint query |
+| `GET /api/queries/{namespace}/{endpoint}/{id}` | Read query status/result |
+| `DELETE /api/queries/{namespace}/{endpoint}/{id}` | Cancel an active query |
+
+Endpoint creation defaults to `ReadOnly`. OpenEverest keeps mutating endpoint
+creation disabled until endpoint entitlements and user/group write authorization
+are implemented. Direct Kubernetes administration can create `ReadWrite`
+endpoints only under the controller's single-writer Lease policy.
+
+## Discovery
+
+`openeverest.clusterName` selects the Kubernetes cluster represented by the
+plugin installation (`main` by default). The backend lists namespaces and
+DuckLake Instances through OpenEverest with the caller's JWT and never guesses
+provider-owned CNPG or BackupStorage resource names. It only exposes an endpoint
+when its target Secret matches an authorized DuckLake Instance in the same
+namespace.
+
+## Configuration
+
+| Value | Purpose |
+| --- | --- |
+| `openeverest.clusterName` | Kubernetes cluster name handled by this plugin installation |
+| `openeverest.apiURL` | Optional OpenEverest API URL override |
+| `openeverest.enabled` | Install backend, Plugin CR, and frontend |

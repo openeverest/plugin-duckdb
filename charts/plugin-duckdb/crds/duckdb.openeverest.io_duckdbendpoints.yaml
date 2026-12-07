@@ -61,7 +61,9 @@ spec:
             properties:
               accessMode:
                 default: ReadOnly
-                description: AccessMode defaults to ReadOnly.
+                description: |-
+                  AccessMode defaults to ReadOnly. ReadWrite is a single-writer mode:
+                  plugin-managed endpoints acquire a target-wide Lease and run one replica.
                 enum:
                 - ReadOnly
                 - ReadWrite

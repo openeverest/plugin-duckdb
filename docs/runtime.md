@@ -53,7 +53,9 @@ The endpoint runtime exposes:
 
 The runtime starts one `/duckdb -json -batch -no-init` process and keeps it for
 the lifetime of the replica. Each row-producing query is prepared and executed
-inside a transaction; `ReadOnly` endpoints use a DuckDB read-only transaction.
+inside a transaction. `ReadOnly` endpoints use a read-only `SELECT` wrapper and
+roll back. `ReadWrite` endpoints commit one prepared SQL statement and are
+limited to one replica by a target-scoped controller Lease.
 The gateway adds a random response marker and reads only that bounded command
 result. The server enforces row and encoded-byte limits, while DuckDB is
 configured with explicit memory and temporary-directory limits. Client or

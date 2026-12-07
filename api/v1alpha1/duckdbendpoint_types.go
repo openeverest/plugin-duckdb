@@ -20,7 +20,8 @@ type DuckDBEndpointSpec struct {
 	// Target selects a connection adapter and its referenced contract.
 	Target TargetReference `json:"target"`
 
-	// AccessMode defaults to ReadOnly.
+	// AccessMode defaults to ReadOnly. ReadWrite is a single-writer mode:
+	// plugin-managed endpoints acquire a target-wide Lease and run one replica.
 	// +kubebuilder:default=ReadOnly
 	// +kubebuilder:validation:Enum=ReadOnly;ReadWrite
 	AccessMode AccessMode `json:"accessMode,omitempty"`

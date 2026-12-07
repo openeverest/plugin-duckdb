@@ -78,3 +78,26 @@ func TestStartupSQLLocksSecretsBeforeAdapterAndFilesystemAfter(t *testing.T) {
 		t.Fatalf("startup ordering is unsafe: %q", sql)
 	}
 }
+
+func TestQueryScriptCommitsOnlyWriteEndpoints(t *testing.T) {
+	readOnly := queryScript("SELECT * FROM lake.events", "EXECUTE plugin_query;", true, 100)
+	if !strings.Contains(readOnly, "READ ONLY") ||
+		!strings.Contains(readOnly, "LIMIT 101") ||
+		!strings.Contains(readOnly, "ROLLBACK") ||
+		strings.Contains(readOnly, "COMMIT") {
+		t.Fatalf("read-only script = %q", readOnly)
+	}
+
+	writer := queryScript(
+		"INSERT INTO lake.events VALUES ($1) RETURNING *",
+		"EXECUTE plugin_query(1);",
+		false,
+		100,
+	)
+	if strings.Contains(writer, "READ ONLY") ||
+		strings.Contains(writer, "LIMIT 101") ||
+		!strings.Contains(writer, "COMMIT;") ||
+		strings.Contains(writer, "ROLLBACK") {
+		t.Fatalf("writer script = %q", writer)
+	}
+}

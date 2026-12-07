@@ -129,24 +129,33 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 	}
 	execute += ";"
 
-	transaction := "BEGIN TRANSACTION"
-	if r.config.ReadOnly {
-		transaction += " READ ONLY"
-	}
-	script := strings.Join([]string{
-		transaction + ";",
-		"PREPARE plugin_query AS SELECT * FROM (" + request.SQL + ") AS plugin_result LIMIT " +
-			strconv.FormatInt(r.config.MaxResultRows+1, 10) + ";",
-		execute,
-		"DEALLOCATE PREPARE plugin_query;",
-		"ROLLBACK;",
-	}, "\n")
+	script := queryScript(request.SQL, execute, r.config.ReadOnly, r.config.MaxResultRows)
 
 	lines, err := r.run(ctx, script)
 	if err != nil {
 		return Result{}, err
 	}
 	return decodeResult(lines, int(r.config.MaxResultRows))
+}
+
+func queryScript(sql, execute string, readOnly bool, maxRows int64) string {
+	if !readOnly {
+		return strings.Join([]string{
+			"BEGIN TRANSACTION;",
+			"PREPARE plugin_query AS " + sql + ";",
+			execute,
+			"DEALLOCATE PREPARE plugin_query;",
+			"COMMIT;",
+		}, "\n")
+	}
+	return strings.Join([]string{
+		"BEGIN TRANSACTION READ ONLY;",
+		"PREPARE plugin_query AS SELECT * FROM (" + sql + ") AS plugin_result LIMIT " +
+			strconv.FormatInt(maxRows+1, 10) + ";",
+		execute,
+		"DEALLOCATE PREPARE plugin_query;",
+		"ROLLBACK;",
+	}, "\n")
 }
 
 func (r *Runner) Close() error {

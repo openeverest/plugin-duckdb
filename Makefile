@@ -50,6 +50,9 @@ helm-template: generate ## Render the chart in standalone and OpenEverest modes.
 		grep -A1 'resources: \["secrets"\]' $$manifest | \
 			grep -q 'verbs: \["get", "list", "watch", "create", "update", "patch", "delete"\]' || \
 			{ echo "controller Secret RBAC is incomplete in $$manifest"; exit 1; }; \
+		grep -A1 'resources: \["leases"\]' $$manifest | \
+			grep -q 'verbs: \["get", "list", "watch", "create", "update", "patch", "delete"\]' || \
+			{ echo "controller writer Lease RBAC is incomplete in $$manifest"; exit 1; }; \
 	done
 	rm /tmp/plugin-duckdb-standalone.yaml /tmp/plugin-duckdb-openeverest.yaml
 
