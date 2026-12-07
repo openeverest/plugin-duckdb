@@ -125,6 +125,34 @@ func TestQueryScriptUsesDurableCheckpointForIdempotentWrite(t *testing.T) {
 	}
 }
 
+func TestStatementScriptBindsAndCommitsOneStatement(t *testing.T) {
+	sql, err := bindStatement(
+		`CREATE TABLE events AS SELECT * FROM read_parquet($1)`,
+		[]string{`'s3://bucket/file.parquet'`},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := statementScript(sql, "job-123", "ducklake")
+	if strings.Contains(script, "BEGIN TRANSACTION") ||
+		!strings.Contains(script, "CREATE TABLE events AS") ||
+		!strings.Contains(script, "UPDATE lake.__plugin_duckdb_job_checkpoints") ||
+		!strings.Contains(script, "COMMIT;") {
+		t.Fatalf("statement script = %q", script)
+	}
+}
+
+func TestBindStatementRejectsAdditionalStatements(t *testing.T) {
+	for _, sql := range []string{
+		"CREATE TABLE events AS SELECT 1; DROP TABLE events",
+		"CREATE TABLE events AS SELECT ';'; SELECT 2",
+	} {
+		if _, err := bindStatement(sql, nil); err == nil {
+			t.Fatalf("statement accepted: %q", sql)
+		}
+	}
+}
+
 func TestIdempotencyTableMatchesTarget(t *testing.T) {
 	if got := idempotencyTable("ducklake"); got != "lake.__plugin_duckdb_job_checkpoints" {
 		t.Fatalf("DuckLake checkpoint table = %q", got)

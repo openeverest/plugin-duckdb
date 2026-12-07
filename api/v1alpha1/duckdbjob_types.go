@@ -19,20 +19,24 @@ const (
 type DuckDBJobSpec struct {
 	EndpointRef corev1.LocalObjectReference `json:"endpointRef"`
 
-	// SQL is one transactional prepared statement. Parameters may contain
-	// scalar JSON values and arrays supported by the endpoint query contract.
-	SQL string `json:"sql"`
+	// SQL is one transactional prepared statement. Required when Connector is
+	// omitted.
+	SQL string `json:"sql,omitempty"`
 	// +kubebuilder:pruning:PreserveUnknownFields
 	// +optional
 	Parameters *runtime.RawExtension `json:"parameters,omitempty"`
 
-	// IdempotencyKey changes the durable job identity. Scheduled jobs append
-	// the Kubernetes Job name so each run is independently checkpointed.
+	// Connector creates a supported parameterized source statement. SQL and
+	// Parameters must be omitted when Connector is set.
+	// +optional
+	Connector *DuckDBJobConnector `json:"connector,omitempty"`
+
+	// IdempotencyKey identifies the durable job operation. Scheduled runs append
+	// the Kubernetes Job name so each run checkpoints independently.
 	// +optional
 	IdempotencyKey string `json:"idempotencyKey,omitempty"`
 
-	// Schedule is an optional standard five-field cron expression. Omit it for
-	// a one-shot job.
+	// Schedule is a standard five-field cron expression. Omit it for one-shot.
 	// +optional
 	Schedule string `json:"schedule,omitempty"`
 
@@ -47,15 +51,73 @@ type DuckDBJobSpec struct {
 
 	// +optional
 	Suspend bool `json:"suspend,omitempty"`
-
 	// +optional
 	Image string `json:"image,omitempty"`
-
 	// +optional
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
-
 	// +optional
 	ServiceAccountName string `json:"serviceAccountName,omitempty"`
+}
+
+type DuckDBJobConnectorType string
+
+const (
+	DuckDBJobConnectorPostgres DuckDBJobConnectorType = "Postgres"
+	DuckDBJobConnectorParquet  DuckDBJobConnectorType = "Parquet"
+)
+
+type DuckDBJobDestinationMode string
+
+const (
+	DuckDBJobDestinationCreate DuckDBJobDestinationMode = "Create"
+	DuckDBJobDestinationAppend DuckDBJobDestinationMode = "Append"
+)
+
+type DuckDBJobConnector struct {
+	// +kubebuilder:validation:Enum=Postgres;Parquet
+	Type DuckDBJobConnectorType `json:"type"`
+
+	// SecretRef is required for PostgreSQL and contains a connection URI.
+	// +optional
+	SecretRef *corev1.LocalObjectReference `json:"secretRef,omitempty"`
+
+	// +optional
+	Postgres *PostgresConnector `json:"postgres,omitempty"`
+	// +optional
+	Parquet *ParquetConnector `json:"parquet,omitempty"`
+
+	Destination DuckDBJobDestination `json:"destination"`
+}
+
+type PostgresConnector struct {
+	// ConnectionKey names the Secret key containing a PostgreSQL URI.
+	// +kubebuilder:default=uri
+	// +optional
+	ConnectionKey string `json:"connectionKey,omitempty"`
+	Schema        string `json:"schema"`
+	Table         string `json:"table"`
+}
+
+type ParquetConnector struct {
+	// URI may be used for a non-secret source. URIKey reads a source URI from
+	// the mounted Secret when SecretRef is configured.
+	// +optional
+	URI string `json:"uri,omitempty"`
+	// +kubebuilder:default=uri
+	// +optional
+	URIKey string `json:"uriKey,omitempty"`
+}
+
+type DuckDBJobDestination struct {
+	// +kubebuilder:default=main
+	// +optional
+	Schema string `json:"schema,omitempty"`
+	Table  string `json:"table"`
+
+	// +kubebuilder:validation:Enum=Create;Append
+	// +kubebuilder:default=Create
+	// +optional
+	Mode DuckDBJobDestinationMode `json:"mode,omitempty"`
 }
 
 type DuckDBJobStatus struct {

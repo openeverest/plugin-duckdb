@@ -4,7 +4,74 @@
 a `ReadWrite` endpoint. The controller creates a Kubernetes Job or CronJob;
 it never embeds endpoint credentials in the custom resource or job status.
 
-## Example
+## PostgreSQL connector example
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: source-postgres
+  namespace: analytics
+stringData:
+  uri: postgresql://reader:password@postgres.example/app
+---
+apiVersion: duckdb.openeverest.io/v1alpha1
+kind: DuckDBJob
+metadata:
+  name: import-events
+  namespace: analytics
+spec:
+  endpointRef:
+    name: analytics-writer
+  connector:
+    type: Postgres
+    secretRef:
+      name: source-postgres
+    postgres:
+      connectionKey: uri
+      schema: public
+      table: events
+    destination:
+      schema: lake
+      table: events
+      mode: Create
+  idempotencyKey: events-full-import
+```
+
+The runner mounts only `connectionKey`, converts the source into a
+`postgres_scan` query, and uses `Create` for table creation or `Append` for
+`INSERT INTO ... SELECT`. The connection value never enters the
+`DuckDBJob`, generated Job, Pod environment, status, or logs.
+
+## Parquet and S3 connector example
+
+```yaml
+apiVersion: duckdb.openeverest.io/v1alpha1
+kind: DuckDBJob
+metadata:
+  name: import-events
+  namespace: analytics
+spec:
+  endpointRef:
+    name: analytics-writer
+  connector:
+    type: Parquet
+    secretRef:
+      name: event-source-url
+    parquet:
+      uriKey: uri
+    destination:
+      schema: lake
+      table: events
+      mode: Append
+```
+
+For a public or non-sensitive source, set `connector.parquet.uri` instead of
+`secretRef`. S3 or HTTP URIs may be mounted from a Secret, for example as a
+pre-signed URL, and are passed as bound query parameters rather than SQL text.
+The endpoint runtime remains responsible for any persistent S3 configuration.
+
+## Raw SQL example
 
 ```yaml
 apiVersion: duckdb.openeverest.io/v1alpha1
@@ -50,10 +117,12 @@ crash sees the committed key and returns success without rerunning the SQL. A
 failure rolls back the checkpoint and data change together. Generic in-memory
 targets are therefore not durable across endpoint replacement.
 
-The first release supports statements DuckDB can `PREPARE`, including
-`INSERT`, `COPY` and other data-modifying queries where supported. DDL and
-multi-statement scripts are outside this API; use target initialization or the
-later table-management feature for those.
+Raw jobs support one statement DuckDB can `PREPARE`, including `INSERT`,
+`COPY`, and other data-modifying queries where supported. Connector jobs use a
+separate internal statement mode so their fixed `CREATE TABLE ... AS` or
+`INSERT ... SELECT` template can bind source parameters safely. Arbitrary DDL
+and multi-statement scripts remain outside the raw job API; use target
+initialization or a connector for supported table creation.
 
 ## Status
 
@@ -70,7 +139,7 @@ garbage-collected by their owner references with the `DuckDBJob`.
 
 ## Source credentials
 
-This core job resource embeds SQL/parameters only. Connector support for
-PostgreSQL, S3, and other external systems must reference credentials through
-Secrets and generate appropriate read-only mounted configuration. The job
-controller must never copy source credentials into `spec`, `status`, or logs.
+PostgreSQL credentials and secret Parquet/S3 source URIs are referenced through
+Secrets. The controller projects only the selected key into the job runner as a
+read-only Secret volume. It never copies source values into `spec`, status, Pod
+environment variables, or logs.

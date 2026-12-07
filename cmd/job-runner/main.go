@@ -9,17 +9,23 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
 
-const maxQueryResponse = 9 * 1024 * 1024
+const (
+	maxQueryResponse = 9 * 1024 * 1024
+	connectorSecret  = "/var/run/plugin-duckdb/source"
+)
 
 type queryRequest struct {
 	ID             string `json:"id"`
 	SQL            string `json:"sql"`
 	Parameters     []any  `json:"parameters,omitempty"`
 	IdempotencyKey string `json:"idempotencyKey,omitempty"`
+	Statement      bool   `json:"statement,omitempty"`
 }
 
 type queryResult struct {
@@ -64,6 +70,28 @@ type config struct {
 	sql            string
 	parameters     []any
 	timeout        time.Duration
+	statement      bool
+}
+
+type jobConnector struct {
+	Type      string `json:"type"`
+	SecretRef *struct {
+		Name string `json:"name"`
+	} `json:"secretRef,omitempty"`
+	Postgres *struct {
+		ConnectionKey string `json:"connectionKey,omitempty"`
+		Schema        string `json:"schema"`
+		Table         string `json:"table"`
+	} `json:"postgres,omitempty"`
+	Parquet *struct {
+		URI    string `json:"uri,omitempty"`
+		URIKey string `json:"uriKey,omitempty"`
+	} `json:"parquet,omitempty"`
+	Destination struct {
+		Schema string `json:"schema,omitempty"`
+		Table  string `json:"table"`
+		Mode   string `json:"mode,omitempty"`
+	} `json:"destination"`
 }
 
 func loadConfig() (config, error) {
@@ -81,6 +109,21 @@ func loadConfig() (config, error) {
 	if err := decoder.Decode(&parameters); err != nil {
 		return config{}, fmt.Errorf("parse job parameters: %w", err)
 	}
+	sql := os.Getenv("DUCKDB_JOB_SQL")
+	statement := false
+	if encoded := os.Getenv("DUCKDB_JOB_CONNECTOR"); encoded != "" {
+		var connector jobConnector
+		if err := json.Unmarshal([]byte(encoded), &connector); err != nil {
+			return config{}, fmt.Errorf("parse job connector: %w", err)
+		}
+		sql, parameters, err = connectorQuery(connector, connectorSecret)
+		if err != nil {
+			return config{}, err
+		}
+		statement = true
+	} else if strings.TrimSpace(sql) == "" {
+		return config{}, fmt.Errorf("DUCKDB_JOB_SQL is required when no connector is configured")
+	}
 	run := os.Getenv("DUCKDB_JOB_RUN")
 	key := required("DUCKDB_JOB_IDEMPOTENCY_KEY")
 	queryID := key
@@ -93,9 +136,10 @@ func loadConfig() (config, error) {
 		token:          strings.TrimSpace(string(tokenBytes)),
 		queryID:        queryID,
 		idempotencyKey: key,
-		sql:            required("DUCKDB_JOB_SQL"),
+		sql:            sql,
 		parameters:     parameters,
 		timeout:        timeout,
+		statement:      statement,
 	}, nil
 }
 
@@ -124,6 +168,7 @@ func run(config config) (queryResult, error) {
 		SQL:            config.sql,
 		Parameters:     config.parameters,
 		IdempotencyKey: config.idempotencyKey,
+		Statement:      config.statement,
 	})
 	if err != nil {
 		return queryResult{}, err
@@ -157,6 +202,101 @@ func run(config config) (queryResult, error) {
 			result.Error.Code, result.Error.Message)
 	}
 	return queryResult{}, fmt.Errorf("DuckDB job returned %d: %s", response.StatusCode, data)
+}
+
+var connectorIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func connectorQuery(connector jobConnector, secretDirectory string) (string, []any, error) {
+	if !connectorIdentifier.MatchString(connector.Destination.Table) {
+		return "", nil, fmt.Errorf("connector destination table is invalid")
+	}
+	schema := connector.Destination.Schema
+	if schema == "" {
+		schema = "main"
+	}
+	if !connectorIdentifier.MatchString(schema) {
+		return "", nil, fmt.Errorf("connector destination schema is invalid")
+	}
+	qualifier := quoteIdentifier(schema) + "." + quoteIdentifier(connector.Destination.Table)
+
+	var source string
+	var parameters []any
+	switch connector.Type {
+	case "Postgres":
+		if connector.Postgres == nil || connector.SecretRef == nil {
+			return "", nil, fmt.Errorf("Postgres connector requires postgres settings and secretRef")
+		}
+		if !connectorIdentifier.MatchString(connector.Postgres.Schema) ||
+			!connectorIdentifier.MatchString(connector.Postgres.Table) {
+			return "", nil, fmt.Errorf("Postgres connector source identifier is invalid")
+		}
+		key := connector.Postgres.ConnectionKey
+		if key == "" {
+			key = "uri"
+		}
+		uri, err := readConnectorSecret(secretDirectory, key)
+		if err != nil {
+			return "", nil, fmt.Errorf("read Postgres connection URI: %w", err)
+		}
+		source = "SELECT * FROM postgres_scan($1, $2, $3)"
+		parameters = []any{uri, connector.Postgres.Schema, connector.Postgres.Table}
+	case "Parquet":
+		if connector.Parquet == nil {
+			return "", nil, fmt.Errorf("Parquet connector settings are required")
+		}
+		uri := connector.Parquet.URI
+		if connector.SecretRef != nil {
+			key := connector.Parquet.URIKey
+			if key == "" {
+				key = "uri"
+			}
+			var err error
+			uri, err = readConnectorSecret(secretDirectory, key)
+			if err != nil {
+				return "", nil, fmt.Errorf("read Parquet URI: %w", err)
+			}
+		}
+		if strings.TrimSpace(uri) == "" {
+			return "", nil, fmt.Errorf("Parquet connector URI is required")
+		}
+		source = "SELECT * FROM read_parquet($1)"
+		parameters = []any{uri}
+	default:
+		return "", nil, fmt.Errorf("unsupported connector type %q", connector.Type)
+	}
+
+	switch connector.Destination.Mode {
+	case "", "Create":
+		return "CREATE TABLE " + qualifier + " AS " + source, parameters, nil
+	case "Append":
+		return "INSERT INTO " + qualifier + " " + source, parameters, nil
+	default:
+		return "", nil, fmt.Errorf("unsupported connector destination mode %q",
+			connector.Destination.Mode)
+	}
+}
+
+func readConnectorSecret(directory, key string) (string, error) {
+	if filepath.Base(key) != key || key == "." {
+		return "", fmt.Errorf("invalid Secret key %q", key)
+	}
+	path := filepath.Join(directory, key)
+	if filepath.Dir(path) != filepath.Clean(directory) {
+		return "", fmt.Errorf("invalid Secret key %q", key)
+	}
+	value, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	trimmed := strings.TrimSpace(string(value))
+	if trimmed == "" {
+		return "", fmt.Errorf("Secret key %q is empty", key)
+	}
+	return trimmed, nil
+}
+
+func quoteIdentifier(value string) string {
+	return `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
 }
 
 func getStatus(

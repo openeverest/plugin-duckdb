@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -47,6 +50,37 @@ func TestRunSubmitsIdempotentQuery(t *testing.T) {
 	}
 }
 
+func TestRunSubmitsConnectorStatement(t *testing.T) {
+	var submitted queryRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&submitted); err != nil {
+			t.Fatal(err)
+		}
+		_ = json.NewEncoder(w).Encode(queryResult{QueryID: submitted.ID})
+	}))
+	defer server.Close()
+
+	_, err := run(config{
+		endpointURL:    server.URL,
+		token:          "token",
+		queryID:        "query-1",
+		idempotencyKey: "run-1",
+		sql:            "CREATE TABLE events AS SELECT 1",
+		statement:      true,
+		timeout:        time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !submitted.Statement {
+		t.Fatalf("connector request = %#v", submitted)
+	}
+}
+
 func TestRunReturnsExistingSuccessfulQuery(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -75,6 +109,87 @@ func TestRunReturnsExistingSuccessfulQuery(t *testing.T) {
 	if result.RowCount != 7 {
 		t.Fatalf("result = %#v", result)
 	}
+}
+
+func TestConnectorQueryReadsPostgresSecret(t *testing.T) {
+	directory := t.TempDir()
+	secret := "postgresql://user:password@db.internal/app"
+	if err := os.WriteFile(filepath.Join(directory, "database-uri"), []byte(secret), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var connector jobConnector
+	err := json.Unmarshal([]byte(`{
+		"type":"Postgres",
+		"secretRef":{"name":"source-db"},
+		"postgres":{"connectionKey":"database-uri","schema":"public","table":"events"},
+		"destination":{"schema":"lake","table":"events","mode":"Append"}
+	}`), &connector)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sql, parameters, err := connectorQuery(connector, directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sql != `INSERT INTO "lake"."events" SELECT * FROM postgres_scan($1, $2, $3)` {
+		t.Fatalf("SQL = %q", sql)
+	}
+	if len(parameters) != 3 || parameters[0] != secret ||
+		parameters[1] != "public" || parameters[2] != "events" {
+		t.Fatalf("parameters = %#v", parameters)
+	}
+	if strings.Contains(sql, secret) {
+		t.Fatal("source credential was embedded in SQL")
+	}
+}
+
+func TestConnectorQuerySupportsParquetURIAndSecret(t *testing.T) {
+	t.Run("URI", func(t *testing.T) {
+		var connector jobConnector
+		err := json.Unmarshal([]byte(`{
+			"type":"Parquet",
+			"parquet":{"uri":"s3://public/events.parquet"},
+			"destination":{"table":"events"}
+		}`), &connector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql, parameters, err := connectorQuery(connector, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sql != `CREATE TABLE "main"."events" AS SELECT * FROM read_parquet($1)` ||
+			len(parameters) != 1 || parameters[0] != "s3://public/events.parquet" {
+			t.Fatalf("SQL = %q parameters = %#v", sql, parameters)
+		}
+	})
+
+	t.Run("Secret", func(t *testing.T) {
+		directory := t.TempDir()
+		uri := "https://storage.example/import.parquet?signature=secret"
+		if err := os.WriteFile(filepath.Join(directory, "source-url"), []byte(uri), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var connector jobConnector
+		err := json.Unmarshal([]byte(`{
+			"type":"Parquet",
+			"secretRef":{"name":"source"},
+			"parquet":{"uriKey":"source-url"},
+			"destination":{"table":"events","mode":"Append"}
+		}`), &connector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sql, parameters, err := connectorQuery(connector, directory)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(sql, uri) ||
+			len(parameters) != 1 || parameters[0] != uri {
+			t.Fatalf("SQL = %q parameters = %#v", sql, parameters)
+		}
+	})
 }
 
 var _ = context.Background

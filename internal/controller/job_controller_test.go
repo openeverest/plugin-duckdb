@@ -96,6 +96,72 @@ func TestConfigureRunJobRejectsInvalidParameters(t *testing.T) {
 	}
 }
 
+func TestConfigureRunJobMountsOnlyConnectorSecretKey(t *testing.T) {
+	job, endpoint := testJobObjects()
+	job.Spec.SQL = ""
+	job.Spec.Parameters = nil
+	job.Spec.Connector = &duckdbv1alpha1.DuckDBJobConnector{
+		Type:      duckdbv1alpha1.DuckDBJobConnectorPostgres,
+		SecretRef: &corev1.LocalObjectReference{Name: "source-db"},
+		Postgres: &duckdbv1alpha1.PostgresConnector{
+			ConnectionKey: "connection-uri",
+			Schema:        "public",
+			Table:         "events",
+		},
+		Destination: duckdbv1alpha1.DuckDBJobDestination{Table: "events"},
+	}
+	run := &batchv1.Job{}
+	if err := configureRunJob(job, endpoint, run, "runtime:test"); err != nil {
+		t.Fatal(err)
+	}
+	source := run.Spec.Template.Spec.Volumes[1].Secret
+	if source.SecretName != "source-db" ||
+		len(source.Items) != 1 ||
+		source.Items[0].Key != "connection-uri" ||
+		source.Items[0].Path != "connection-uri" {
+		t.Fatalf("source Secret volume = %#v", source)
+	}
+	if run.Spec.Template.Spec.SecurityContext.FSGroup == nil ||
+		*run.Spec.Template.Spec.SecurityContext.FSGroup != 65532 {
+		t.Fatalf("job security context = %#v", run.Spec.Template.Spec.SecurityContext)
+	}
+	env := envMap(run.Spec.Template.Spec.Containers[0].Env)
+	if env["DUCKDB_JOB_SQL"] != "" ||
+		strings.Contains(env["DUCKDB_JOB_CONNECTOR"], "postgresql://") {
+		t.Fatalf("connector env leaked source data: %#v", env)
+	}
+}
+
+func TestValidateJobSpecConnectorShapes(t *testing.T) {
+	base := duckdbv1alpha1.DuckDBJobSpec{
+		Connector: &duckdbv1alpha1.DuckDBJobConnector{
+			Destination: duckdbv1alpha1.DuckDBJobDestination{Table: "events"},
+		},
+	}
+	for _, connector := range []duckdbv1alpha1.DuckDBJobConnector{
+		{
+			Type:      duckdbv1alpha1.DuckDBJobConnectorPostgres,
+			SecretRef: &corev1.LocalObjectReference{Name: "source"},
+			Postgres: &duckdbv1alpha1.PostgresConnector{
+				Schema: "public;drop",
+				Table:  "events",
+			},
+			Destination: base.Connector.Destination,
+		},
+		{
+			Type:        duckdbv1alpha1.DuckDBJobConnectorParquet,
+			Parquet:     &duckdbv1alpha1.ParquetConnector{},
+			Destination: base.Connector.Destination,
+		},
+	} {
+		spec := base
+		spec.Connector = &connector
+		if err := validateJobSpec(spec); err == nil {
+			t.Fatalf("invalid connector accepted: %#v", connector)
+		}
+	}
+}
+
 func testJobObjects() (*duckdbv1alpha1.DuckDBJob, *duckdbv1alpha1.DuckDBEndpoint) {
 	job := &duckdbv1alpha1.DuckDBJob{
 		ObjectMeta: metav1.ObjectMeta{

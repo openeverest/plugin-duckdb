@@ -37,6 +37,7 @@ type Request struct {
 	SQL            string `json:"sql"`
 	Parameters     []any  `json:"parameters,omitempty"`
 	IdempotencyKey string `json:"idempotencyKey,omitempty"`
+	Statement      bool   `json:"statement,omitempty"`
 }
 
 type Result struct {
@@ -131,6 +132,27 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 	}
 	execute += ";"
 
+	var script string
+	if request.Statement {
+		if r.config.ReadOnly {
+			return Result{}, &ExecutionError{Message: "statement execution requires a read-write endpoint"}
+		}
+		bound, err := bindStatement(request.SQL, parameters)
+		if err != nil {
+			return Result{}, &ExecutionError{Message: err.Error()}
+		}
+		script = statementScript(bound, request.IdempotencyKey, r.config.TargetType)
+	} else {
+		script = queryScript(
+			request.SQL,
+			execute,
+			r.config.ReadOnly,
+			r.config.MaxResultRows,
+			request.IdempotencyKey,
+			r.config.TargetType,
+		)
+	}
+
 	alreadyCompleted := false
 	if request.IdempotencyKey != "" {
 		if r.config.ReadOnly {
@@ -145,15 +167,6 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 		}
 	}
 
-	script := queryScript(
-		request.SQL,
-		execute,
-		r.config.ReadOnly,
-		r.config.MaxResultRows,
-		request.IdempotencyKey,
-		r.config.TargetType,
-	)
-
 	lines, err := r.run(ctx, script)
 	if err != nil && request.IdempotencyKey != "" {
 		_, _ = r.run(context.Background(), "ROLLBACK;")
@@ -161,7 +174,92 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	return decodeResult(lines, int(r.config.MaxResultRows))
+	result, err := decodeResult(lines, int(r.config.MaxResultRows))
+	if err != nil && !r.config.ReadOnly {
+		_, _ = r.run(context.Background(), "ROLLBACK;")
+	}
+	return result, err
+}
+
+func statementScript(sql, idempotencyKey, targetType string) string {
+	statements := make([]string, 0, 4)
+	if idempotencyKey == "" {
+		statements = append(statements, "BEGIN TRANSACTION;")
+	}
+	statements = append(statements, ensureStatement(sql))
+	if idempotencyKey != "" {
+		statements = append(statements,
+			"UPDATE "+idempotencyTable(targetType)+
+				" SET completed_at = now() WHERE job_key = "+
+				sqlStringLiteral(idempotencyKey)+";",
+		)
+	}
+	statements = append(statements, "COMMIT;")
+	return strings.Join(statements, "\n")
+}
+
+func bindStatement(sql string, parameters []string) (string, error) {
+	if !singleStatement(sql) {
+		return "", fmt.Errorf("statement execution accepts exactly one SQL statement")
+	}
+	var result strings.Builder
+	for i := 0; i < len(sql); {
+		if sql[i] == '\'' || sql[i] == '"' {
+			end := scanQuoted(sql, i, sql[i])
+			result.WriteString(sql[i:end])
+			i = end
+			continue
+		}
+		if sql[i] != '$' || i+1 >= len(sql) || sql[i+1] < '0' || sql[i+1] > '9' {
+			result.WriteByte(sql[i])
+			i++
+			continue
+		}
+		end := i + 1
+		for end < len(sql) && sql[end] >= '0' && sql[end] <= '9' {
+			end++
+		}
+		index, err := strconv.Atoi(sql[i+1 : end])
+		if err != nil || index <= 0 || index > len(parameters) {
+			return "", fmt.Errorf("parameter $%s is not provided", sql[i+1:end])
+		}
+		result.WriteString(parameters[index-1])
+		i = end
+	}
+	return strings.TrimSpace(result.String()), nil
+}
+
+func singleStatement(sql string) bool {
+	terminator := -1
+	for i := 0; i < len(sql); {
+		switch sql[i] {
+		case '\'', '"':
+			i = scanQuoted(sql, i, sql[i])
+		case ';':
+			if terminator >= 0 || strings.TrimSpace(sql[i+1:]) != "" {
+				return false
+			}
+			terminator = i
+			i++
+		default:
+			i++
+		}
+	}
+	return strings.TrimSpace(sql) != ""
+}
+
+func scanQuoted(sql string, start int, quote byte) int {
+	for i := start + 1; i < len(sql); i++ {
+		if sql[i] != quote {
+			continue
+		}
+		if i+1 < len(sql) && sql[i+1] == quote {
+			i++
+			continue
+		}
+		return i + 1
+	}
+	return len(sql)
 }
 
 func queryScript(
@@ -219,6 +317,7 @@ func (r *Runner) beginIdempotentWrite(
 	}
 	inserted, err := decodeResult(lines, 1)
 	if err != nil {
+		_, _ = r.run(context.Background(), "ROLLBACK;")
 		return false, err
 	}
 	if inserted.RowCount == 0 {

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -71,8 +72,8 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{Requeue: true}, nil
 	}
 
-	if strings.TrimSpace(job.Spec.SQL) == "" {
-		return r.jobFailure(ctx, original, job, "sql is required")
+	if err := validateJobSpec(job.Spec); err != nil {
+		return r.jobFailure(ctx, original, job, err.Error())
 	}
 	if job.Spec.Schedule != "" {
 		parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
@@ -324,6 +325,14 @@ func configureRunJob(
 		}
 		parameters = string(encoded)
 	}
+	connector := ""
+	if job.Spec.Connector != nil {
+		encoded, err := json.Marshal(job.Spec.Connector)
+		if err != nil {
+			return err
+		}
+		connector = string(encoded)
+	}
 	idempotency := job.Spec.IdempotencyKey
 	if idempotency == "" {
 		idempotency = oneShotJobName(job)
@@ -341,6 +350,7 @@ func configureRunJob(
 			{Name: "DUCKDB_AUTH_TOKEN_FILE", Value: "/var/run/plugin-duckdb/auth/token"},
 			{Name: "DUCKDB_JOB_SQL", Value: job.Spec.SQL},
 			{Name: "DUCKDB_JOB_PARAMETERS", Value: parameters},
+			{Name: "DUCKDB_JOB_CONNECTOR", Value: connector},
 			{Name: "DUCKDB_JOB_IDEMPOTENCY_KEY", Value: idempotency},
 			{Name: "DUCKDB_JOB_TIMEOUT", Value: timeout.String()},
 			{Name: "DUCKDB_JOB_RUN", ValueFrom: &corev1.EnvVarSource{
@@ -363,6 +373,7 @@ func configureRunJob(
 	}}
 	run.Spec.Template.Spec.SecurityContext = &corev1.PodSecurityContext{
 		RunAsNonRoot:   boolPtr(true),
+		FSGroup:        int64Ptr(65532),
 		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}
 	run.Spec.Template.Spec.Volumes = []corev1.Volume{{
@@ -376,6 +387,31 @@ func configureRunJob(
 			}},
 		}},
 	}}
+	if job.Spec.Connector != nil && job.Spec.Connector.SecretRef != nil {
+		key, err := connectorSecretKey(job.Spec.Connector)
+		if err != nil {
+			return err
+		}
+		run.Spec.Template.Spec.Containers[0].VolumeMounts = append(
+			run.Spec.Template.Spec.Containers[0].VolumeMounts,
+			corev1.VolumeMount{
+				Name:      "source",
+				MountPath: "/var/run/plugin-duckdb/source",
+				ReadOnly:  true,
+			},
+		)
+		run.Spec.Template.Spec.Volumes = append(run.Spec.Template.Spec.Volumes, corev1.Volume{
+			Name: "source",
+			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+				SecretName: job.Spec.Connector.SecretRef.Name,
+				Items: []corev1.KeyToPath{{
+					Key:  key,
+					Path: key,
+					Mode: int32Ptr(0o440),
+				}},
+			}},
+		})
+	}
 	return nil
 }
 
@@ -395,6 +431,89 @@ func (r *JobReconciler) jobFailure(
 		Message:            message,
 	})
 	return ctrl.Result{}, r.Status().Patch(ctx, job, client.MergeFrom(original))
+}
+
+var (
+	sqlIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	secretDataKey = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+)
+
+func validateJobSpec(spec duckdbv1alpha1.DuckDBJobSpec) error {
+	connector := spec.Connector
+	if connector == nil {
+		if strings.TrimSpace(spec.SQL) == "" {
+			return fmt.Errorf("sql or connector is required")
+		}
+		return nil
+	}
+	if strings.TrimSpace(spec.SQL) != "" || spec.Parameters != nil {
+		return fmt.Errorf("sql and parameters must be empty when connector is set")
+	}
+	if connector.SecretRef != nil {
+		if strings.TrimSpace(connector.SecretRef.Name) == "" {
+			return fmt.Errorf("connector secretRef name is required")
+		}
+		key, err := connectorSecretKey(connector)
+		if err != nil {
+			return err
+		}
+		if !secretDataKey.MatchString(key) {
+			return fmt.Errorf("connector Secret key is invalid")
+		}
+	}
+	if !sqlIdentifier.MatchString(connector.Destination.Table) ||
+		(connector.Destination.Schema != "" && !sqlIdentifier.MatchString(connector.Destination.Schema)) {
+		return fmt.Errorf("connector destination uses an invalid SQL identifier")
+	}
+	if connector.Destination.Mode != "" &&
+		connector.Destination.Mode != duckdbv1alpha1.DuckDBJobDestinationCreate &&
+		connector.Destination.Mode != duckdbv1alpha1.DuckDBJobDestinationAppend {
+		return fmt.Errorf("unsupported connector destination mode %q", connector.Destination.Mode)
+	}
+	switch connector.Type {
+	case duckdbv1alpha1.DuckDBJobConnectorPostgres:
+		if connector.Postgres == nil || connector.Parquet != nil || connector.SecretRef == nil {
+			return fmt.Errorf("Postgres connector requires postgres settings and secretRef")
+		}
+		if !sqlIdentifier.MatchString(connector.Postgres.Schema) ||
+			!sqlIdentifier.MatchString(connector.Postgres.Table) {
+			return fmt.Errorf("Postgres connector uses an invalid SQL identifier")
+		}
+	case duckdbv1alpha1.DuckDBJobConnectorParquet:
+		if connector.Parquet == nil || connector.Postgres != nil ||
+			(connector.SecretRef == nil && strings.TrimSpace(connector.Parquet.URI) == "") ||
+			(connector.SecretRef != nil && strings.TrimSpace(connector.Parquet.URI) != "") {
+			return fmt.Errorf("Parquet connector requires either a non-empty uri or secretRef")
+		}
+	default:
+		return fmt.Errorf("unsupported connector type %q", connector.Type)
+	}
+	return nil
+}
+
+func connectorSecretKey(connector *duckdbv1alpha1.DuckDBJobConnector) (string, error) {
+	switch connector.Type {
+	case duckdbv1alpha1.DuckDBJobConnectorPostgres:
+		if connector.Postgres == nil {
+			return "", fmt.Errorf("Postgres connector settings are required")
+		}
+		key := connector.Postgres.ConnectionKey
+		if key == "" {
+			key = "uri"
+		}
+		return key, nil
+	case duckdbv1alpha1.DuckDBJobConnectorParquet:
+		if connector.Parquet == nil {
+			return "", fmt.Errorf("Parquet connector settings are required")
+		}
+		key := connector.Parquet.URIKey
+		if key == "" {
+			key = "uri"
+		}
+		return key, nil
+	default:
+		return "", fmt.Errorf("unsupported connector type %q", connector.Type)
+	}
 }
 
 func oneShotJobName(job *duckdbv1alpha1.DuckDBJob) string {

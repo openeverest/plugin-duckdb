@@ -56,6 +56,77 @@ spec:
             type: object
           spec:
             properties:
+              connector:
+                description: |-
+                  Connector creates a supported parameterized source statement. SQL and
+                  Parameters must be omitted when Connector is set.
+                properties:
+                  destination:
+                    properties:
+                      mode:
+                        default: Create
+                        enum:
+                        - Create
+                        - Append
+                        type: string
+                      schema:
+                        default: main
+                        type: string
+                      table:
+                        type: string
+                    required:
+                    - table
+                    type: object
+                  parquet:
+                    properties:
+                      uri:
+                        description: |-
+                          URI may be used for a non-secret source. URIKey reads a source URI from
+                          the mounted Secret when SecretRef is configured.
+                        type: string
+                      uriKey:
+                        default: uri
+                        type: string
+                    type: object
+                  postgres:
+                    properties:
+                      connectionKey:
+                        default: uri
+                        description: ConnectionKey names the Secret key containing
+                          a PostgreSQL URI.
+                        type: string
+                      schema:
+                        type: string
+                      table:
+                        type: string
+                    required:
+                    - schema
+                    - table
+                    type: object
+                  secretRef:
+                    description: SecretRef is required for PostgreSQL and contains
+                      a connection URI.
+                    properties:
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  type:
+                    enum:
+                    - Postgres
+                    - Parquet
+                    type: string
+                required:
+                - destination
+                - type
+                type: object
               endpointRef:
                 description: |-
                   LocalObjectReference contains enough information to let you locate the
@@ -74,8 +145,8 @@ spec:
                 x-kubernetes-map-type: atomic
               idempotencyKey:
                 description: |-
-                  IdempotencyKey changes the durable job identity. Scheduled jobs append
-                  the Kubernetes Job name so each run is independently checkpointed.
+                  IdempotencyKey identifies the durable job operation. Scheduled runs append
+                  the Kubernetes Job name so each run checkpoints independently.
                 type: string
               image:
                 type: string
@@ -148,16 +219,15 @@ spec:
                 minimum: 0
                 type: integer
               schedule:
-                description: |-
-                  Schedule is an optional standard five-field cron expression. Omit it for
-                  a one-shot job.
+                description: Schedule is a standard five-field cron expression. Omit
+                  it for one-shot.
                 type: string
               serviceAccountName:
                 type: string
               sql:
                 description: |-
-                  SQL is one transactional prepared statement. Parameters may contain
-                  scalar JSON values and arrays supported by the endpoint query contract.
+                  SQL is one transactional prepared statement. Required when Connector is
+                  omitted.
                 type: string
               suspend:
                 type: boolean
@@ -166,7 +236,6 @@ spec:
                 type: string
             required:
             - endpointRef
-            - sql
             type: object
           status:
             properties:
