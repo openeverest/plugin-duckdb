@@ -1,0 +1,138 @@
+# Tiltfile for developing plugin-duckdb.
+#
+# Installs the released OpenEverest v2 core, then builds this plugin's image
+# and deploys its chart. The DuckLake provider is opt-in.
+#
+# Usage:
+#   make dev-up
+#   tilt up -f dev/Tiltfile
+
+def str2bool(v):
+    return str(v).lower() in ("yes", "true", "t", "1")
+
+update_settings(k8s_upsert_timeout_secs=180)
+
+load('ext://dotenv', 'dotenv')
+local_env_file = '{0}/.env'.format(config.main_dir)
+if os.path.exists(local_env_file):
+    print('Loading local .env file={0}'.format(local_env_file))
+    dotenv(fn=local_env_file)
+
+install_openeverest = str2bool(os.getenv('INSTALL_OPENEVEREST', 'true'))
+openeverest_version = os.getenv('OPENEVEREST_VERSION', '')
+openeverest_helm_repo = os.getenv(
+    'OPENEVEREST_HELM_REPO', 'https://openeverest.github.io/helm-charts/')
+everest_namespace = os.getenv('EVEREST_NAMESPACE', 'everest-system')
+ui_admin_password = os.getenv('UI_ADMIN_PASSWORD', 'admin')
+
+install_ducklake = str2bool(os.getenv('INSTALL_DUCKLAKE', 'false'))
+ducklake_version = os.getenv('DUCKLAKE_VERSION', '')
+
+plugin_dir = os.path.realpath('{0}/..'.format(config.main_dir))
+chart_dir = '{0}/charts/plugin-duckdb'.format(plugin_dir)
+print('Using plugin dir: {0}'.format(plugin_dir))
+
+k8s_context = os.getenv('K8S_CONTEXT', '')
+if k8s_context:
+    print('Using Kubernetes context: {0}'.format(k8s_context))
+    allow_k8s_contexts(k8s_context)
+
+docker_registry_url = os.getenv('DOCKER_REGISTRY_URL', '')
+if docker_registry_url:
+    print('Using Docker registry URL: {0}'.format(docker_registry_url))
+    default_registry(docker_registry_url)
+
+load('ext://helm_resource', 'helm_resource', 'helm_repo')
+
+core_deps = []
+if install_openeverest:
+    helm_repo(
+        'openeverest-repo',
+        openeverest_helm_repo,
+        labels=['openeverest'],
+    )
+
+    core_flags = [
+        '--create-namespace',
+        '--set', 'server.initialAdminPassword={0}'.format(ui_admin_password),
+        '--set', 'telemetry=false',
+        '--set', 'upgrade.preflightChecks=false',
+        '--set', 'kube-state-metrics.enabled=false',
+        '--set', 'monitoring.enabled=false',
+        '--set', 'createMonitoringResources=false',
+    ]
+    if openeverest_version:
+        core_flags = core_flags + ['--version', openeverest_version]
+    else:
+        core_flags = core_flags + ['--devel']
+
+    helm_resource(
+        'openeverest',
+        'openeverest-repo/openeverest',
+        release_name='everest',
+        namespace=everest_namespace,
+        flags=core_flags,
+        port_forwards=[port_forward(8080, 8080, 'Everest UI/API')],
+        resource_deps=['openeverest-repo'],
+        labels=['openeverest'],
+    )
+    core_deps = ['openeverest']
+
+if install_ducklake:
+    ducklake_flags = []
+    if ducklake_version:
+        ducklake_flags = ['--version', ducklake_version]
+    helm_resource(
+        'provider-ducklake',
+        'oci://ghcr.io/openeverest/charts/provider-ducklake',
+        namespace=everest_namespace,
+        flags=ducklake_flags,
+        resource_deps=core_deps,
+        labels=['providers'],
+    )
+
+local_resource(
+    'plugin-crds',
+    'kubectl apply --server-side --force-conflicts -f {0}/crds'.format(
+        chart_dir),
+    deps=['{0}/crds'.format(chart_dir)],
+    resource_deps=core_deps,
+    labels=['plugin'],
+)
+
+plugin_image = 'ghcr.io/openeverest/plugin-duckdb:tilt-dev'
+docker_build(
+    plugin_image,
+    context=plugin_dir,
+    dockerfile='{0}/Dockerfile'.format(plugin_dir),
+    only=[
+        'package.json',
+        'package-lock.json',
+        'tsconfig.json',
+        'vite.config.ts',
+        'src',
+        'go.mod',
+        'go.sum',
+        'api',
+        'cmd',
+        'internal',
+    ],
+    ignore=[
+        '**/*_test.go',
+    ],
+)
+
+helm_resource(
+    'plugin-duckdb',
+    chart_dir,
+    namespace=everest_namespace,
+    flags=[
+        '--create-namespace',
+        '--set', 'openeverest.enabled=true',
+        '--set', 'image.pullPolicy=IfNotPresent',
+    ],
+    image_deps=[plugin_image],
+    image_keys=[('image.repository', 'image.tag')],
+    resource_deps=['plugin-crds'] + core_deps,
+    labels=['plugin'],
+)

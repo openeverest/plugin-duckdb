@@ -60,6 +60,28 @@ helm-template: generate ## Render the chart in standalone and OpenEverest modes.
 docker-build: ## Build the container image.
 	docker build -t $(IMG) .
 
+.PHONY: k3d-cluster-up
+k3d-cluster-up: ## Create the local k3d cluster.
+	k3d cluster create --config ./dev/k3d_config.yaml
+
+.PHONY: k3d-cluster-down
+k3d-cluster-down: ## Delete the local k3d cluster.
+	k3d cluster delete --config ./dev/k3d_config.yaml
+
+.PHONY: k3d-cluster-reset
+k3d-cluster-reset: k3d-cluster-down k3d-cluster-up ## Recreate the local k3d cluster.
+
+.PHONY: dev-up
+dev-up: k3d-cluster-up ## Create the k3d cluster and start Tilt (dev/Tiltfile).
+	tilt up -f dev/Tiltfile
+
+.PHONY: dev-down
+dev-down: ## Remove what Tilt deployed (keeps the cluster).
+	tilt down -f dev/Tiltfile
+
+.PHONY: dev-destroy
+dev-destroy: k3d-cluster-down ## Delete the k3d cluster and everything in it.
+
 .PHONY: verify
 verify: generate ## Verify generated artifacts and formatting.
 	@test -z "$$(gofmt -l api cmd internal)" || (echo "Go files need gofmt"; gofmt -l api cmd internal; exit 1)
