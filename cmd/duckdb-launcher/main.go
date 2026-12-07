@@ -85,10 +85,13 @@ func restrictFilesystem(duckDBPath string) error {
 		{path: "/lib64", access: read},
 		{path: "/usr/lib", access: read},
 		{path: "/usr/lib64", access: read},
+		{path: "/usr/share", access: readOnly},
 		{path: "/etc/ssl", access: readOnly},
 		{path: "/etc", access: readOnly},
+		{path: "/proc", access: readOnly},
+		{path: "/dev", access: readOnly},
 		{path: "/home/nonroot/.duckdb/extensions", access: readOnly},
-		{path: "/tmp/duckdb-temp", access: temp},
+		{path: "/tmp", access: temp},
 	}
 	for _, rule := range rules {
 		parent, err := unix.Open(rule.path, unix.O_PATH|unix.O_CLOEXEC, 0)
