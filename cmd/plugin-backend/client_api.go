@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -241,6 +242,18 @@ func (s *backendServer) handleClientQuery(w http.ResponseWriter, r *http.Request
 		writeClientError(w, http.StatusBadRequest, "invalid_request", "sql is required")
 		return
 	}
+	if strings.TrimSpace(req.ID) == "" {
+		value := make([]byte, 16)
+		if _, err := rand.Read(value); err != nil {
+			writeClientError(w, http.StatusInternalServerError, "request_error", "could not generate query id")
+			return
+		}
+		req.ID = hex.EncodeToString(value)
+	}
+	if !auditQueryID.MatchString(req.ID) {
+		writeClientError(w, http.StatusBadRequest, "invalid_request", "query id is invalid")
+		return
+	}
 	pageSize, ok := normalizePageSize(req.PageSize)
 	if !ok {
 		writeClientError(w, http.StatusBadRequest, "invalid_request",
@@ -257,10 +270,36 @@ func (s *backendServer) handleClientQuery(w http.ResponseWriter, r *http.Request
 	started := time.Now()
 	fingerprint := queryFingerprint(req.SQL)
 	session, _ := s.clientSessions.get(mustBearerToken(r))
-	s.recordQueryEvent(r.Context(), endpoint, instance, session.subject, safeAuditQueryID(req.ID),
+	identity := callerIdentity{Subject: session.subject}
+	lease, limits, err := s.acquireQueryQuota(r, endpoint, instance, identity)
+	if err != nil {
+		quotaErrorResponse(w, err)
+		return
+	}
+	defer func() {
+		releaseContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = lease.Release(releaseContext)
+	}()
+	actor := redactedSubject(identity)
+	ownerKey := endpoint.Namespace + "/" + endpoint.Name + "/" + req.ID
+	claimed, err := s.quotaManager.ClaimOwner(
+		r.Context(), ownerKey, actor, defaultQueryOwnershipRetention,
+	)
+	if err != nil {
+		quotaErrorResponse(w, err)
+		return
+	}
+	if !claimed {
+		writeClientError(w, http.StatusConflict, "query_id_conflict", "query id is owned by another caller")
+		return
+	}
+	gatewayQueryActive(1)
+	defer gatewayQueryActive(-1)
+	s.recordQueryEvent(r.Context(), endpoint, instance, actor, safeAuditQueryID(req.ID),
 		fingerprint, "QuerySubmitted", "Normal", 0, 0, "")
 	status, _, body, err := s.endpointRequest(
-		r, endpoint, http.MethodPost, "/api/v1/query", payload,
+		withRequestQuota(r, limits), endpoint, http.MethodPost, "/api/v1/query", payload,
 	)
 	if err != nil {
 		writeEndpointTransportError(w, err)
@@ -268,7 +307,7 @@ func (s *backendServer) handleClientQuery(w http.ResponseWriter, r *http.Request
 	}
 	if status != http.StatusOK {
 		rows, code := responseRowCount(body), responseErrorCode(body)
-		s.recordQueryEvent(r.Context(), endpoint, instance, session.subject, safeAuditQueryID(req.ID),
+		s.recordQueryEvent(r.Context(), endpoint, instance, actor, safeAuditQueryID(req.ID),
 			fingerprint, "QueryFailed", "Warning", time.Since(started), rows, code)
 		copyEndpointResponse(w, status, body)
 		return
@@ -283,15 +322,19 @@ func (s *backendServer) handleClientQuery(w http.ResponseWriter, r *http.Request
 		writeClientError(w, http.StatusBadGateway, "invalid_runtime_response", err.Error())
 		return
 	}
-	s.recordQueryEvent(r.Context(), endpoint, instance, session.subject, safeAuditQueryID(req.ID),
+	s.recordQueryEvent(r.Context(), endpoint, instance, actor, safeAuditQueryID(req.ID),
 		fingerprint, "QueryCompleted", "Normal", time.Since(started), result.RowCount, "")
 	writeJSON(w, page)
 }
 
 func (s *backendServer) handleClientQueryStatus(w http.ResponseWriter, r *http.Request) {
-	_, endpoint, _, err := s.authorizeClientSession(r)
+	session, endpoint, _, err := s.authorizeClientSession(r)
 	if err != nil {
 		writeClientAuthError(w, err)
+		return
+	}
+	if !s.authorizeClientQueryOwner(r.Context(), session.subject, endpoint, r.PathValue("id")) {
+		writeClientError(w, http.StatusForbidden, "query_forbidden", "query is owned by another caller")
 		return
 	}
 	offset, pageSize, err := parsePageRequest(r)
@@ -342,6 +385,10 @@ func (s *backendServer) handleClientCancelQuery(w http.ResponseWriter, r *http.R
 		writeClientAuthError(w, err)
 		return
 	}
+	if !s.authorizeClientQueryOwner(r.Context(), session.subject, endpoint, r.PathValue("id")) {
+		writeClientError(w, http.StatusForbidden, "query_forbidden", "query is owned by another caller")
+		return
+	}
 	path := "/api/v1/queries/" + url.PathEscape(r.PathValue("id"))
 	status, _, body, err := s.endpointRequest(r, endpoint, http.MethodDelete, path, nil)
 	if err != nil {
@@ -352,9 +399,27 @@ func (s *backendServer) handleClientCancelQuery(w http.ResponseWriter, r *http.R
 	if status >= http.StatusBadRequest {
 		reason, severity, code = "QueryCancelFailed", "Warning", responseErrorCode(body)
 	}
-	s.recordQueryEvent(r.Context(), endpoint, instance, session.subject,
+	s.recordQueryEvent(r.Context(), endpoint, instance,
+		redactedSubject(callerIdentity{Subject: session.subject}),
 		safeAuditQueryID(r.PathValue("id")), "", reason, severity, 0, 0, code)
 	copyEndpointResponse(w, status, body)
+}
+
+func (s *backendServer) authorizeClientQueryOwner(
+	ctx context.Context,
+	subject string,
+	endpoint *duckdbv1alpha1.DuckDBEndpoint,
+	queryID string,
+) bool {
+	owned, known, err := s.quotaManager.OwnerMatches(
+		ctx,
+		endpoint.Namespace+"/"+endpoint.Name+"/"+safeAuditQueryID(queryID),
+		redactedSubject(callerIdentity{Subject: subject}),
+	)
+	if err != nil {
+		return false
+	}
+	return !known || owned
 }
 
 func (s *backendServer) authorizeClientSession(

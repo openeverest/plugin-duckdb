@@ -168,7 +168,7 @@ func (s *backendServer) acquireQueryQuota(
 			Scope: quota.ScopeGroup, Key: group, Limits: groupLimits,
 		})
 	}
-	lease, err := s.quotaManager.Acquire(dimensions)
+	lease, err := s.quotaManager.Acquire(r.Context(), dimensions)
 	if err != nil {
 		return nil, quota.Limits{}, err
 	}

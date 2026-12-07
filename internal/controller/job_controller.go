@@ -30,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
+	"github.com/openeverest/plugin-duckdb/internal/quota"
 )
 
 const (
@@ -105,29 +106,14 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return r.jobFailure(ctx, original, job, "jobs require a ReadWrite endpoint")
 	}
 
-	quotaAvailable, err := r.jobQuotaAvailable(ctx, job, endpoint)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if !quotaAvailable {
-		job.Status.ObservedGeneration = job.Generation
-		job.Status.Phase = duckdbv1alpha1.DuckDBJobPending
-		job.Status.Message = "waiting for endpoint job concurrency quota"
-		meta.SetStatusCondition(&job.Status.Conditions, metav1.Condition{
-			Type: jobConditionReady, Status: metav1.ConditionFalse,
-			ObservedGeneration: job.Generation, Reason: reasonJobQuotaExceeded,
-			Message: job.Status.Message,
-		})
-		if err := r.Status().Patch(ctx, job, client.MergeFrom(original)); err != nil {
+	if job.Spec.Schedule == "" && !job.Spec.Suspend {
+		_, held, err := r.reserveJobRun(ctx, job, endpoint, oneShotJobName(job))
+		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if r.Recorder != nil && original.Status.Message != job.Status.Message {
-			r.Recorder.Event(job, corev1.EventTypeWarning, reasonJobQuotaExceeded, job.Status.Message)
+		if !held {
+			return r.jobQuotaBlocked(ctx, original, job)
 		}
-		if original.Status.Message != job.Status.Message {
-			duckDBJobQuotaRejections.Inc()
-		}
-		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 
 	if job.Spec.Schedule != "" {
@@ -153,8 +139,34 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	job.Status.SucceededRuns = 0
 	job.Status.FailedRuns = 0
 	job.Status.ActiveRun = ""
+	quotaBlocked := false
 	for i := range jobs.Items {
 		run := &jobs.Items[i]
+		terminal := jobComplete(run) || jobFailed(run)
+		if terminal {
+			_ = r.releaseJobRun(ctx, job, endpoint, run.Name)
+		} else if job.Spec.Schedule != "" {
+			_, held, err := r.reserveJobRun(ctx, job, endpoint, run.Name)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if !held {
+				quotaBlocked = true
+				if run.Spec.Suspend == nil || !*run.Spec.Suspend {
+					patch := client.MergeFrom(run.DeepCopy())
+					run.Spec.Suspend = boolPtr(true)
+					if err := r.Patch(ctx, run, patch); err != nil {
+						return ctrl.Result{}, err
+					}
+				}
+			} else if run.Spec.Suspend == nil || *run.Spec.Suspend {
+				patch := client.MergeFrom(run.DeepCopy())
+				run.Spec.Suspend = boolPtr(false)
+				if err := r.Patch(ctx, run, patch); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+		}
 		job.Status.LastRun = run.Name
 		if run.Status.StartTime != nil {
 			job.Status.LastStartTime = run.Status.StartTime
@@ -176,6 +188,9 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	if job.Spec.Suspend {
 		job.Status.Phase = duckdbv1alpha1.DuckDBJobSuspended
 		job.Status.Message = "job execution is suspended"
+	} else if quotaBlocked {
+		job.Status.Phase = duckdbv1alpha1.DuckDBJobPending
+		job.Status.Message = "waiting for endpoint job concurrency quota"
 	} else if job.Status.ActiveRun != "" {
 		job.Status.Phase = duckdbv1alpha1.DuckDBJobRunning
 		job.Status.Message = "job run is active"
@@ -197,6 +212,10 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		Reason:             string(job.Status.Phase),
 		Message:            job.Status.Message,
 	})
+	if quotaBlocked {
+		condition := meta.FindStatusCondition(job.Status.Conditions, jobConditionReady)
+		condition.Reason = reasonJobQuotaExceeded
+	}
 	if err := r.Status().Patch(ctx, job, client.MergeFrom(original)); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -213,35 +232,71 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	return ctrl.Result{}, nil
 }
 
-func (r *JobReconciler) jobQuotaAvailable(
+func (r *JobReconciler) reserveJobRun(
 	ctx context.Context,
 	job *duckdbv1alpha1.DuckDBJob,
 	endpoint *duckdbv1alpha1.DuckDBEndpoint,
-) (bool, error) {
+	holder string,
+) (*quota.Lease, bool, error) {
 	limit := endpoint.Spec.Quotas.MaxConcurrentJobs
 	if limit == 0 {
 		limit = 2
 	}
-	runs := &batchv1.JobList{}
-	if err := r.List(ctx, runs,
-		client.InNamespace(job.Namespace),
-		client.MatchingLabels{endpointLabel: endpoint.Name},
-	); err != nil {
-		return false, err
+	ttl := job.Spec.Timeout.Duration + 10*time.Minute
+	if ttl < 15*time.Minute {
+		ttl = 15 * time.Minute
 	}
-	active := int32(0)
-	ownActive := false
-	for i := range runs.Items {
-		run := &runs.Items[i]
-		if jobComplete(run) || jobFailed(run) {
-			continue
-		}
-		active++
-		if run.Labels[jobLabel] == job.Name {
-			ownActive = true
-		}
+	return quota.NewKubernetesManager(r.Client, job.Namespace).Reserve(ctx, quota.Dimension{
+		Scope: quota.ScopeJob,
+		Key:   job.Namespace + "/" + endpoint.Name,
+		Limits: quota.Limits{
+			MaxConcurrent: limit,
+			Timeout:       ttl,
+		},
+	}, holder, ttl)
+}
+
+func (r *JobReconciler) releaseJobRun(
+	ctx context.Context,
+	job *duckdbv1alpha1.DuckDBJob,
+	endpoint *duckdbv1alpha1.DuckDBEndpoint,
+	holder string,
+) error {
+	limit := endpoint.Spec.Quotas.MaxConcurrentJobs
+	if limit == 0 {
+		limit = 2
 	}
-	return active < limit || ownActive, nil
+	return quota.NewKubernetesManager(r.Client, job.Namespace).ReleaseReservation(ctx, quota.Dimension{
+		Scope: quota.ScopeJob,
+		Key:   job.Namespace + "/" + endpoint.Name,
+		Limits: quota.Limits{
+			MaxConcurrent: limit,
+		},
+	}, holder)
+}
+
+func (r *JobReconciler) jobQuotaBlocked(
+	ctx context.Context,
+	original, job *duckdbv1alpha1.DuckDBJob,
+) (ctrl.Result, error) {
+	job.Status.ObservedGeneration = job.Generation
+	job.Status.Phase = duckdbv1alpha1.DuckDBJobPending
+	job.Status.Message = "waiting for endpoint job concurrency quota"
+	meta.SetStatusCondition(&job.Status.Conditions, metav1.Condition{
+		Type: jobConditionReady, Status: metav1.ConditionFalse,
+		ObservedGeneration: job.Generation, Reason: reasonJobQuotaExceeded,
+		Message: job.Status.Message,
+	})
+	if err := r.Status().Patch(ctx, job, client.MergeFrom(original)); err != nil {
+		return ctrl.Result{}, err
+	}
+	if r.Recorder != nil && original.Status.Message != job.Status.Message {
+		r.Recorder.Event(job, corev1.EventTypeWarning, reasonJobQuotaExceeded, job.Status.Message)
+	}
+	if original.Status.Message != job.Status.Message {
+		duckDBJobQuotaRejections.Inc()
+	}
+	return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 }
 
 func (r *JobReconciler) recordJobPhaseEvent(
@@ -466,6 +521,9 @@ func configureRunJob(
 		idempotency = oneShotJobName(job)
 	}
 	run.Spec.Template.ObjectMeta.Labels = mergeStringMap(run.Spec.Template.ObjectMeta.Labels, labels)
+	if job.Spec.Schedule != "" {
+		run.Spec.Suspend = boolPtr(true)
+	}
 	run.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyNever
 	run.Spec.Template.Spec.ServiceAccountName = job.Spec.ServiceAccountName
 	jobRun := corev1.EnvVar{Name: "DUCKDB_JOB_RUN"}

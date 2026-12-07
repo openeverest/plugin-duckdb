@@ -25,26 +25,32 @@ runtime `emptyDir`. Pod memory and CPU requests/limits should still be set with
 `spec.quotas.identity` and `spec.quotas.group` can lower endpoint limits for
 each authenticated subject and each of that subject's groups. Their default
 concurrency is 2 and 8 respectively. The lowest applicable endpoint, chart,
-identity, and group value wins. Identity and group names are used only as
-in-process quota keys and are not Prometheus labels, event annotations, logs,
-or status values.
+identity, and group value wins. Identity and group names are hashed into
+reservation Lease names and are not Prometheus labels, event annotations,
+logs, or status values.
 
 OpenEverest chart defaults add bounded namespace and DuckLake Instance scopes:
 32 and 16 active queries, respectively. The chart also exposes duration,
 row, and byte ceilings for namespace, Instance, identity, and group scopes.
 Edit `quotas.*` in values and validate them with the included values schema.
-The backend is intentionally single-replica while these admission counters are
-process-local; use an external accounting service for a shared multi-process
-counter when required.
+Admission is implemented with atomic Kubernetes `Lease` reservation slots in
+the backend release namespace. Two backend pods and rolling replacements use
+the same slots, so there is no independent process-local counter or rollover
+window. Each reservation expires after the effective query timeout plus a
+30-second fail-closed grace period. A backend crash therefore leaves a brief
+stale reservation; retrying clients receive `429 Retry-After: 1` until expiry.
+Successful and canceled requests delete their reservations immediately.
 
 ## Job limits
 
-`spec.quotas.maxConcurrentJobs` defaults to 2 and applies to active Kubernetes
-Jobs plus running query-gateway job requests. The controller delays a new
-endpoint job when the Kubernetes run count is full and the runtime rejects
-excess job submissions with a retryable `429`. The job runner honors
-`Retry-After` until its existing job timeout. Scheduled jobs retain
-`ForbidConcurrent`.
+`spec.quotas.maxConcurrentJobs` defaults to 2. One-shot runs reserve a shared
+Lease atomically before their Kubernetes Job is created. Scheduled Job
+templates are initially suspended; when a Kubernetes Job is actually created,
+the controller atomically reserves a slot and only then unsuspends that run.
+Concurrent reconciles and separate schedules cannot bypass the limit. The
+endpoint runtime also rejects excess active job requests with a retryable
+`429`; the job runner honors `Retry-After` until its existing timeout.
+Scheduled jobs retain `ForbidConcurrent` within each schedule.
 
 ## Errors and retry
 
@@ -69,11 +75,14 @@ Events and metrics never include SQL, parameters, results, source URIs,
 connection strings, or Secret values. Query fingerprinting is one-way, and it
 does not replace authorization.
 
-Query status and cancellation are bound to the authenticated owner in the
-backend. `admin` grants may operate on unknown query IDs, which supports
-recovery after a backend restart. Jobs created through OpenEverest carry only a
-redacted actor annotation; raw identity remains in the entitlement grant,
-where authorization already resolves.
+Query status and cancellation are bound to a durable, redacted owner claim
+stored in a fixed-size pool of Kubernetes Lease slots. The pool is hard-bounded
+at 4,096 claims with bounded probing; exhaustion fails closed with retryable
+`429`. Claims survive backend restart and expire after ten minutes. A caller
+with an expired or unknown ownership claim cannot observe or cancel that query;
+`admin` grants may operate on unknown query IDs for recovery. Jobs created
+through OpenEverest carry only a redacted actor annotation; raw identity
+remains in the entitlement grant, where authorization already resolves.
 
 ## Composability
 
@@ -82,4 +91,5 @@ OpenEverest endpoint grant have authorized it. Kubernetes object quotas may
 still prevent workload creation, and pod eviction may occur if container
 resources are undersized. The quota/accounting interfaces use fixed scope keys,
 so future cluster-wide or externally durable accounting can replace the
-in-process counter without copying usage data into labels or CR status.
+Lease reservation manager with another shared implementation without copying
+usage data into labels or CR status.

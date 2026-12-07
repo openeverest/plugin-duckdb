@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,7 +19,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/openeverest/plugin-duckdb/internal/quota"
@@ -49,14 +49,7 @@ type backendServer struct {
 	clientSessions       *clientSessionStore
 	clientTrustedProxies []*net.IPNet
 	quotas               gatewayQuotas
-	quotaManager         *quota.Manager
-	queryOwnersMu        sync.Mutex
-	queryOwners          map[string]queryOwnership
-}
-
-type queryOwnership struct {
-	actor   string
-	expires time.Time
+	quotaManager         quota.Admission
 }
 
 type duckLakeInstance struct {
@@ -150,8 +143,7 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 		clientSessions:       newClientSessionStore(),
 		clientTrustedProxies: clientTrustedProxyNetworks(),
 		quotas:               quotasFromEnvironment(),
-		quotaManager:         quota.NewManager(),
-		queryOwners:          make(map[string]queryOwnership),
+		quotaManager:         quota.NewKubernetesManager(kube, os.Getenv("POD_NAMESPACE")),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /main.js", func(w http.ResponseWriter, _ *http.Request) {
@@ -635,6 +627,18 @@ func (s *backendServer) handleProxyQuery(w http.ResponseWriter, r *http.Request)
 		apiError(w, http.StatusBadRequest, "namespace, endpoint, and sql are required")
 		return
 	}
+	if strings.TrimSpace(req.ID) == "" {
+		random := make([]byte, 16)
+		if _, err := rand.Read(random); err != nil {
+			apiError(w, http.StatusInternalServerError, "generate query id failed")
+			return
+		}
+		req.ID = hex.EncodeToString(random)
+	}
+	if !auditQueryID.MatchString(req.ID) {
+		apiError(w, http.StatusBadRequest, "query id is invalid")
+		return
+	}
 	jwt, endpoint, instance, err := s.authorizeEndpoint(
 		r.Context(), callerRequestJWT(r), req.Namespace, req.Endpoint, roleRead,
 	)
@@ -672,7 +676,11 @@ func (s *backendServer) handleProxyQuery(w http.ResponseWriter, r *http.Request)
 		gatewayAccounting("rejected", 0, 0, 0)
 		return
 	}
-	defer lease.Release()
+	defer func() {
+		releaseContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = lease.Release(releaseContext)
+	}()
 	gatewayQueryActive(1)
 	defer gatewayQueryActive(-1)
 	payload, err := json.Marshal(map[string]any{
@@ -689,9 +697,18 @@ func (s *backendServer) handleProxyQuery(w http.ResponseWriter, r *http.Request)
 	subject := redactedSubject(identity)
 	auditID := safeAuditQueryID(req.ID)
 	ownerKey := req.Namespace + "/" + req.Endpoint + "/" + auditID
-	if auditID != "generated" && !s.claimQuery(ownerKey, subject) {
-		apiError(w, http.StatusConflict, "query id is owned by another caller")
-		return
+	if auditID != "generated" {
+		claimed, claimErr := s.quotaManager.ClaimOwner(
+			r.Context(), ownerKey, subject, defaultQueryOwnershipRetention,
+		)
+		if claimErr != nil {
+			quotaErrorResponse(w, claimErr)
+			return
+		}
+		if !claimed {
+			apiError(w, http.StatusConflict, "query id is owned by another caller")
+			return
+		}
 	}
 	s.recordQueryEvent(r.Context(), endpoint, instance, subject, auditID, fingerprint,
 		"QuerySubmitted", "Normal", 0, 0, "")
@@ -706,11 +723,6 @@ func (s *backendServer) handleProxyQuery(w http.ResponseWriter, r *http.Request)
 	if value := capture.Header().Get("X-DuckDB-Usage-Rows"); value != "" {
 		if parsed, err := strconv.Atoi(value); err == nil && parsed >= 0 {
 			rows = parsed
-		}
-	}
-	if auditID == "generated" {
-		if queryID := responseQueryID(capture.body.Bytes()); queryID != "" {
-			s.claimQuery(req.Namespace+"/"+req.Endpoint+"/"+queryID, subject)
 		}
 	}
 	usageBytes := capture.bytes
@@ -773,17 +785,6 @@ func responseRowCount(body []byte) int {
 	}
 	_ = json.Unmarshal(body, &result)
 	return result.RowCount
-}
-
-func responseQueryID(body []byte) string {
-	var result struct {
-		QueryID string `json:"queryId"`
-	}
-	_ = json.Unmarshal(body, &result)
-	if !auditQueryID.MatchString(result.QueryID) {
-		return ""
-	}
-	return result.QueryID
 }
 
 func responseErrorCode(body []byte) string {
@@ -904,23 +905,6 @@ func (s *backendServer) handleCancelQuery(w http.ResponseWriter, r *http.Request
 	)
 }
 
-func (s *backendServer) claimQuery(key, actor string) bool {
-	now := time.Now()
-	s.queryOwnersMu.Lock()
-	defer s.queryOwnersMu.Unlock()
-	for id, ownership := range s.queryOwners {
-		if now.After(ownership.expires) {
-			delete(s.queryOwners, id)
-		}
-	}
-	owned, ok := s.queryOwners[key]
-	if ok && owned.actor != actor {
-		return false
-	}
-	s.queryOwners[key] = queryOwnership{actor: actor, expires: now.Add(defaultQueryOwnershipRetention)}
-	return true
-}
-
 const defaultQueryOwnershipRetention = 10 * time.Minute
 
 func (s *backendServer) authorizeQueryOwner(
@@ -935,16 +919,12 @@ func (s *backendServer) authorizeQueryOwner(
 		return false
 	}
 	key := endpoint.Namespace + "/" + endpoint.Name + "/" + safeAuditQueryID(queryID)
-	s.queryOwnersMu.Lock()
-	owned, known := s.queryOwners[key]
-	if known && time.Now().After(owned.expires) {
-		delete(s.queryOwners, key)
-		known = false
+	owned, known, err := s.quotaManager.OwnerMatches(ctx, key, redactedSubject(identity))
+	if err != nil {
+		return false
 	}
-	s.queryOwnersMu.Unlock()
-	actor := redactedSubject(identity)
 	if known {
-		return owned.actor == actor
+		return owned
 	}
 	roles, err := s.instanceGrantRoles(ctx, jwt, instance)
 	return err == nil && roleAllows(roles, roleAdmin)

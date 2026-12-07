@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -78,6 +79,10 @@ func TestJobReconcilerCreatesScheduledForbidConcurrentCronJob(t *testing.T) {
 		cronJob.Spec.ConcurrencyPolicy != batchv1.ForbidConcurrent {
 		t.Fatalf("cron job spec = %#v", cronJob.Spec)
 	}
+	if cronJob.Spec.JobTemplate.Spec.Suspend == nil ||
+		!*cronJob.Spec.JobTemplate.Spec.Suspend {
+		t.Fatal("scheduled run is not suspended until a quota slot is reserved")
+	}
 	if cronJob.Spec.JobTemplate.Labels[jobLabel] != job.Name {
 		t.Fatalf("cron job labels = %#v", cronJob.Spec.JobTemplate.Labels)
 	}
@@ -107,19 +112,74 @@ func TestJobReconcilerRejectsReadOnlyEndpoint(t *testing.T) {
 func TestJobQuotaAvailableBlocksEndpointOverload(t *testing.T) {
 	job, endpoint := testJobObjects()
 	endpoint.Spec.Quotas.MaxConcurrentJobs = 1
-	active := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
-		Name: "other-run", Namespace: job.Namespace,
-		Labels: map[string]string{
-			jobLabel: "other", endpointLabel: endpoint.Name,
-		},
-	}}
-	reconciler, _ := testJobReconciler(t, job, endpoint, active)
-	available, err := reconciler.jobQuotaAvailable(context.Background(), job, endpoint)
+	reconciler, _ := testJobReconciler(t, job, endpoint)
+	_, first, err := reconciler.reserveJobRun(context.Background(), job, endpoint, "other-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first {
+		t.Fatal("first reservation failed")
+	}
+	_, available, err := reconciler.reserveJobRun(
+		context.Background(), job, endpoint, "second-run",
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if available {
 		t.Fatal("endpoint overload was accepted")
+	}
+}
+
+func TestConcurrentScheduledReconcilesReserveOneRun(t *testing.T) {
+	jobA, endpoint := testJobObjects()
+	jobA.Spec.Schedule = "*/5 * * * *"
+	jobA.Finalizers = []string{jobFinalizer}
+	jobA.Spec.Connector = nil
+	jobB := jobA.DeepCopy()
+	jobB.Name = "import-b"
+	jobB.ResourceVersion = ""
+	runA := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Name: "schedule-a-1", Namespace: jobA.Namespace,
+		Labels: map[string]string{jobLabel: jobA.Name, endpointLabel: endpoint.Name},
+	}, Spec: batchv1.JobSpec{Suspend: boolPtr(true)}}
+	runB := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Name: "schedule-b-1", Namespace: jobB.Namespace,
+		Labels: map[string]string{jobLabel: jobB.Name, endpointLabel: endpoint.Name},
+	}, Spec: batchv1.JobSpec{Suspend: boolPtr(true)}}
+	endpoint.Spec.Quotas.MaxConcurrentJobs = 1
+	reconciler, kube := testJobReconciler(t, jobA, jobB, endpoint, runA, runB)
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	for _, job := range []*duckdbv1alpha1.DuckDBJob{jobA, jobB} {
+		go func(job *duckdbv1alpha1.DuckDBJob) {
+			<-start
+			_, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+				NamespacedName: client.ObjectKeyFromObject(job),
+			})
+			errs <- err
+		}(job)
+	}
+	close(start)
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	active := 0
+	for _, name := range []string{runA.Name, runB.Name} {
+		updated := &batchv1.Job{}
+		if err := kube.Get(t.Context(), types.NamespacedName{
+			Namespace: jobA.Namespace, Name: name,
+		}, updated); err != nil {
+			t.Fatal(err)
+		}
+		if updated.Spec.Suspend == nil || !*updated.Spec.Suspend {
+			active++
+		}
+	}
+	if active != 1 {
+		t.Fatalf("running scheduled jobs = %d", active)
 	}
 }
 
@@ -236,6 +296,7 @@ func testJobReconciler(
 		corev1.AddToScheme,
 		batchv1.AddToScheme,
 		eventsv1.AddToScheme,
+		coordinationv1.AddToScheme,
 		duckdbv1alpha1.AddToScheme,
 	} {
 		if err := add(scheme); err != nil {
