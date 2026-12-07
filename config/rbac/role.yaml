@@ -30,6 +30,19 @@ rules:
   - update
   - watch
 - apiGroups:
+  - batch
+  resources:
+  - cronjobs
+  - jobs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - coordination.k8s.io
   resources:
   - leases
@@ -45,6 +58,7 @@ rules:
   - duckdb.openeverest.io
   resources:
   - duckdbendpoints
+  - duckdbjobs
   verbs:
   - create
   - delete
@@ -57,6 +71,7 @@ rules:
   - duckdb.openeverest.io
   resources:
   - duckdbendpoints/status
+  - duckdbjobs/status
   verbs:
   - get
   - patch

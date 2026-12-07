@@ -33,9 +33,10 @@ var (
 )
 
 type Request struct {
-	ID         string `json:"id,omitempty"`
-	SQL        string `json:"sql"`
-	Parameters []any  `json:"parameters,omitempty"`
+	ID             string `json:"id,omitempty"`
+	SQL            string `json:"sql"`
+	Parameters     []any  `json:"parameters,omitempty"`
+	IdempotencyKey string `json:"idempotencyKey,omitempty"`
 }
 
 type Result struct {
@@ -53,6 +54,7 @@ type Executor interface {
 type RunnerConfig struct {
 	DuckDBPath     string
 	StartupSQL     string
+	TargetType     string
 	ReadOnly       bool
 	MaxResultRows  int64
 	MaxMemoryBytes int64
@@ -129,24 +131,64 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 	}
 	execute += ";"
 
-	script := queryScript(request.SQL, execute, r.config.ReadOnly, r.config.MaxResultRows)
+	alreadyCompleted := false
+	if request.IdempotencyKey != "" {
+		if r.config.ReadOnly {
+			return Result{}, &ExecutionError{Message: "idempotency keys require a read-write endpoint"}
+		}
+		alreadyCompleted, err = r.beginIdempotentWrite(ctx, request.IdempotencyKey)
+		if err != nil {
+			return Result{}, err
+		}
+		if alreadyCompleted {
+			return Result{Columns: []string{}, Rows: []map[string]any{}}, nil
+		}
+	}
+
+	script := queryScript(
+		request.SQL,
+		execute,
+		r.config.ReadOnly,
+		r.config.MaxResultRows,
+		request.IdempotencyKey,
+		r.config.TargetType,
+	)
 
 	lines, err := r.run(ctx, script)
+	if err != nil && request.IdempotencyKey != "" {
+		_, _ = r.run(context.Background(), "ROLLBACK;")
+	}
 	if err != nil {
 		return Result{}, err
 	}
 	return decodeResult(lines, int(r.config.MaxResultRows))
 }
 
-func queryScript(sql, execute string, readOnly bool, maxRows int64) string {
+func queryScript(
+	sql, execute string,
+	readOnly bool,
+	maxRows int64,
+	idempotencyKey, targetType string,
+) string {
 	if !readOnly {
-		return strings.Join([]string{
-			"BEGIN TRANSACTION;",
-			"PREPARE plugin_query AS " + sql + ";",
+		statements := make([]string, 0, 6)
+		if idempotencyKey == "" {
+			statements = append(statements, "BEGIN TRANSACTION;")
+		}
+		statements = append(statements,
+			"PREPARE plugin_query AS "+sql+";",
 			execute,
 			"DEALLOCATE PREPARE plugin_query;",
-			"COMMIT;",
-		}, "\n")
+		)
+		if idempotencyKey != "" {
+			statements = append(statements,
+				"UPDATE "+idempotencyTable(targetType)+
+					" SET completed_at = now() WHERE job_key = "+
+					sqlStringLiteral(idempotencyKey)+";",
+			)
+		}
+		statements = append(statements, "COMMIT;")
+		return strings.Join(statements, "\n")
 	}
 	return strings.Join([]string{
 		"BEGIN TRANSACTION READ ONLY;",
@@ -156,6 +198,48 @@ func queryScript(sql, execute string, readOnly bool, maxRows int64) string {
 		"DEALLOCATE PREPARE plugin_query;",
 		"ROLLBACK;",
 	}, "\n")
+}
+
+func (r *Runner) beginIdempotentWrite(
+	ctx context.Context,
+	key string,
+) (bool, error) {
+	table := idempotencyTable(r.config.TargetType)
+	script := strings.Join([]string{
+		"BEGIN TRANSACTION;",
+		"CREATE TABLE IF NOT EXISTS " + table +
+			" (job_key VARCHAR PRIMARY KEY, completed_at TIMESTAMPTZ);",
+		"INSERT INTO " + table +
+			" (job_key) VALUES (" + sqlStringLiteral(key) +
+			") ON CONFLICT DO NOTHING RETURNING job_key;",
+	}, "\n")
+	lines, err := r.run(ctx, script)
+	if err != nil {
+		return false, err
+	}
+	inserted, err := decodeResult(lines, 1)
+	if err != nil {
+		return false, err
+	}
+	if inserted.RowCount == 0 {
+		_, rollbackErr := r.run(context.Background(), "ROLLBACK;")
+		if rollbackErr != nil {
+			return false, rollbackErr
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func idempotencyTable(targetType string) string {
+	if targetType == "ducklake" {
+		return "lake.__plugin_duckdb_job_checkpoints"
+	}
+	return "main.__plugin_duckdb_job_checkpoints"
+}
+
+func sqlStringLiteral(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
 func (r *Runner) Close() error {

@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	maxRequestBody = 1024 * 1024
-	maxQueryID     = 64
+	maxRequestBody    = 1024 * 1024
+	maxQueryID        = 64
+	maxIdempotencyKey = 256
 )
 
 var errExplicitCancel = errors.New("query explicitly canceled")
@@ -113,6 +114,11 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 	queryID, err := normalizeQueryID(request.ID)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if len(request.IdempotencyKey) > maxIdempotencyKey {
+		writeError(w, http.StatusBadRequest, "invalid_request",
+			fmt.Sprintf("idempotency key exceeds %d characters", maxIdempotencyKey))
 		return
 	}
 	if !acquire(s.permit) {

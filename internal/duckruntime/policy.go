@@ -15,6 +15,7 @@ const (
 type Config struct {
 	Image           string
 	Version         string
+	TargetType      string
 	Access          duckdbv1alpha1.AccessMode
 	Timeout         string
 	MaxRows         int64
@@ -96,6 +97,7 @@ func Resolve(
 	return Config{
 		Image:           image,
 		Version:         resolved.DuckDBVersion,
+		TargetType:      resolved.TargetType,
 		Access:          access,
 		Timeout:         timeout,
 		MaxRows:         maxRows,

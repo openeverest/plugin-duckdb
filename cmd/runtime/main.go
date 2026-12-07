@@ -88,6 +88,7 @@ func main() {
 	runner, err := query.NewRunner(query.RunnerConfig{
 		DuckDBPath:     duckdbPath,
 		StartupSQL:     os.Getenv("DUCKDB_STARTUP_SQL"),
+		TargetType:     requiredEnv("DUCKDB_TARGET_TYPE"),
 		ReadOnly:       access == string(duckdbv1alpha1.AccessModeReadOnly),
 		MaxResultRows:  maxRows,
 		MaxMemoryBytes: maxMemoryBytes,

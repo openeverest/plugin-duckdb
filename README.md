@@ -77,6 +77,10 @@ Instances. It can create a read-only endpoint, run/cancel SQL, browse schemas,
 tables, columns, and preview bounded rows. Query and table-management writes
 remain disabled.
 
+`DuckDBJob` resources provide one-shot and scheduled SQL execution on a
+write-capable endpoint. Runs use Secret-mounted endpoint credentials and
+idempotency checkpoints so a retried import does not repeat committed work.
+
 The endpoint query token is stored in the endpoint-owned Secret
 `<endpoint>-duckdb-auth` under key `token`. Retrieve it only through a
 namespace-scoped client that is authorized to read Secrets; the token is never

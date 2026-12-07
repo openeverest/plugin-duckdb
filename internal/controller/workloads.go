@@ -105,6 +105,7 @@ func (r *EndpointReconciler) reconcileWorkloads(
 			},
 			Env: []corev1.EnvVar{
 				{Name: "DUCKDB_VERSION", Value: runtime.Version},
+				{Name: "DUCKDB_TARGET_TYPE", Value: runtime.TargetType},
 				{Name: "DUCKDB_ENDPOINT_NAME", Value: endpoint.Name},
 				{Name: "DUCKDB_ACCESS_MODE", Value: string(runtime.Access)},
 				{Name: "DUCKDB_QUERY_TIMEOUT", Value: runtime.Timeout},

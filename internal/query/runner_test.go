@@ -80,7 +80,9 @@ func TestStartupSQLLocksSecretsBeforeAdapterAndFilesystemAfter(t *testing.T) {
 }
 
 func TestQueryScriptCommitsOnlyWriteEndpoints(t *testing.T) {
-	readOnly := queryScript("SELECT * FROM lake.events", "EXECUTE plugin_query;", true, 100)
+	readOnly := queryScript(
+		"SELECT * FROM lake.events", "EXECUTE plugin_query;", true, 100, "", "ducklake",
+	)
 	if !strings.Contains(readOnly, "READ ONLY") ||
 		!strings.Contains(readOnly, "LIMIT 101") ||
 		!strings.Contains(readOnly, "ROLLBACK") ||
@@ -93,11 +95,41 @@ func TestQueryScriptCommitsOnlyWriteEndpoints(t *testing.T) {
 		"EXECUTE plugin_query(1);",
 		false,
 		100,
+		"",
+		"ducklake",
 	)
 	if strings.Contains(writer, "READ ONLY") ||
 		strings.Contains(writer, "LIMIT 101") ||
 		!strings.Contains(writer, "COMMIT;") ||
 		strings.Contains(writer, "ROLLBACK") {
 		t.Fatalf("writer script = %q", writer)
+	}
+}
+
+func TestQueryScriptUsesDurableCheckpointForIdempotentWrite(t *testing.T) {
+	sql := queryScript(
+		"INSERT INTO lake.events VALUES ($1)",
+		"EXECUTE plugin_query(1);",
+		false,
+		100,
+		"job-123",
+		"ducklake",
+	)
+	if strings.Contains(sql, "BEGIN TRANSACTION") {
+		t.Fatalf("idempotent write opened a nested transaction: %q", sql)
+	}
+	if !strings.Contains(sql, "UPDATE lake.__plugin_duckdb_job_checkpoints") ||
+		!strings.Contains(sql, "job-123") ||
+		!strings.Contains(sql, "COMMIT;") {
+		t.Fatalf("idempotent write script = %q", sql)
+	}
+}
+
+func TestIdempotencyTableMatchesTarget(t *testing.T) {
+	if got := idempotencyTable("ducklake"); got != "lake.__plugin_duckdb_job_checkpoints" {
+		t.Fatalf("DuckLake checkpoint table = %q", got)
+	}
+	if got := idempotencyTable("duckdb"); got != "main.__plugin_duckdb_job_checkpoints" {
+		t.Fatalf("generic checkpoint table = %q", got)
 	}
 }

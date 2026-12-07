@@ -59,6 +59,14 @@ func main() {
 		ctrl.Log.Error(err, "set up endpoint controller")
 		os.Exit(1)
 	}
+	if err := (&endpointcontroller.JobReconciler{
+		Client:          mgr.GetClient(),
+		Scheme:          mgr.GetScheme(),
+		DefaultJobImage: defaultRuntimeImage,
+	}).SetupWithManager(mgr); err != nil {
+		ctrl.Log.Error(err, "set up DuckDB job controller")
+		os.Exit(1)
+	}
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		ctrl.Log.Error(err, "add health check")
 		os.Exit(1)
