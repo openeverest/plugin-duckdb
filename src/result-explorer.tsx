@@ -31,7 +31,12 @@ import {
   Typography,
 } from "@mui/material";
 import type { ColumnRef, QueryResult } from "./api";
-import { resultEncodedBytes, resultToCSV, resultToJSON } from "./result-utils";
+import {
+  isExactDuckDBNumber,
+  resultEncodedBytes,
+  resultToCSV,
+  resultToJSON,
+} from "./result-utils";
 
 export type ResultExplorerViewID = string;
 
@@ -59,6 +64,7 @@ export interface ResultExplorerView {
 
 function displayCell(value: unknown): string {
   if (value === null || value === undefined) return "NULL";
+  if (isExactDuckDBNumber(value)) return value.value;
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
 }
@@ -67,6 +73,9 @@ function valueMatches(left: unknown, right: unknown): boolean {
   if (left === null || left === undefined) return right === null || right === undefined;
   if (right === null || right === undefined) return false;
   if (typeof left === "object" || typeof right === "object") {
+    if (isExactDuckDBNumber(left) && isExactDuckDBNumber(right)) {
+      return left.value === right.value;
+    }
     return JSON.stringify(left) === JSON.stringify(right);
   }
   return left === right;

@@ -8,11 +8,27 @@ export interface DownloadableResult {
 
 export type DuckLakeExplorerView = "snapshots" | "tables";
 
+export interface ExactDuckDBNumber {
+  $duckdbType: "number";
+  value: string;
+}
+
+export function isExactDuckDBNumber(value: unknown): value is ExactDuckDBNumber {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Partial<ExactDuckDBNumber>;
+  return (
+    candidate.$duckdbType === "number" &&
+    typeof candidate.value === "string" &&
+    /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(candidate.value)
+  );
+}
+
 function quoteCSVCell(text: string): string {
   return `"${text.replaceAll('"', '""')}"`;
 }
 
 function typedCSVCell(value: unknown): string {
+  if (isExactDuckDBNumber(value)) return quoteCSVCell(value.value);
   const encoded =
     value === undefined ? "null" : JSON.stringify(value);
   return quoteCSVCell(encoded);
@@ -26,17 +42,31 @@ export function resultToCSV(result: DownloadableResult): string {
   return [header, ...rows].join("\r\n");
 }
 
+function losslessJSONStringify(value: unknown, indentation = 0): string {
+  const space = "  ".repeat(indentation);
+  const childSpace = "  ".repeat(indentation + 1);
+  if (isExactDuckDBNumber(value)) return value.value;
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "[]";
+    return `[\n${value.map((item) =>
+      `${childSpace}${losslessJSONStringify(item, indentation + 1)}`,
+    ).join(",\n")}\n${space}]`;
+  }
+  const entries = Object.entries(value).filter(([, item]) => item !== undefined);
+  if (entries.length === 0) return "{}";
+  return `{\n${entries.map(([key, item]) =>
+    `${childSpace}${JSON.stringify(key)}: ${losslessJSONStringify(item, indentation + 1)}`,
+  ).join(",\n")}\n${space}}`;
+}
+
 export function resultToJSON(result: DownloadableResult): string {
-  return JSON.stringify(
-    {
-      columns: result.columns,
-      rows: result.rows,
-      rowCount: result.rowCount,
-      truncated: result.truncated,
-    },
-    null,
-    2,
-  );
+  return losslessJSONStringify({
+    columns: result.columns,
+    rows: result.rows,
+    rowCount: result.rowCount,
+    truncated: result.truncated,
+  });
 }
 
 export function redactSQL(sql: string): string {
@@ -58,6 +88,10 @@ export function redactSQL(sql: string): string {
     if (sql[index] === "'") {
       index += 1;
       while (index < sql.length) {
+        if (sql[index] === "\\") {
+          index = Math.min(index + 2, sql.length);
+          continue;
+        }
         if (sql[index] === "'" && sql[index + 1] === "'") {
           index += 2;
           continue;
@@ -95,7 +129,7 @@ export function redactSQL(sql: string): string {
 }
 
 export function resultEncodedBytes(result: DownloadableResult): number {
-  return new TextEncoder().encode(JSON.stringify(result.rows)).length;
+  return new TextEncoder().encode(losslessJSONStringify(result.rows)).length;
 }
 
 export function canExploreDuckLakeHistory(endpoint: {

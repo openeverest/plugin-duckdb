@@ -95,6 +95,67 @@ type ExportProgress struct {
 	RowLimit     int64  `json:"rowLimit"`
 }
 
+func (r Result) MarshalJSON() ([]byte, error) {
+	type resultAlias Result
+	return json.Marshal(struct {
+		resultAlias
+		Rows []map[string]any `json:"rows"`
+	}{
+		resultAlias: resultAlias(r),
+		Rows:        taggedRows(r.Rows),
+	})
+}
+
+func taggedRows(rows []map[string]any) []map[string]any {
+	tagged := make([]map[string]any, len(rows))
+	for i, row := range rows {
+		tagged[i] = make(map[string]any, len(row))
+		for column, value := range row {
+			tagged[i][column] = taggedNumber(value)
+		}
+	}
+	return tagged
+}
+
+func taggedNumber(value any) any {
+	switch typed := value.(type) {
+	case json.Number:
+		literal := typed.String()
+		if !safeJSONInteger(literal) {
+			return map[string]any{"$duckdbType": "number", "value": literal}
+		}
+	case int64:
+		if typed > 1<<53-1 || typed < -(1<<53-1) {
+			return map[string]any{"$duckdbType": "number", "value": strconv.FormatInt(typed, 10)}
+		}
+	case uint64:
+		if typed > 1<<53-1 {
+			return map[string]any{"$duckdbType": "number", "value": strconv.FormatUint(typed, 10)}
+		}
+	case []any:
+		tagged := make([]any, len(typed))
+		for i := range typed {
+			tagged[i] = taggedNumber(typed[i])
+		}
+		return tagged
+	case map[string]any:
+		tagged := make(map[string]any, len(typed))
+		for key := range typed {
+			tagged[key] = taggedNumber(typed[key])
+		}
+		return tagged
+	}
+	return value
+}
+
+func safeJSONInteger(value string) bool {
+	if strings.ContainsAny(value, ".eE") {
+		return false
+	}
+	number, err := strconv.ParseInt(value, 10, 64)
+	return err == nil && number <= 1<<53-1 && number >= -(1<<53-1)
+}
+
 type Executor interface {
 	Execute(context.Context, Request) (Result, error)
 }

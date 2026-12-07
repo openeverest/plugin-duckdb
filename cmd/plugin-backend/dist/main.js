@@ -15605,23 +15605,36 @@ function L1({ open: e, instance: t, writerEndpoint: n, activeJob: r, canImport: 
 var R1 = Co(/*#__PURE__*/ f("path", { d: "M4 9h4v11H4zm12 4h4v7h-4zm-6-9h4v16h-4z" }), "BarChart"), z1 = Co(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" }), "Clear"), B1 = Co(/*#__PURE__*/ f("path", { d: "M5 20h14v-2H5zM19 9h-4V3H9v6H5l7 7z" }), "Download"), V1 = Co(/*#__PURE__*/ f("path", { d: "M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14" }), "Search"), H1 = Co(/*#__PURE__*/ f("path", { d: "m3.5 18.49 6-6.01 4 4L22 6.92l-1.41-1.41-7.09 7.97-4-4L2 16.99z" }), "ShowChart"), U1 = Co(/*#__PURE__*/ f("path", { d: "M21 8H3V4h18zm0 2H3v4h18zm0 6H3v4h18z" }), "TableRows");
 // src/result-utils.ts
 function W1(e) {
-	return `"${e.replaceAll("\"", "\"\"")}"`;
+	if (typeof e != "object" || !e) return !1;
+	let t = e;
+	return t.$duckdbType === "number" && typeof t.value == "string" && /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(t.value);
 }
 function G1(e) {
-	return W1(e === void 0 ? "null" : JSON.stringify(e));
+	return `"${e.replaceAll("\"", "\"\"")}"`;
 }
 function K1(e) {
-	return [e.columns.map(W1).join(","), ...e.rows.map((t) => e.columns.map((e) => G1(t[e])).join(","))].join("\r\n");
+	return W1(e) ? G1(e.value) : G1(e === void 0 ? "null" : JSON.stringify(e));
 }
 function q1(e) {
-	return JSON.stringify({
+	return [e.columns.map(G1).join(","), ...e.rows.map((t) => e.columns.map((e) => K1(t[e])).join(","))].join("\r\n");
+}
+function J1(e, t = 0) {
+	let n = "  ".repeat(t), r = "  ".repeat(t + 1);
+	if (W1(e)) return e.value;
+	if (typeof e != "object" || !e) return JSON.stringify(e);
+	if (Array.isArray(e)) return e.length === 0 ? "[]" : `[\n${e.map((e) => `${r}${J1(e, t + 1)}`).join(",\n")}\n${n}]`;
+	let i = Object.entries(e).filter(([, e]) => e !== void 0);
+	return i.length === 0 ? "{}" : `{\n${i.map(([e, n]) => `${r}${JSON.stringify(e)}: ${J1(n, t + 1)}`).join(",\n")}\n${n}}`;
+}
+function Y1(e) {
+	return J1({
 		columns: e.columns,
 		rows: e.rows,
 		rowCount: e.rowCount,
 		truncated: e.truncated
-	}, null, 2);
+	});
 }
-function J1(e) {
+function X1(e) {
 	let t = "", n = 0;
 	for (; n < e.length;) {
 		if (e.startsWith("--", n)) {
@@ -15635,7 +15648,8 @@ function J1(e) {
 			continue;
 		}
 		if (e[n] === "'") {
-			for (n += 1; n < e.length;) if (e[n] === "'" && e[n + 1] === "'") n += 2;
+			for (n += 1; n < e.length;) if (e[n] === "\\") n = Math.min(n + 2, e.length);
+			else if (e[n] === "'" && e[n + 1] === "'") n += 2;
 			else {
 				if (e[n] === "'") {
 					n += 1;
@@ -15659,36 +15673,36 @@ function J1(e) {
 	}
 	return t.replace(/\s+$/g, "");
 }
-function Y1(e) {
-	return new TextEncoder().encode(JSON.stringify(e.rows)).length;
+function Z1(e) {
+	return new TextEncoder().encode(J1(e.rows)).length;
 }
-function X1(e) {
+function Q1(e) {
 	let t = e.target?.capabilities ?? e.capabilities ?? [];
 	return e.adapter === "ducklake" && e.target?.type === "ducklake" && t.includes("read");
 }
-function Z1(e) {
+function $1(e) {
 	return e === "snapshots" ? "SELECT snapshot_id, schema_version, changes\nFROM ducklake_snapshots('lake')\nORDER BY snapshot_id DESC\nLIMIT 100" : "SELECT table_name, file_count, file_size_bytes\nFROM ducklake_table_info('lake')\nORDER BY table_name\nLIMIT 100";
 }
 // src/result-explorer.tsx
-function Q1(e) {
-	return e == null ? "NULL" : typeof e == "object" ? JSON.stringify(e) : String(e);
+function e0(e) {
+	return e == null ? "NULL" : W1(e) ? e.value : typeof e == "object" ? JSON.stringify(e) : String(e);
 }
-function $1(e, t) {
-	return e == null ? t == null : t == null ? !1 : typeof e == "object" || typeof t == "object" ? JSON.stringify(e) === JSON.stringify(t) : e === t;
+function t0(e, t) {
+	return e == null ? t == null : t == null ? !1 : typeof e == "object" || typeof t == "object" ? W1(e) && W1(t) ? e.value === t.value : JSON.stringify(e) === JSON.stringify(t) : e === t;
 }
-function e0(e, t) {
-	return e == null ? 1 : t == null ? -1 : typeof e == "number" && typeof t == "number" ? e - t : Q1(e).localeCompare(Q1(t), void 0, {
+function n0(e, t) {
+	return e == null ? 1 : t == null ? -1 : typeof e == "number" && typeof t == "number" ? e - t : e0(e).localeCompare(e0(t), void 0, {
 		numeric: !0,
 		sensitivity: "base"
 	});
 }
-function t0({ result: e, sampleFilter: t, clearSampleFilter: n }) {
+function r0({ result: e, sampleFilter: t, clearSampleFilter: n }) {
 	let [r, i] = u(""), [a, o] = u(), s = l(() => {
 		let n = e.rows;
-		t && (n = n.filter((e) => $1(e[t.column], t.value)));
+		t && (n = n.filter((e) => t0(e[t.column], t.value)));
 		let i = r.trim().toLocaleLowerCase();
-		return i && (n = n.filter((t) => e.columns.some((e) => Q1(t[e]).toLocaleLowerCase().includes(i)))), a && (n = [...n].sort((e, t) => {
-			let n = e0(e[a.column], t[a.column]);
+		return i && (n = n.filter((t) => e.columns.some((e) => e0(t[e]).toLocaleLowerCase().includes(i)))), a && (n = [...n].sort((e, t) => {
+			let n = n0(e[a.column], t[a.column]);
 			return a.direction === "asc" ? n : -n;
 		})), n;
 	}, [
@@ -15757,7 +15771,7 @@ function t0({ result: e, sampleFilter: t, clearSampleFilter: n }) {
 							whiteSpace: "pre-wrap",
 							wordBreak: "break-word"
 						},
-						children: Q1(t[e])
+						children: e0(t[e])
 					})
 				}, e)) }, n)), s.length === 0 && /* @__PURE__ */ f(g_, { children: /* @__PURE__ */ f(Qg, {
 					colSpan: Math.max(e.columns.length, 1),
@@ -15787,9 +15801,9 @@ function t0({ result: e, sampleFilter: t, clearSampleFilter: n }) {
 		})
 	] });
 }
-function n0(e, t) {
+function i0(e, t) {
 	return e.columns.map((n) => {
-		let r = e.rows.map((e) => e[n]), i = r.filter((e) => e != null), a = i.map(Q1), o = i.filter((e) => typeof e == "number" && Number.isFinite(e)), s = o.reduce((e, t) => ({
+		let r = e.rows.map((e) => e[n]), i = r.filter((e) => e != null), a = i.map(e0), o = i.filter((e) => typeof e == "number" && Number.isFinite(e)), s = o.reduce((e, t) => ({
 			min: e ? Math.min(e.min, t) : t,
 			max: e ? Math.max(e.max, t) : t
 		}), void 0), c = a.reduce((e, t) => ({
@@ -15809,10 +15823,10 @@ function n0(e, t) {
 		};
 	});
 }
-function r0(e) {
+function a0(e) {
 	let t = /* @__PURE__ */ new Map();
 	for (let n of e.values) {
-		let e = Q1(n), r = t.get(e);
+		let e = e0(n), r = t.get(e);
 		t.set(e, {
 			count: (r?.count ?? 0) + 1,
 			value: n
@@ -15824,7 +15838,7 @@ function r0(e) {
 		filterable: !0
 	}));
 }
-function i0(e) {
+function o0(e) {
 	if (e.numericValues.length === 0 || e.numericValues.length < 2 || new Set(e.numericValues).size <= 8) return;
 	let t = e.numericValues.reduce((e, t) => Math.min(e, t)), n = e.numericValues.reduce((e, t) => Math.max(e, t));
 	if (t === n) return;
@@ -15839,8 +15853,8 @@ function i0(e) {
 	}
 	return a;
 }
-function a0({ profile: e, onSampleFilter: t }) {
-	let n = i0(e), r = n ?? r0(e), i = Math.max(...r.map((e) => e.count), 1);
+function s0({ profile: e, onSampleFilter: t }) {
+	let n = o0(e), r = n ?? a0(e), i = Math.max(...r.map((e) => e.count), 1);
 	return /* @__PURE__ */ p(xg, {
 		spacing: 1.25,
 		children: [/* @__PURE__ */ p(xg, {
@@ -15889,31 +15903,31 @@ function a0({ profile: e, onSampleFilter: t }) {
 		}) }, n.label))]
 	});
 }
-function o0(e, t) {
-	let n = t === "csv" ? K1(e) : q1(e), r = new Blob([n], { type: t === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8" }), i = URL.createObjectURL(r), a = document.createElement("a"), o = e.queryId.replace(/[^A-Za-z0-9_-]/g, "-") || "duckdb-result";
+function c0(e, t) {
+	let n = t === "csv" ? q1(e) : Y1(e), r = new Blob([n], { type: t === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8" }), i = URL.createObjectURL(r), a = document.createElement("a"), o = e.queryId.replace(/[^A-Za-z0-9_-]/g, "-") || "duckdb-result";
 	a.href = i, a.download = `${o}.${t}`, document.body.append(a), a.click(), a.remove(), URL.revokeObjectURL(i);
 }
-function s0({ result: e }) {
+function l0({ result: e }) {
 	return /* @__PURE__ */ p(xg, {
 		direction: "row",
 		spacing: 1,
 		children: [/* @__PURE__ */ f(hf, {
 			size: "small",
 			startIcon: /* @__PURE__ */ f(B1, {}),
-			onClick: () => o0(e, "csv"),
+			onClick: () => c0(e, "csv"),
 			children: "CSV"
 		}), /* @__PURE__ */ f(hf, {
 			size: "small",
 			startIcon: /* @__PURE__ */ f(B1, {}),
-			onClick: () => o0(e, "json"),
+			onClick: () => c0(e, "json"),
 			children: "JSON"
 		})]
 	});
 }
-function c0(e) {
+function u0(e) {
 	return typeof e == "number" && Number.isFinite(e);
 }
-function l0({ title: e, points: t, bars: n }) {
+function d0({ title: e, points: t, bars: n }) {
 	if (n) {
 		let t = Math.max(...n.map((e) => e.value), 1), r = 576 / Math.max(n.length, 1);
 		return /* @__PURE__ */ p(d, { children: [/* @__PURE__ */ p("svg", {
@@ -16020,8 +16034,8 @@ function l0({ title: e, points: t, bars: n }) {
 		]
 	})] });
 }
-function u0({ result: e, columns: t }) {
-	let n = l(() => n0(e, t), [e, t]), r = n.filter((e) => e.numericValues.length > 0), [i, a] = u(r.length >= 2 ? "line" : "bar"), [o, s] = u(r[0]?.name ?? n[0]?.name ?? ""), [d, m] = u(r[1]?.name ?? r[0]?.name ?? ""), h = n.find((e) => e.name === o), g = [
+function f0({ result: e, columns: t }) {
+	let n = l(() => i0(e, t), [e, t]), r = n.filter((e) => e.numericValues.length > 0), [i, a] = u(r.length >= 2 ? "line" : "bar"), [o, s] = u(r[0]?.name ?? n[0]?.name ?? ""), [d, m] = u(r[1]?.name ?? r[0]?.name ?? ""), h = n.find((e) => e.name === o), g = [
 		"bar",
 		...h?.numericValues.length ? ["histogram"] : [],
 		...r.length >= 2 ? ["line", "scatter"] : []
@@ -16038,8 +16052,8 @@ function u0({ result: e, columns: t }) {
 	}, [g, i]);
 	let _;
 	if (i === "bar" || i === "histogram") {
-		let e = (i === "histogram" && h ? i0(h) : void 0) ?? (h ? r0(h) : []);
-		_ = /* @__PURE__ */ f(l0, {
+		let e = (i === "histogram" && h ? o0(h) : void 0) ?? (h ? a0(h) : []);
+		_ = /* @__PURE__ */ f(d0, {
 			title: `${i === "histogram" ? "Histogram" : "Bar"} of ${o}`,
 			bars: e.slice(0, 10).map((e) => ({
 				label: e.label,
@@ -16049,13 +16063,13 @@ function u0({ result: e, columns: t }) {
 	} else {
 		let t = e.rows.flatMap((e, t) => {
 			let n = e[o], r = e[d];
-			return c0(n) && c0(r) ? [{
+			return u0(n) && u0(r) ? [{
 				label: `Row ${t + 1}`,
 				x: n,
 				y: r
 			}] : [];
 		});
-		_ = /* @__PURE__ */ f(l0, {
+		_ = /* @__PURE__ */ f(d0, {
 			title: `${i === "line" ? "Line" : "Scatter"} chart: ${o} by ${d}`,
 			points: t
 		});
@@ -16130,8 +16144,8 @@ function u0({ result: e, columns: t }) {
 		]
 	});
 }
-function d0({ result: e, columns: t, sampleFilter: n, onSampleFilter: r, clearSampleFilter: i, canGenerateFilter: a }) {
-	let o = l(() => n0(e, t), [e, t]), [s, d] = u(o[0]?.name);
+function p0({ result: e, columns: t, sampleFilter: n, onSampleFilter: r, clearSampleFilter: i, canGenerateFilter: a }) {
+	let o = l(() => i0(e, t), [e, t]), [s, d] = u(o[0]?.name);
 	c(() => {
 		o.some((e) => e.name === s) || d(o[0]?.name);
 	}, [o, s]);
@@ -16274,7 +16288,7 @@ function d0({ result: e, columns: t, sampleFilter: n, onSampleFilter: r, clearSa
 						},
 						flexShrink: 0
 					},
-					children: /* @__PURE__ */ f(wf, { children: /* @__PURE__ */ f(a0, {
+					children: /* @__PURE__ */ f(wf, { children: /* @__PURE__ */ f(s0, {
 						profile: m,
 						onSampleFilter: r
 					}) })
@@ -16283,27 +16297,27 @@ function d0({ result: e, columns: t, sampleFilter: n, onSampleFilter: r, clearSa
 		]
 	});
 }
-var f0 = [
+var m0 = [
 	{
 		id: "data",
 		label: "Data",
 		icon: /* @__PURE__ */ f(U1, {}),
-		render: (e) => /* @__PURE__ */ f(t0, { ...e })
+		render: (e) => /* @__PURE__ */ f(r0, { ...e })
 	},
 	{
 		id: "profile",
 		label: "Column Explorer",
 		icon: /* @__PURE__ */ f(R1, {}),
-		render: (e) => /* @__PURE__ */ f(d0, { ...e })
+		render: (e) => /* @__PURE__ */ f(p0, { ...e })
 	},
 	{
 		id: "visualize",
 		label: "Visualize",
 		icon: /* @__PURE__ */ f(H1, {}),
-		render: (e) => /* @__PURE__ */ f(u0, { ...e })
+		render: (e) => /* @__PURE__ */ f(f0, { ...e })
 	}
 ];
-function p0({ result: e, columns: t, activeView: n, onViewChange: r, onGenerateFilter: i, views: a = f0 }) {
+function h0({ result: e, columns: t, activeView: n, onViewChange: r, onGenerateFilter: i, views: a = m0 }) {
 	let [o, s] = u();
 	c(() => s(void 0), [e.queryId]);
 	let l = a.find((e) => e.id === n) ?? a[0];
@@ -16320,7 +16334,7 @@ function p0({ result: e, columns: t, activeView: n, onViewChange: r, onGenerateF
 				" rows returned by the endpoint are available for search, profiling, visualization, or export; it is not the full result set."
 			]
 		}),
-		!e.truncated && (e.rowCount >= 500 || Y1(e) >= 1e6) && /* @__PURE__ */ f(Hc, {
+		!e.truncated && (e.rowCount >= 500 || Z1(e) >= 1e6) && /* @__PURE__ */ f(Hc, {
 			severity: "info",
 			sx: {
 				m: 2,
@@ -16355,7 +16369,7 @@ function p0({ result: e, columns: t, activeView: n, onViewChange: r, onGenerateF
 					iconPosition: "start",
 					label: e.label
 				}, e.id))
-			}), /* @__PURE__ */ f(s0, { result: e })]
+			}), /* @__PURE__ */ f(l0, { result: e })]
 		}),
 		l.render({
 			result: e,
@@ -16365,7 +16379,7 @@ function p0({ result: e, columns: t, activeView: n, onViewChange: r, onGenerateF
 				s({
 					column: e,
 					value: t,
-					label: Q1(t)
+					label: e0(t)
 				}), i?.(e, t);
 			},
 			clearSampleFilter: () => s(void 0),
@@ -16374,17 +16388,17 @@ function p0({ result: e, columns: t, activeView: n, onViewChange: r, onGenerateF
 	] });
 }
 // src/explorer.tsx
-var m0 = "SELECT 1 AS value";
-function h0(e) {
+var g0 = "SELECT 1 AS value";
+function _0(e) {
 	return `${e.catalog}.${e.schema}.${e.name}`;
 }
-function g0({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) {
-	let [r, i] = u([]), [a, s] = u([]), [d, m] = u(e ?? ""), [h, g] = u(""), [_, v] = u([]), [y, b] = u([]), [x, S] = u(), [C, w] = u([]), [T, E] = u(m0), [D, O] = u(), [k, A] = u(""), [j, M] = u(!1), [N, P] = u(!1), [F, I] = u(!1), [ee, L] = u(""), [R, te] = u(!1), [z, ne] = u("data"), [B, re] = u(!1), [ie, ae] = u([]), [V, oe] = u(), H = l(() => a.find((e) => h1(e) === h), [a, h]), se = l(() => r.find((e) => m1(e) === d), [r, d]), ce = l(() => a.filter((e) => e.k8sCluster === se?.k8sCluster && e.namespace === se?.namespace && e.instance === se?.name), [a, se]), le = l(() => ce.find((e) => e.accessMode === "ReadWrite"), [ce]), ue = l(() => !!(se?.grantedRoles?.some((e) => e === "readWrite" || e === "admin") || ce.some((e) => e.grantedRoles?.some((e) => e === "readWrite" || e === "admin"))), [se, ce]), U = l(() => V ? y.find((e) => e.name === V.job.name) ?? V.job : void 0, [y, V]), de = !!(H && X1(H)), W = (e, t, n) => {
+function v0({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) {
+	let [r, i] = u([]), [a, s] = u([]), [d, m] = u(e ?? ""), [h, g] = u(""), [_, v] = u([]), [y, b] = u([]), [x, S] = u(), [C, w] = u([]), [T, E] = u(g0), [D, O] = u(), [k, A] = u(""), [j, M] = u(!1), [N, P] = u(!1), [F, I] = u(!1), [ee, L] = u(""), [R, te] = u(!1), [z, ne] = u("data"), [B, re] = u(!1), [ie, ae] = u([]), [V, oe] = u(), H = l(() => a.find((e) => h1(e) === h), [a, h]), se = l(() => r.find((e) => m1(e) === d), [r, d]), ce = l(() => a.filter((e) => e.k8sCluster === se?.k8sCluster && e.namespace === se?.namespace && e.instance === se?.name), [a, se]), le = l(() => ce.find((e) => e.accessMode === "ReadWrite"), [ce]), ue = l(() => !!(se?.grantedRoles?.some((e) => e === "readWrite" || e === "admin") || ce.some((e) => e.grantedRoles?.some((e) => e === "readWrite" || e === "admin"))), [se, ce]), U = l(() => V ? y.find((e) => e.name === V.job.name) ?? V.job : void 0, [y, V]), de = !!(H && Q1(H)), W = (e, t, n) => {
 		B && ae((r) => [{
 			id: e,
 			at: (/* @__PURE__ */ new Date()).toLocaleTimeString(),
 			status: t,
-			sql: J1(T),
+			sql: X1(T),
 			rowCount: n
 		}, ...r].slice(0, 12));
 	}, G = o(async () => {
@@ -16460,7 +16474,7 @@ function g0({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 		}
 	}, he = async (e) => {
 		if (!H || !de) return;
-		let t = crypto.randomUUID(), n = Z1(e);
+		let t = crypto.randomUUID(), n = $1(e);
 		L(t), I(!0), A(""), E(n);
 		try {
 			let r = await E1(H, e, t);
@@ -16677,14 +16691,14 @@ function g0({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 							sx: { lineHeight: 3 },
 							children: e
 						}), t.map((e) => /* @__PURE__ */ f(Um, {
-							selected: x ? h0(x) === h0(e) : !1,
+							selected: x ? _0(x) === _0(e) : !1,
 							onClick: () => void _e(e),
 							children: /* @__PURE__ */ f(Ym, {
 								primary: e.name,
 								secondary: e.type,
 								primaryTypographyProps: { noWrap: !0 }
 							})
-						}, h0(e)))] }, e)), !j && H && ve.length === 0 && /* @__PURE__ */ f($, {
+						}, _0(e)))] }, e)), !j && H && ve.length === 0 && /* @__PURE__ */ f($, {
 							color: "text.secondary",
 							sx: { p: 2 },
 							children: "No user tables found."
@@ -17006,7 +17020,7 @@ function g0({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 								})]
 							}),
 							/* @__PURE__ */ f(dp, {}),
-							D ? /* @__PURE__ */ f(p0, {
+							D ? /* @__PURE__ */ f(h0, {
 								result: D,
 								columns: C,
 								activeView: z,
@@ -17038,33 +17052,33 @@ function g0({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 	});
 }
 // node_modules/@openeverest/plugin-theme/dist/esm/index.js
-var _0 = "data-everest-color-scheme";
-function v0(e) {
+var y0 = "data-everest-color-scheme";
+function b0(e) {
 	return typeof document > "u" ? "" : getComputedStyle(document.documentElement).getPropertyValue(e).trim();
 }
-function y0(e) {
-	let t = v0(`--everest-color-${e}-main`);
+function x0(e) {
+	let t = b0(`--everest-color-${e}-main`);
 	if (!t) return;
-	let n = { main: t }, r = v0(`--everest-color-${e}-dark`), i = v0(`--everest-color-${e}-light`);
+	let n = { main: t }, r = b0(`--everest-color-${e}-dark`), i = b0(`--everest-color-${e}-light`);
 	return r && (n.dark = r), i && (n.light = i), n;
 }
-function b0(e) {
-	let t = { mode: e }, n = y0("primary"), r = y0("secondary"), i = y0("error"), a = y0("warning"), o = y0("info"), s = y0("success");
+function S0(e) {
+	let t = { mode: e }, n = x0("primary"), r = x0("secondary"), i = x0("error"), a = x0("warning"), o = x0("info"), s = x0("success");
 	n && (t.primary = n), r && (t.secondary = r), i && (t.error = i), a && (t.warning = a), o && (t.info = o), s && (t.success = s);
-	let c = v0("--everest-color-text-primary");
+	let c = b0("--everest-color-text-primary");
 	if (c) {
-		let e = v0("--everest-color-text-secondary"), n = v0("--everest-color-text-disabled");
+		let e = b0("--everest-color-text-secondary"), n = b0("--everest-color-text-disabled");
 		t.text = Object.assign(Object.assign({ primary: c }, e && { secondary: e }), n && { disabled: n });
 	}
-	let l = v0("--everest-color-background-default");
+	let l = b0("--everest-color-background-default");
 	if (l) {
-		let e = v0("--everest-color-background-paper");
+		let e = b0("--everest-color-background-paper");
 		t.background = Object.assign({ default: l }, e && { paper: e });
 	}
-	let u = v0("--everest-color-divider");
+	let u = b0("--everest-color-divider");
 	return u && (t.divider = u), t;
 }
-var x0 = [
+var C0 = [
 	"h1",
 	"h2",
 	"h3",
@@ -17078,66 +17092,66 @@ var x0 = [
 	"button",
 	"caption",
 	"overline"
-], S0 = [
+], w0 = [
 	"none",
 	"capitalize",
 	"uppercase",
 	"lowercase"
 ];
-function C0(e) {
-	let t = {}, n = v0(`--everest-font-${e}-family`);
+function T0(e) {
+	let t = {}, n = b0(`--everest-font-${e}-family`);
 	n && (t.fontFamily = n);
-	let r = v0(`--everest-font-${e}-size`);
+	let r = b0(`--everest-font-${e}-size`);
 	r && (t.fontSize = r);
-	let i = v0(`--everest-font-${e}-weight`);
+	let i = b0(`--everest-font-${e}-weight`);
 	if (i) {
 		let e = Number(i);
 		t.fontWeight = Number.isNaN(e) ? i : e;
 	}
-	let a = v0(`--everest-font-${e}-line-height`);
+	let a = b0(`--everest-font-${e}-line-height`);
 	a && (t.lineHeight = a);
-	let o = v0(`--everest-font-${e}-letter-spacing`);
+	let o = b0(`--everest-font-${e}-letter-spacing`);
 	o && (t.letterSpacing = o);
-	let s = v0(`--everest-font-${e}-transform`);
+	let s = b0(`--everest-font-${e}-transform`);
 	var c = s;
-	return S0.includes(c) && (t.textTransform = s), Object.keys(t).length ? t : void 0;
+	return w0.includes(c) && (t.textTransform = s), Object.keys(t).length ? t : void 0;
 }
-var w0 = /* @__PURE__ */ new Map();
-function T0() {
-	return typeof document > "u" ? "light" : document.documentElement.getAttribute(_0) === "dark" ? "dark" : "light";
+var E0 = /* @__PURE__ */ new Map();
+function D0() {
+	return typeof document > "u" ? "light" : document.documentElement.getAttribute(y0) === "dark" ? "dark" : "light";
 }
-function E0() {
-	let [e, t] = u(T0);
+function O0() {
+	let [e, t] = u(D0);
 	return c((() => {
-		let e = document.documentElement, n = new MutationObserver((() => t(T0())));
+		let e = document.documentElement, n = new MutationObserver((() => t(D0())));
 		return n.observe(e, {
 			attributes: !0,
-			attributeFilter: [_0]
-		}), t(T0()), () => n.disconnect();
+			attributeFilter: [y0]
+		}), t(D0()), () => n.disconnect();
 	}), []), e;
 }
-var D0 = ({ children: e, cacheKey: t, nonce: n }) => {
-	let r = E0(), i = function(e, t) {
-		let n = `${e}:${t ?? ""}`, r = w0.get(n);
+var k0 = ({ children: e, cacheKey: t, nonce: n }) => {
+	let r = O0(), i = function(e, t) {
+		let n = `${e}:${t ?? ""}`, r = E0.get(n);
 		return r || (r = fn({
 			key: e,
 			nonce: t,
 			prepend: !0
-		}), w0.set(n, r)), r;
+		}), E0.set(n, r)), r;
 	}(t, n), a = l((() => {
 		let e = function() {
 			let e = {};
-			for (let t of x0) {
-				let n = C0(t);
+			for (let t of C0) {
+				let n = T0(t);
 				n && (e[t] = n);
 			}
 			let t = e.body1?.fontFamily;
 			return t && (e.fontFamily = t), Object.keys(e).length ? e : void 0;
 		}(), t = function() {
-			let e = parseFloat(v0("--everest-radius"));
+			let e = parseFloat(b0("--everest-radius"));
 			return Number.isFinite(e) ? { borderRadius: e } : void 0;
 		}();
-		return lo(Object.assign(Object.assign({ palette: b0(r) }, e ? { typography: e } : {}), t ? { shape: t } : {}));
+		return lo(Object.assign(Object.assign({ palette: S0(r) }, e ? { typography: e } : {}), t ? { shape: t } : {}));
 	}), [r]);
 	return f(Ln, {
 		value: i,
@@ -17148,30 +17162,30 @@ var D0 = ({ children: e, cacheKey: t, nonce: n }) => {
 	});
 };
 // src/plugin-root.tsx
-function O0({ children: e }) {
-	return /* @__PURE__ */ f(D0, {
+function A0({ children: e }) {
+	return /* @__PURE__ */ f(k0, {
 		cacheKey: "duckdb-explorer",
 		nonce: d1,
 		children: e
 	});
 }
 // src/explorer-tab.tsx
-function k0(e) {
+function j0(e) {
 	return typeof e == "object" && e ? e : void 0;
 }
-function A0(e) {
-	let t = k0(e.cluster), n = k0(t?.spec), r = `${typeof t?.clusterName == "string" && t.clusterName || typeof n?.clusterName == "string" && n.clusterName || "main"}/${e.namespace}/${e.instanceName}`;
-	return /* @__PURE__ */ f(O0, { children: /* @__PURE__ */ f(g0, { initialInstanceKey: r }) });
+function M0(e) {
+	let t = j0(e.cluster), n = j0(t?.spec), r = `${typeof t?.clusterName == "string" && t.clusterName || typeof n?.clusterName == "string" && n.clusterName || "main"}/${e.namespace}/${e.instanceName}`;
+	return /* @__PURE__ */ f(A0, { children: /* @__PURE__ */ f(v0, { initialInstanceKey: r }) });
 }
 // src/main.tsx
-function j0() {
-	return /* @__PURE__ */ f(O0, { children: /* @__PURE__ */ f(g0, {}) });
+function N0() {
+	return /* @__PURE__ */ f(A0, { children: /* @__PURE__ */ f(v0, {}) });
 }
-var M0 = (e) => {
+var P0 = (e) => {
 	f1(e), e.registerExtension({
 		type: "route",
 		label: "DuckDB Explorer",
-		component: j0
+		component: N0
 	}), e.registerExtension({
 		type: "sidebarItem",
 		label: "DuckDB Explorer"
@@ -17180,7 +17194,7 @@ var M0 = (e) => {
 		label: "DuckDB Explorer",
 		path: "duckdb-explorer",
 		providers: ["ducklake", "provider-ducklake"],
-		component: A0
+		component: M0
 	});
 };
-export { M0 as default };
+export { P0 as default };

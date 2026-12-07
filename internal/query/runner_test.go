@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -34,6 +35,37 @@ func TestDecodeResultReturnsBoundedDuckDBError(t *testing.T) {
 	}
 	if len(executionError.Message) > maxErrorLength+3 {
 		t.Fatalf("error length = %d", len(executionError.Message))
+	}
+}
+
+func TestResultMarshalJSONPreservesExactNumbers(t *testing.T) {
+	result := Result{
+		Columns: []string{"bigint", "hugeint", "decimal_min", "decimal_max"},
+		Rows: []map[string]any{{
+			"bigint":      json.Number("9007199254740993"),
+			"hugeint":     json.Number("170141183460469231731687303715884105727"),
+			"decimal_min": json.Number("-99999999999999999999999999999999999999"),
+			"decimal_max": json.Number("99999999999999999999999999.999999999999999999999999"),
+		}},
+		RowCount: 1,
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(encoded)
+	for _, exact := range []string{
+		"9007199254740993",
+		"170141183460469231731687303715884105727",
+		"-99999999999999999999999999999999999999",
+		"99999999999999999999999999.999999999999999999999999",
+	} {
+		if !strings.Contains(text, `"value":"`+exact+`"`) {
+			t.Fatalf("exact value %s missing from %s", exact, text)
+		}
+	}
+	if strings.Count(text, `"$duckdbType":"number"`) != 4 {
+		t.Fatalf("numeric tags = %s", text)
 	}
 }
 

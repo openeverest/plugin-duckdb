@@ -59,6 +59,18 @@ Successful responses contain ordered column names and JSON rows:
 }
 ```
 
+Numbers outside JavaScript's exact integer range and decimal/exponent values
+are emitted as tagged wire values:
+
+```json
+{"$duckdbType":"number","value":"9007199254740993"}
+```
+
+The `value` is the exact DuckDB JSON numeric token. Browser result tools decode
+the tag without converting it to a JavaScript number and strip the transport
+tag only while serializing lossless CSV/JSON exports. Safe integer tokens retain
+the ordinary JSON number representation.
+
 `id` is optional, but clients that need to observe or cancel a running request
 should generate a stable value containing only letters, numbers, hyphens, or
 underscores. The server generates one when omitted. A scaled runtime returns an
