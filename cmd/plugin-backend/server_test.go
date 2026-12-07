@@ -521,6 +521,26 @@ func testBackend(
 			grantCredentialRef:  []byte("password"),
 		},
 	})
+	hasConnection := false
+	for _, object := range runtimeObjects {
+		if object.GetName() == "analytics-conn" && object.GetNamespace() == "team" {
+			hasConnection = true
+		}
+	}
+	if !hasConnection {
+		runtimeObjects = append(runtimeObjects, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "analytics-conn",
+				Namespace: "team",
+				Labels: map[string]string{
+					"app.kubernetes.io/managed-by": "everest",
+					"app.kubernetes.io/instance":   "analytics",
+					"core.openeverest.io/provider": "ducklake",
+				},
+			},
+			Data: map[string][]byte{"targetType": []byte("ducklake")},
+		})
+	}
 	runtimeObjects = append(runtimeObjects, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "alice-credentials",
@@ -539,6 +559,9 @@ func testEndpoint(name, connectionSecret string) *duckdbv1alpha1.DuckDBEndpoint 
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: "team",
+			Labels: map[string]string{
+				"plugin-duckdb.openeverest.io/lakehouse-instance": "analytics",
+			},
 		},
 		Spec: duckdbv1alpha1.DuckDBEndpointSpec{
 			Target: duckdbv1alpha1.TargetReference{

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -37,11 +38,12 @@ const (
 )
 
 type backendServer struct {
-	kube           client.Client
-	everestURL     string
-	k8sCluster     string
-	httpClient     *http.Client
-	clientSessions *clientSessionStore
+	kube                 client.Client
+	everestURL           string
+	k8sCluster           string
+	httpClient           *http.Client
+	clientSessions       *clientSessionStore
+	clientTrustedProxies []*net.IPNet
 }
 
 type duckLakeInstance struct {
@@ -128,11 +130,12 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 		k8sCluster = defaultK8sCluster
 	}
 	server := &backendServer{
-		kube:           kube,
-		everestURL:     strings.TrimRight(everestURL, "/"),
-		k8sCluster:     k8sCluster,
-		httpClient:     &http.Client{Timeout: 60 * time.Second},
-		clientSessions: newClientSessionStore(),
+		kube:                 kube,
+		everestURL:           strings.TrimRight(everestURL, "/"),
+		k8sCluster:           k8sCluster,
+		httpClient:           &http.Client{Timeout: 60 * time.Second},
+		clientSessions:       newClientSessionStore(),
+		clientTrustedProxies: clientTrustedProxyNetworks(),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /main.js", func(w http.ResponseWriter, _ *http.Request) {
@@ -172,19 +175,19 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 	mux.HandleFunc("DELETE /api/queries/{namespace}/{endpoint}/{id}", server.handleCancelQuery)
 	mux.HandleFunc("GET /api/jobs", server.handleListJobs)
 	mux.HandleFunc("POST /api/jobs", server.handleCreateJob)
-	mux.HandleFunc("GET /client/v1/openapi.yaml", serveOpenAPI)
-	mux.HandleFunc("POST /client/v1/sessions", server.handleCreateClientSession)
-	mux.HandleFunc(
+	mux.Handle("GET /client/v1/openapi.yaml", server.requireClientTLS(http.HandlerFunc(serveOpenAPI)))
+	mux.Handle("POST /client/v1/sessions", server.requireClientTLS(http.HandlerFunc(server.handleCreateClientSession)))
+	mux.Handle(
 		"POST /client/v1/endpoints/{namespace}/{endpoint}/queries",
-		server.handleClientQuery,
+		server.requireClientTLS(http.HandlerFunc(server.handleClientQuery)),
 	)
-	mux.HandleFunc(
+	mux.Handle(
 		"GET /client/v1/endpoints/{namespace}/{endpoint}/queries/{id}",
-		server.handleClientQueryStatus,
+		server.requireClientTLS(http.HandlerFunc(server.handleClientQueryStatus)),
 	)
-	mux.HandleFunc(
+	mux.Handle(
 		"DELETE /client/v1/endpoints/{namespace}/{endpoint}/queries/{id}",
-		server.handleClientCancelQuery,
+		server.requireClientTLS(http.HandlerFunc(server.handleClientCancelQuery)),
 	)
 	return mux
 }
@@ -841,6 +844,14 @@ func (s *backendServer) authorizeEndpoint(
 		if instance.Namespace != endpoint.Namespace ||
 			instance.ConnectionSecret != endpoint.Spec.Target.ConnectionSecretRef.Name {
 			continue
+		}
+		canonical, err := s.canonicalEndpointInstance(ctx, endpoint)
+		if err != nil || canonical.Name != instance.Name ||
+			canonical.ConnectionSecret != instance.ConnectionSecret {
+			return "", nil, duckLakeInstance{}, &everestError{
+				status: http.StatusForbidden,
+				body:   "DuckDB endpoint Instance mapping is invalid",
+			}
 		}
 		if _, err := s.getInstanceConnection(ctx, jwt, instance); err != nil {
 			return "", nil, duckLakeInstance{}, err

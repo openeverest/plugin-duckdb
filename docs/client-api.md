@@ -12,6 +12,8 @@ Enable the optional ingress only in OpenEverest mode:
 openeverest:
   enabled: true
   externalClient:
+    trustedProxyCIDRs:
+      - 10.42.0.0/16 # ingress-controller Pod/node source CIDRs only
     ingress:
       enabled: true
       className: nginx
@@ -24,6 +26,13 @@ plugin backend Service. It never exposes endpoint worker Services. Production
 deployments must use a trusted TLS certificate and keep the backend Service as
 `ClusterIP`. Additional authentication, body-size, rate-limit, and timeout
 policies at the ingress are recommended.
+
+Ingress wiring forces the HTTP-to-HTTPS redirect and HSTS. The backend also
+rejects plain requests with `426 tls_required`. It trusts forwarded protocol
+headers only from the explicitly configured proxy CIDRs, so an application
+cannot spoof HTTPS by adding `X-Forwarded-Proto`. With no CIDRs configured,
+the external API fails closed; enabling Ingress without them is a Helm render
+error.
 
 The base URL is `https://everest.example.test/client/v1`. The OpenAPI 3.1
 description is served from `/client/v1/openapi.yaml`; its source is
@@ -57,6 +66,12 @@ Sessions are an in-memory, bounded revocation-aware cache. A backend restart
 invalidates all issued sessions, which is expected; clients repeat the
 exchange. The runtime's provider, catalog, and storage credentials are never
 returned.
+
+After DuckLake attachment, the runtime removes every startup `SET VARIABLE`,
+including the provider's catalog password and storage access key/secret.
+Credential cleanup and secret/filesystem lockdown are complete before the
+HTTP query listener accepts requests. Client SQL cannot call `getvariable`,
+DuckDB secret/variable introspection, or direct remote file/table functions.
 
 ## Query and pagination
 
@@ -126,6 +141,10 @@ The example follows cursors until all retained, bounded pages have been
 printed. It deliberately uses a direct HTTPS URL and does not disable
 certificate verification.
 
+The client reads the URL's certificate normally and sends access keys only to
+HTTPS URLs. Treat the access key as a long-lived secret; store it in a secret
+manager rather than source control or shell history.
+
 ## Revocation and failure semantics
 
 Authorization and revocation are denied as stable JSON errors. Runtime
@@ -135,7 +154,18 @@ consume partial data. Invalid JSON, unknown fields, multiple JSON values, and
 invalid pagination are rejected before query execution.
 
 Read-only sessions cannot target a `ReadWrite` endpoint unless the access grant
-includes `readWrite` or `admin`. The `statement` field is an escape hatch for a
-single statement only on a write endpoint and should normally be avoided in
-favor of read-only queries. Neither endpoint role grants access to the
+includes `readWrite` or `admin`. External clients cannot submit arbitrary
+statements; the internal import-job connector is the only path that enables a
+single remote source statement. Neither endpoint role grants access to the
 provider, catalog, or storage credential Secret.
+
+## Remote access
+
+Interactive client SQL is deliberately not a generic network client. The
+runtime denies HTTP, object-store, PostgreSQL, variable, and secret
+introspection functions regardless of whether the destination is a literal,
+parameter, concatenation, or computed expression. Approved import jobs use a
+separate internal connector capability, which must match a fixed
+parameterized connector statement and validated source destination. This keeps
+DuckLake's own attached catalog/storage reads separate from arbitrary client
+network access.

@@ -190,6 +190,7 @@ func TestClientPagesBoundedTruncatedResult(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet,
 		"/client/v1/endpoints/team/analytics-duckdb/queries/q-page?cursor=2&pageSize=2", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
+	setClientTLSHeaders(request)
 	second := httptest.NewRecorder()
 	handler.ServeHTTP(second, request)
 	if second.Code != http.StatusOK {
@@ -242,6 +243,7 @@ func TestClientCancellationUsesScopedSession(t *testing.T) {
 	request := httptest.NewRequest(http.MethodDelete,
 		"/client/v1/endpoints/team/analytics-duckdb/queries/q-cancel", nil)
 	request.Header.Set("Authorization", "Bearer "+token)
+	setClientTLSHeaders(request)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusAccepted || !canceled.Load() {
@@ -252,6 +254,7 @@ func TestClientCancellationUsesScopedSession(t *testing.T) {
 
 func externalClientBackend(t *testing.T, runtimeURL string) (http.Handler, client.Client) {
 	t.Helper()
+	t.Setenv("EXTERNAL_CLIENT_TRUSTED_PROXY_CIDRS", "192.0.2.0/24")
 	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
 	endpoint.Labels = map[string]string{
 		"plugin-duckdb.openeverest.io/lakehouse-instance": "analytics",
@@ -262,6 +265,64 @@ func externalClientBackend(t *testing.T, runtimeURL string) (http.Handler, clien
 		Data:       map[string][]byte{"token": []byte("runtime-token")},
 	}
 	return testBackend(t, "http://everest.invalid", endpoint, secret)
+}
+
+func TestClientRejectsCanonicalInstanceMismatchAndRechecksIt(t *testing.T) {
+	var runtimeCalls atomic.Int32
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		runtimeCalls.Add(1)
+		_, _ = io.WriteString(w, `{"queryId":"q","columns":[],"rows":[],"rowCount":0,"truncated":false}`)
+	}))
+	defer runtime.Close()
+	handler, kube := externalClientBackend(t, runtime.URL)
+
+	connection := &corev1.Secret{}
+	key := client.ObjectKey{Namespace: "team", Name: "analytics-conn"}
+	if err := kube.Get(t.Context(), key, connection); err != nil {
+		t.Fatal(err)
+	}
+	connection.Labels["app.kubernetes.io/instance"] = "other-lakehouse"
+	if err := kube.Update(t.Context(), connection); err != nil {
+		t.Fatal(err)
+	}
+	mismatch := createClientSession(t, handler, testClientKey)
+	if mismatch.Code != http.StatusForbidden {
+		t.Fatalf("mismatch session status = %d, body = %s",
+			mismatch.Code, mismatch.Body.String())
+	}
+
+	connection.Labels["app.kubernetes.io/instance"] = "analytics"
+	if err := kube.Update(t.Context(), connection); err != nil {
+		t.Fatal(err)
+	}
+	token := decodeClientSession(t, handler)
+	connection.Labels["app.kubernetes.io/instance"] = "replacement"
+	if err := kube.Update(t.Context(), connection); err != nil {
+		t.Fatal(err)
+	}
+	for _, operation := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/client/v1/endpoints/team/analytics-duckdb/queries", `{"id":"q","sql":"SELECT 1"}`},
+		{http.MethodGet, "/client/v1/endpoints/team/analytics-duckdb/queries/q", ""},
+		{http.MethodDelete, "/client/v1/endpoints/team/analytics-duckdb/queries/q", ""},
+	} {
+		request := httptest.NewRequest(operation.method, operation.path, strings.NewReader(operation.body))
+		request.Header.Set("Authorization", "Bearer "+token)
+		setClientTLSHeaders(request)
+		changed := httptest.NewRecorder()
+		handler.ServeHTTP(changed, request)
+		if changed.Code != http.StatusForbidden ||
+			!strings.Contains(changed.Body.String(), "endpoint_mapping_changed") {
+			t.Fatalf("%s mapping status = %d, body = %s",
+				operation.method, changed.Code, changed.Body.String())
+		}
+	}
+	if runtimeCalls.Load() != 0 {
+		t.Fatalf("runtime received %d requests after mapping changed", runtimeCalls.Load())
+	}
 }
 
 func decodeClientSession(t *testing.T, handler http.Handler) string {
@@ -291,7 +352,53 @@ func performClientQuery(
 	t.Helper()
 	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	request.Header.Set("Authorization", "Bearer "+token)
+	setClientTLSHeaders(request)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
+}
+
+func setClientTLSHeaders(request *http.Request) {
+	request.Header.Set("X-Forwarded-Proto", "https")
+	request.Header.Set("X-Forwarded-Host", "everest.example.test")
+}
+
+func TestClientTLSRejectsPlainAndUntrustedForwardedRequests(t *testing.T) {
+	handler, _ := externalClientBackend(t, "http://unused.invalid")
+
+	plain := httptest.NewRequest(http.MethodPost, "/client/v1/sessions",
+		strings.NewReader(`{"namespace":"team","endpoint":"analytics-duckdb"}`))
+	plain.Header.Set("Authorization", "Bearer "+testClientKey)
+	plainResponse := httptest.NewRecorder()
+	handler.ServeHTTP(plainResponse, plain)
+	if plainResponse.Code != http.StatusUpgradeRequired ||
+		!strings.Contains(plainResponse.Body.String(), "tls_required") {
+		t.Fatalf("plain status = %d, body = %s", plainResponse.Code, plainResponse.Body.String())
+	}
+
+	spoofed := httptest.NewRequest(http.MethodPost, "/client/v1/sessions",
+		strings.NewReader(`{"namespace":"team","endpoint":"analytics-duckdb"}`))
+	spoofed.RemoteAddr = "198.51.100.10:443"
+	spoofed.Header.Set("X-Forwarded-Proto", "https")
+	spoofed.Header.Set("X-Forwarded-Host", "everest.example.test")
+	spoofed.Header.Set("Authorization", "Bearer "+testClientKey)
+	spoofedResponse := httptest.NewRecorder()
+	handler.ServeHTTP(spoofedResponse, spoofed)
+	if spoofedResponse.Code != http.StatusUpgradeRequired {
+		t.Fatalf("spoofed status = %d, body = %s",
+			spoofedResponse.Code, spoofedResponse.Body.String())
+	}
+
+	ambiguous := httptest.NewRequest(http.MethodPost, "/client/v1/sessions",
+		strings.NewReader(`{"namespace":"team","endpoint":"analytics-duckdb"}`))
+	ambiguous.Header.Set("Authorization", "Bearer "+testClientKey)
+	ambiguous.Header.Add("X-Forwarded-Proto", "http")
+	ambiguous.Header.Add("X-Forwarded-Proto", "https")
+	ambiguous.Header.Set("X-Forwarded-Host", "everest.example.test")
+	ambiguousResponse := httptest.NewRecorder()
+	handler.ServeHTTP(ambiguousResponse, ambiguous)
+	if ambiguousResponse.Code != http.StatusUpgradeRequired {
+		t.Fatalf("ambiguous status = %d, body = %s",
+			ambiguousResponse.Code, ambiguousResponse.Body.String())
+	}
 }

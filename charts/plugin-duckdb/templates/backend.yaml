@@ -35,6 +35,8 @@ spec:
             - name: EVEREST_API_URL
               value: {{ . | quote }}
             {{- end }}
+            - name: EXTERNAL_CLIENT_TRUSTED_PROXY_CIDRS
+              value: {{ join "," .Values.openeverest.externalClient.trustedProxyCIDRs | quote }}
           ports:
             - name: http
               containerPort: 8080

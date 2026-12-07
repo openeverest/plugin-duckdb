@@ -12,11 +12,14 @@ import urllib.request
 
 class Client:
     def __init__(self, base_url: str, access_key: str, namespace: str, endpoint: str):
+        if urllib.parse.urlparse(base_url).scheme != "https":
+            raise ValueError("the client API URL must use HTTPS")
         self.base_url = base_url.rstrip("/")
         self.access_key = access_key
         self.namespace = namespace
         self.endpoint = endpoint
         self.session = None
+        self.opener = urllib.request.build_opener(_HTTPSOnlyRedirects())
 
     def request(self, method: str, path: str, body=None, token: str | None = None):
         data = None if body is None else json.dumps(body).encode()
@@ -30,7 +33,7 @@ class Client:
             },
         )
         try:
-            with urllib.request.urlopen(request) as response:
+            with self.opener.open(request) as response:
                 return json.load(response)
         except urllib.error.HTTPError as error:
             message = error.read().decode(errors="replace")
@@ -68,6 +71,17 @@ class Client:
             cursor = result.get("nextCursor")
 
 
+class _HTTPSOnlyRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, file_pointer, code, message, headers, new_url):
+        if urllib.parse.urlparse(new_url).scheme != "https":
+            raise urllib.error.HTTPError(
+                new_url, code, "refusing HTTPS downgrade", headers, file_pointer
+            )
+        return super().redirect_request(
+            request, file_pointer, code, message, headers, new_url
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", required=True, help="https://host/client/v1")
@@ -80,11 +94,11 @@ def main() -> int:
     key = os.environ.get("OPENEVEREST_DUCKDB_ACCESS_KEY")
     if not key:
         parser.error("OPENEVEREST_DUCKDB_ACCESS_KEY is required")
-    client = Client(args.url, key, args.namespace, args.endpoint)
     try:
+        client = Client(args.url, key, args.namespace, args.endpoint)
         for page in client.query(args.sql, args.query_id, args.page_size):
             print(json.dumps(page))
-    except (RuntimeError, KeyError, json.JSONDecodeError) as error:
+    except (RuntimeError, ValueError, KeyError, json.JSONDecodeError) as error:
         print(error, file=sys.stderr)
         return 1
     return 0

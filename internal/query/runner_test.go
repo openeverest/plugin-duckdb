@@ -1,6 +1,8 @@
 package query
 
 import (
+	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,7 +72,10 @@ func TestStartupSQLLocksSecretsBeforeAdapterAndFilesystemAfter(t *testing.T) {
 	sql, err := startupSQL(RunnerConfig{
 		MaxMemoryBytes: 512 * 1024 * 1024,
 		MaxSpillBytes:  4 * 1024 * 1024 * 1024,
-		StartupSQL:     "CREATE SECRET target (TYPE s3, KEY_ID 'redacted');",
+		StartupSQL: "CREATE SECRET target (TYPE s3, KEY_ID 'redacted');\n" +
+			"SET VARIABLE catalog_password = 'redacted';\n" +
+			"SET VARIABLE storage_secret_access = 'redacted';\n" +
+			"SET VARIABLE future_token = 'x';",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +87,109 @@ func TestStartupSQLLocksSecretsBeforeAdapterAndFilesystemAfter(t *testing.T) {
 	if secretLock < 0 || adapter < 0 || filesystemLock < 0 || extensions < 0 ||
 		secretLock >= adapter || adapter >= filesystemLock || extensions >= secretLock {
 		t.Fatalf("startup ordering is unsafe: %q", sql)
+	}
+	cleanupSQL := credentialVariableCleanupSQL(
+		"CREATE SECRET target (TYPE s3, KEY_ID 'redacted');\n" +
+			"SET VARIABLE catalog_password = 'redacted';\n" +
+			"SET VARIABLE storage_secret_access = 'redacted';\n" +
+			"SET VARIABLE future_token = 'x';",
+	)
+	cleanup := strings.Index(sql, cleanupSQL)
+	if cleanup <= adapter {
+		t.Fatalf("credential variables remain available after attachment: %q", sql)
+	}
+	if !strings.Contains(sql[cleanup:], "HTTPFileSystem") ||
+		!strings.Contains(sql[cleanup:], "LocalFileSystem") {
+		t.Fatalf("startup did not restore runtime-enforced filesystem allowlist: %q", sql)
+	}
+	if !strings.Contains(cleanupSQL, "RESET VARIABLE future_token;") {
+		t.Fatalf("dynamic credential variable cleanup is incomplete: %q", cleanupSQL)
+	}
+	for _, name := range []string{
+		"catalog_password", "storage_secret_access", "future_token",
+	} {
+		if !strings.Contains(sql[cleanup:], "RESET VARIABLE "+name+";") {
+			t.Fatalf("startup cleanup omitted %s", name)
+		}
+	}
+}
+
+func TestClientSQLCannotReadAttachedCredentialsOrRemoteURLs(t *testing.T) {
+	queries := []string{
+		"SELECT getvariable('catalog_password')",
+		"SELECT * FROM duckdb_variables()",
+		"SELECT * FROM duckdb_secrets()",
+		"SELECT * FROM duckdb_databases()",
+		"SELECT * FROM read_parquet('http://169.254.169.254/latest/meta-data')",
+		"SELECT * FROM read_parquet('https://' || 'example.test/data.parquet')",
+		"SELECT * FROM postgres_scan('postgresql://db:5432/internal', 'public', 'users')",
+		"SELECT * FROM 'https://10.0.0.1/private.parquet'",
+	}
+	for _, sql := range queries {
+		if err := validateRemoteAccess(t.Context(), Request{SQL: sql}, nil); err == nil {
+			t.Fatalf("client query allowed: %s", sql)
+		}
+	}
+}
+
+func TestRemoteConnectorCapabilityRequiresFixedPublicShape(t *testing.T) {
+	originalLookup := lookupHost
+	lookupHost = func(_ context.Context, _, host string) ([]net.IP, error) {
+		if host == "public.example" {
+			return []net.IP{net.ParseIP("203.0.113.10")}, nil
+		}
+		return []net.IP{net.ParseIP("10.0.0.10")}, nil
+	}
+	t.Cleanup(func() { lookupHost = originalLookup })
+	valid := Request{
+		SQL:              `CREATE TABLE "main"."events" AS SELECT * FROM read_parquet($1)`,
+		Parameters:       []any{"s3://approved-bucket/path/events.parquet"},
+		Statement:        true,
+		RemoteFilesystem: true,
+	}
+	literals, err := parameterLiterals(valid.Parameters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateRemoteAccess(t.Context(), valid, literals); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range []Request{
+		{
+			SQL:              `CREATE TABLE "main"."events" AS SELECT * FROM read_parquet('https://169.254.169.254/data')`,
+			Parameters:       []any{"https://169.254.169.254/data"},
+			Statement:        true,
+			RemoteFilesystem: true,
+		},
+		{
+			SQL:              `CREATE TABLE "main"."events" AS SELECT * FROM read_parquet($1)`,
+			Parameters:       []any{"https://internal.example/data.parquet"},
+			Statement:        true,
+			RemoteFilesystem: true,
+		},
+		{
+			SQL:              `CREATE TABLE "main"."events" AS SELECT * FROM read_parquet($1)`,
+			Parameters:       []any{"https://public.example@169.254.169.254/data.parquet"},
+			Statement:        true,
+			RemoteFilesystem: true,
+		},
+		{
+			SQL:              `CREATE TABLE "main"."events" AS SELECT * FROM read_parquet('https://' || 'internal/data')`,
+			Parameters:       []any{"https://internal/data"},
+			Statement:        true,
+			RemoteFilesystem: true,
+		},
+		{
+			SQL:              `CREATE TABLE "main"."events" AS SELECT * FROM read_parquet($1); SELECT 2`,
+			Parameters:       []any{"s3://approved-bucket/path/events.parquet"},
+			Statement:        true,
+			RemoteFilesystem: true,
+		},
+	} {
+		parameters, _ := parameterLiterals(request.Parameters)
+		if err := validateRemoteAccess(t.Context(), request, parameters); err == nil {
+			t.Fatalf("remote request allowed: %#v", request)
+		}
 	}
 }
 
@@ -164,7 +272,7 @@ func TestStatementScriptBindsAndCommitsOneStatement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := statementScript(sql, "job-123", "ducklake")
+	script := statementScript(sql, "job-123", "ducklake", false)
 	if strings.Contains(script, "BEGIN TRANSACTION") ||
 		!strings.Contains(script, "CREATE TABLE events AS") ||
 		!strings.Contains(script, "UPDATE lake.__plugin_duckdb_job_checkpoints") ||

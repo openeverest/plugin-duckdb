@@ -33,6 +33,9 @@ openeverest:
       cpu: 250m
       memory: 128Mi
   externalClient:
+    # API clients receive 426 until the ingress/source CIDRs terminating TLS
+    # are explicitly trusted. These are CIDRs of ingress proxy Pods or nodes.
+    trustedProxyCIDRs: []
     ingress:
       enabled: false
       className: ""

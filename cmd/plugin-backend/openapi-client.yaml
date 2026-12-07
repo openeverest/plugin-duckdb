@@ -25,6 +25,8 @@ paths:
                 $ref: '#/components/schemas/Session'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '426':
+          $ref: '#/components/responses/TLSRequired'
   /endpoints/{namespace}/{endpoint}/queries:
     post:
       summary: Submit a bounded query and return the first result page
@@ -58,6 +60,8 @@ paths:
           $ref: '#/components/responses/Error'
         '504':
           $ref: '#/components/responses/Error'
+        '426':
+          $ref: '#/components/responses/TLSRequired'
   /endpoints/{namespace}/{endpoint}/queries/{id}:
     parameters:
       - $ref: '#/components/parameters/Namespace'
@@ -144,6 +148,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    TLSRequired:
+      description: HTTPS is required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     Error:
       description: Stable error
       content:
@@ -193,9 +203,6 @@ components:
           minLength: 1
         parameters:
           type: array
-        statement:
-          type: boolean
-          description: Only accepted on a read-write endpoint by a readWrite or admin grant
         pageSize:
           type: integer
           minimum: 1

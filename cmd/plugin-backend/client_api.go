@@ -40,6 +40,8 @@ type clientSession struct {
 	namespace        string
 	endpoint         string
 	grantName        string
+	instance         string
+	connectionSecret string
 	credentialSecret string
 	credentialKey    string
 	credentialHash   [sha256.Size]byte
@@ -133,7 +135,6 @@ type clientQueryRequest struct {
 	ID         string `json:"id,omitempty"`
 	SQL        string `json:"sql"`
 	Parameters []any  `json:"parameters,omitempty"`
-	Statement  bool   `json:"statement,omitempty"`
 	PageSize   int    `json:"pageSize,omitempty"`
 }
 
@@ -194,7 +195,7 @@ func (s *backendServer) handleCreateClientSession(w http.ResponseWriter, r *http
 		writeClientError(w, http.StatusBadRequest, "invalid_request", "namespace and endpoint are required")
 		return
 	}
-	endpoint, grant, role, credentialHash, err := s.authorizeClientKey(
+	endpoint, instance, grant, role, credentialHash, err := s.authorizeClientKey(
 		r.Context(), key, req.Namespace, req.Endpoint,
 	)
 	if err != nil {
@@ -206,6 +207,8 @@ func (s *backendServer) handleCreateClientSession(w http.ResponseWriter, r *http
 		namespace:        endpoint.Namespace,
 		endpoint:         endpoint.Name,
 		grantName:        grant.Name,
+		instance:         instance.Name,
+		connectionSecret: endpoint.Spec.Target.ConnectionSecretRef.Name,
 		credentialSecret: string(grant.Data[grantCredentialsKey]),
 		credentialKey:    string(grant.Data[grantCredentialRef]),
 		credentialHash:   credentialHash,
@@ -245,7 +248,7 @@ func (s *backendServer) handleClientQuery(w http.ResponseWriter, r *http.Request
 		return
 	}
 	payload, err := json.Marshal(query.Request{
-		ID: req.ID, SQL: req.SQL, Parameters: req.Parameters, Statement: req.Statement,
+		ID: req.ID, SQL: req.SQL, Parameters: req.Parameters,
 	})
 	if err != nil {
 		writeClientError(w, http.StatusInternalServerError, "request_error", "could not encode query")
@@ -375,6 +378,14 @@ func (s *backendServer) authorizeClientSession(
 		}
 		return clientSession{}, nil, duckLakeInstance{}, err
 	}
+	instance, err := s.canonicalEndpointInstance(r.Context(), endpoint)
+	if err != nil || instance.Name != session.instance ||
+		instance.ConnectionSecret != session.connectionSecret {
+		return clientSession{}, nil, duckLakeInstance{}, clientDenied(
+			"endpoint_mapping_changed",
+			"DuckDB endpoint is no longer bound to the authorized Instance",
+		)
+	}
 	grant := &corev1.Secret{}
 	if err := s.kube.Get(r.Context(), client.ObjectKey{Namespace: session.namespace, Name: session.grantName}, grant); err != nil {
 		return clientSession{}, nil, duckLakeInstance{}, clientDenied("grant_revoked", "DuckDB endpoint grant was revoked")
@@ -391,33 +402,37 @@ func (s *backendServer) authorizeClientSession(
 		return clientSession{}, nil, duckLakeInstance{}, clientDenied("insufficient_grant", "DuckDB endpoint grant does not allow this action")
 	}
 	return session, endpoint, duckLakeInstance{
-		Namespace: endpoint.Namespace,
-		Name:      endpoint.Labels["plugin-duckdb.openeverest.io/lakehouse-instance"],
-		Provider:  endpoint.Spec.Target.Adapter,
+		Namespace:        endpoint.Namespace,
+		Name:             instance.Name,
+		Provider:         instance.Provider,
+		ConnectionSecret: instance.ConnectionSecret,
 	}, nil
 }
 
 func (s *backendServer) authorizeClientKey(
 	ctx context.Context,
 	key, namespace, endpointName string,
-) (*duckdbv1alpha1.DuckDBEndpoint, *corev1.Secret, string, [sha256.Size]byte, error) {
+) (*duckdbv1alpha1.DuckDBEndpoint, duckLakeInstance, *corev1.Secret, string, [sha256.Size]byte, error) {
 	endpoint := &duckdbv1alpha1.DuckDBEndpoint{}
 	if err := s.kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: endpointName}, endpoint); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, nil, "", [sha256.Size]byte{}, clientDenied("endpoint_not_found", "DuckDB endpoint was not found")
+			return nil, duckLakeInstance{}, nil, "", [sha256.Size]byte{}, clientDenied("endpoint_not_found", "DuckDB endpoint was not found")
 		}
-		return nil, nil, "", [sha256.Size]byte{}, err
+		return nil, duckLakeInstance{}, nil, "", [sha256.Size]byte{}, err
 	}
-	instance := endpoint.Labels["plugin-duckdb.openeverest.io/lakehouse-instance"]
-	if endpoint.Spec.Target.Adapter != "ducklake" || instance == "" {
-		return nil, nil, "", [sha256.Size]byte{}, clientDenied("unsupported_endpoint", "endpoint is not backed by an authorized DuckLake Instance")
+	instance, err := s.canonicalEndpointInstance(ctx, endpoint)
+	if err != nil {
+		return nil, duckLakeInstance{}, nil, "", [sha256.Size]byte{}, clientDenied(
+			"endpoint_mapping_invalid",
+			"DuckDB endpoint Instance mapping is invalid",
+		)
 	}
 	var grants corev1.SecretList
 	if err := s.kube.List(ctx, &grants,
 		client.InNamespace(namespace),
-		client.MatchingLabels{grantLabel: "true", instanceLabel: instance},
+		client.MatchingLabels{grantLabel: "true", instanceLabel: instance.Name},
 	); err != nil {
-		return nil, nil, "", [sha256.Size]byte{}, err
+		return nil, duckLakeInstance{}, nil, "", [sha256.Size]byte{}, err
 	}
 	keyHash := sha256.Sum256([]byte(key))
 	required := requiredClientRole(endpoint)
@@ -428,7 +443,7 @@ func (s *backendServer) authorizeClientKey(
 			continue
 		}
 		if !roleAllows(roles, required) {
-			return nil, nil, "", [sha256.Size]byte{}, clientDenied("insufficient_grant", "DuckDB endpoint grant does not allow this action")
+			return nil, duckLakeInstance{}, nil, "", [sha256.Size]byte{}, clientDenied("insufficient_grant", "DuckDB endpoint grant does not allow this action")
 		}
 		role := roleRead
 		if roleAllows(roles, roleAdmin) {
@@ -436,9 +451,50 @@ func (s *backendServer) authorizeClientKey(
 		} else if roleAllows(roles, roleReadWrite) {
 			role = roleReadWrite
 		}
-		return endpoint, grant, role, credentialHash, nil
+		return endpoint, instance, grant, role, credentialHash, nil
 	}
-	return nil, nil, "", [sha256.Size]byte{}, clientDenied("invalid_client_credential", "DuckDB access key is invalid or revoked")
+	return nil, duckLakeInstance{}, nil, "", [sha256.Size]byte{}, clientDenied("invalid_client_credential", "DuckDB access key is invalid or revoked")
+}
+
+func (s *backendServer) canonicalEndpointInstance(
+	ctx context.Context,
+	endpoint *duckdbv1alpha1.DuckDBEndpoint,
+) (duckLakeInstance, error) {
+	if endpoint.Spec.Target.Adapter != "ducklake" {
+		return duckLakeInstance{}, errors.New("endpoint adapter is not DuckLake")
+	}
+	name := strings.TrimSpace(endpoint.Spec.Target.ConnectionSecretRef.Name)
+	if name == "" {
+		return duckLakeInstance{}, errors.New("endpoint has no connection Secret")
+	}
+	secret := &corev1.Secret{}
+	if err := s.kube.Get(ctx, client.ObjectKey{
+		Namespace: endpoint.Namespace,
+		Name:      name,
+	}, secret); err != nil {
+		return duckLakeInstance{}, err
+	}
+	instanceName := strings.TrimSpace(secret.Labels["app.kubernetes.io/instance"])
+	provider := strings.TrimSpace(secret.Labels["core.openeverest.io/provider"])
+	if instanceName == "" || secret.Labels["app.kubernetes.io/managed-by"] != "everest" ||
+		(provider != "ducklake" && provider != "provider-ducklake") ||
+		strings.TrimSpace(string(secret.Data["targetType"])) != "ducklake" ||
+		secret.Name != name {
+		return duckLakeInstance{}, errors.New("connection Secret is not canonical DuckLake state")
+	}
+	labeledInstance := strings.TrimSpace(
+		endpoint.Labels["plugin-duckdb.openeverest.io/lakehouse-instance"],
+	)
+	if labeledInstance != instanceName {
+		return duckLakeInstance{}, errors.New("endpoint lakehouse label does not match connection Secret")
+	}
+	return duckLakeInstance{
+		K8sCluster:       s.k8sCluster,
+		Namespace:        endpoint.Namespace,
+		Name:             instanceName,
+		Provider:         provider,
+		ConnectionSecret: secret.Name,
+	}, nil
 }
 
 func validateClientGrant(
@@ -568,6 +624,8 @@ func writeClientAuthError(w http.ResponseWriter, err error) {
 		case "grant_revoked":
 			status = http.StatusForbidden
 		case "unsupported_endpoint":
+			status = http.StatusForbidden
+		case "endpoint_mapping_invalid", "endpoint_mapping_changed":
 			status = http.StatusForbidden
 		}
 		writeClientError(w, status, denial.code, denial.message)

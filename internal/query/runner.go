@@ -26,7 +26,8 @@ const (
 	markerColumn             = "__plugin_duckdb_marker__"
 	runtimeSecretLockdownSQL = "SET allow_persistent_secrets = false;\n" +
 		"SET allow_unredacted_secrets = false;"
-	runtimeFilesystemLockdownSQL  = "SET autoinstall_known_extensions = false;"
+	runtimeFilesystemLockdownSQL = "SET autoinstall_known_extensions = false;\n" +
+		"SET disabled_filesystems = 'LocalFileSystem,HTTPFileSystem';"
 	runtimeConnectorExtensionsSQL = "LOAD postgres;\nLOAD httpfs;"
 )
 
@@ -36,11 +37,12 @@ var (
 )
 
 type Request struct {
-	ID             string `json:"id,omitempty"`
-	SQL            string `json:"sql"`
-	Parameters     []any  `json:"parameters,omitempty"`
-	IdempotencyKey string `json:"idempotencyKey,omitempty"`
-	Statement      bool   `json:"statement,omitempty"`
+	ID               string `json:"id,omitempty"`
+	SQL              string `json:"sql"`
+	Parameters       []any  `json:"parameters,omitempty"`
+	IdempotencyKey   string `json:"idempotencyKey,omitempty"`
+	Statement        bool   `json:"statement,omitempty"`
+	RemoteFilesystem bool   `json:"remoteFilesystem,omitempty"`
 }
 
 type Result struct {
@@ -131,6 +133,9 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 	if err != nil {
 		return Result{}, &ExecutionError{Message: err.Error()}
 	}
+	if err := validateRemoteAccess(ctx, request, parameters); err != nil {
+		return Result{}, &ExecutionError{Message: err.Error()}
+	}
 	execute := "EXECUTE plugin_query"
 	if len(parameters) != 0 {
 		execute += "(" + strings.Join(parameters, ", ") + ")"
@@ -146,7 +151,12 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 		if err != nil {
 			return Result{}, &ExecutionError{Message: err.Error()}
 		}
-		script = statementScript(bound, request.IdempotencyKey, r.config.TargetType)
+		script = statementScript(
+			bound,
+			request.IdempotencyKey,
+			r.config.TargetType,
+			request.RemoteFilesystem,
+		)
 	} else {
 		script = queryScript(
 			request.SQL,
@@ -186,8 +196,11 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 	return result, err
 }
 
-func statementScript(sql, idempotencyKey, targetType string) string {
+func statementScript(sql, idempotencyKey, targetType string, remoteFilesystem bool) string {
 	statements := make([]string, 0, 4)
+	if remoteFilesystem {
+		statements = append(statements, "SET disabled_filesystems = '';")
+	}
 	if idempotencyKey == "" {
 		statements = append(statements, "BEGIN TRANSACTION;")
 	}
@@ -200,6 +213,9 @@ func statementScript(sql, idempotencyKey, targetType string) string {
 		)
 	}
 	statements = append(statements, "COMMIT;")
+	if remoteFilesystem {
+		statements = append(statements, runtimeFilesystemLockdownSQL)
+	}
 	return strings.Join(statements, "\n")
 }
 
@@ -400,7 +416,8 @@ func startupSQL(config RunnerConfig) (string, error) {
 		}
 		startup += "\n" + ensureStatement(adapterStartup)
 	}
-	return startup + "\n" + runtimeFilesystemLockdownSQL, nil
+	return startup + "\n" + credentialVariableCleanupSQL(config.StartupSQL) + "\n" +
+		runtimeSecretLockdownSQL + "\n" + runtimeFilesystemLockdownSQL, nil
 }
 
 var startupTextFile = regexp.MustCompile(`(?i)read_text\s*\(\s*'([^']*)'\s*\)`)
@@ -438,6 +455,43 @@ func resolveStartupFiles(sql, connectionPath string) (string, error) {
 	}
 	resolved.WriteString(sql[last:])
 	return resolved.String(), nil
+}
+
+func credentialVariableCleanupSQL(startup string) string {
+	seen := make(map[string]bool)
+	tokens := sqlTokens(startup)
+	for index := 0; index+2 < len(tokens); index++ {
+		if strings.EqualFold(tokens[index], "SET") &&
+			strings.EqualFold(tokens[index+1], "VARIABLE") {
+			name := strings.ToLower(tokens[index+2])
+			if validIdentifier(name) {
+				seen[name] = true
+			}
+		}
+	}
+	names := make([]string, 0, len(seen))
+	for name := range seen {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	lines := make([]string, 0, len(names))
+	for _, name := range names {
+		lines = append(lines, "RESET VARIABLE "+name+";")
+	}
+	return strings.Join(lines, "\n")
+}
+
+func validIdentifier(value string) bool {
+	if value == "" || !(value[0] == '_' || value[0] >= 'a' && value[0] <= 'z') {
+		return false
+	}
+	for index := 1; index < len(value); index++ {
+		ch := value[index]
+		if !(ch == '_' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9') {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *Runner) run(ctx context.Context, script string) ([]string, error) {
