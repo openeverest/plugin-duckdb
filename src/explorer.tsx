@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import CloudUploadIcon from "@mui/icons-material/CloudUpload";
 import PlayArrowIcon from "@mui/icons-material/PlayArrow";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import StopIcon from "@mui/icons-material/Stop";
@@ -32,8 +33,11 @@ import {
   Typography,
 } from "@mui/material";
 import {
+  buildTableFilterSQL,
   cancelQuery,
+  createImportJob,
   createReadOnlyEndpoint,
+  createReadWriteEndpoint,
   endpointKey,
   fetchColumns,
   fetchEndpoints,
@@ -43,13 +47,24 @@ import {
   fetchTables,
   instanceKey,
   runQuery,
+  waitForEndpointReady,
   type ColumnRef,
   type DuckDBEndpoint,
   type DuckDBJob,
   type DuckLakeInstance,
+  type ImportConnector,
   type QueryResult,
   type TableRef,
 } from "./api";
+import {
+  ImportDataDrawer,
+  type ImportSourceAdapter,
+} from "./import-drawer";
+import {
+  ResultExplorer,
+  type ResultExplorerView,
+  type ResultExplorerViewID,
+} from "./result-explorer";
 
 const DEFAULT_SQL = "SELECT 1 AS value";
 
@@ -57,16 +72,14 @@ function tableKey(table: TableRef): string {
   return `${table.catalog}.${table.schema}.${table.name}`;
 }
 
-function cellValue(value: unknown): string {
-  if (value === null || value === undefined) return "NULL";
-  if (typeof value === "object") return JSON.stringify(value);
-  return String(value);
-}
-
 export function DuckDBExplorer({
   initialInstanceKey,
+  resultViews,
+  importSourceAdapters,
 }: {
   initialInstanceKey?: string;
+  resultViews?: ResultExplorerView[];
+  importSourceAdapters?: ImportSourceAdapter[];
 }) {
   const [instances, setInstances] = useState<DuckLakeInstance[]>([]);
   const [endpoints, setEndpoints] = useState<DuckDBEndpoint[]>([]);
@@ -83,6 +96,13 @@ export function DuckDBExplorer({
   const [creating, setCreating] = useState(false);
   const [running, setRunning] = useState(false);
   const [activeQueryID, setActiveQueryID] = useState("");
+  const [importOpen, setImportOpen] = useState(false);
+  const [resultView, setResultView] = useState<ResultExplorerViewID>("data");
+  const [trackedImport, setTrackedImport] = useState<{
+    job: DuckDBJob;
+    destination: DuckDBJob["destination"];
+    endpointKey: string;
+  }>();
 
   const endpoint = useMemo(
     () => endpoints.find((item) => endpointKey(item) === selectedEndpoint),
@@ -101,6 +121,27 @@ export function DuckDBExplorer({
           item.instance === instance?.name,
       ),
     [endpoints, instance],
+  );
+  const writerEndpoint = useMemo(
+    () => instanceEndpoints.find((item) => item.accessMode === "ReadWrite"),
+    [instanceEndpoints],
+  );
+  const canImport = useMemo(
+    () =>
+      Boolean(
+        instance?.grantedRoles?.some((role) => role === "readWrite" || role === "admin") ||
+          instanceEndpoints.some((item) =>
+            item.grantedRoles?.some((role) => role === "readWrite" || role === "admin"),
+          ),
+      ),
+    [instance, instanceEndpoints],
+  );
+  const activeImportJob = useMemo(
+    () =>
+      trackedImport
+        ? jobs.find((job) => job.name === trackedImport.job.name) ?? trackedImport.job
+        : undefined,
+    [jobs, trackedImport],
   );
 
   const refresh = useCallback(async () => {
@@ -207,6 +248,9 @@ export function DuckDBExplorer({
     try {
       const executed = await runQuery(endpoint, sql, [], id);
       setResult(executed.query);
+      setSelectedTable(undefined);
+      setColumns([]);
+      setResultView("data");
     } catch (queryError) {
       setError(queryError instanceof Error ? queryError.message : String(queryError));
     } finally {
@@ -235,6 +279,7 @@ export function DuckDBExplorer({
       setColumns(nextColumns);
       setResult(preview.query);
       setSQL(preview.sql);
+      setResultView("data");
     } catch (tableError) {
       setError(tableError instanceof Error ? tableError.message : String(tableError));
     } finally {
@@ -250,6 +295,99 @@ export function DuckDBExplorer({
     }
     return [...grouped.entries()];
   }, [tables]);
+
+  const createImport = async (
+    connector: ImportConnector,
+    schedule: string,
+  ): Promise<DuckDBJob> => {
+    if (!instance || !canImport) throw new Error("A write-enabled DuckDB grant is required.");
+    let target = writerEndpoint;
+    if (!target) {
+      const createdTarget = await createReadWriteEndpoint(instance);
+      target = createdTarget;
+      setEndpoints((current) => [
+        ...current.filter((item) => endpointKey(item) !== endpointKey(createdTarget)),
+        createdTarget,
+      ]);
+    }
+    const readyTarget = await waitForEndpointReady(target);
+    target = readyTarget;
+    setEndpoints((current) => [
+      ...current.filter((item) => endpointKey(item) !== endpointKey(readyTarget)),
+      readyTarget,
+    ]);
+    const job = await createImportJob({
+      namespace: target.namespace,
+      endpoint: target.name,
+      connector,
+      schedule: schedule || undefined,
+    });
+    setSelectedEndpoint(endpointKey(target));
+    setJobs((current) => [...current.filter((item) => item.name !== job.name), job]);
+    setTrackedImport({
+      job,
+      destination: job.destination ?? connector.destination,
+      endpointKey: endpointKey(target),
+    });
+    return job;
+  };
+
+  const revealImportedTable = useCallback(
+    async (tracked: NonNullable<typeof trackedImport>) => {
+      const target = endpoints.find((item) => endpointKey(item) === tracked.endpointKey);
+      const destination = tracked.destination;
+      if (!target || !destination) {
+        setError("The import finished, but its destination metadata is unavailable.");
+        return;
+      }
+      setLoading(true);
+      setError("");
+      try {
+        const nextTables = await fetchTables(target);
+        setTables(nextTables);
+        const imported = nextTables.find(
+          (table) =>
+            table.name === destination.table &&
+            (table.schema === destination.schema || table.catalog === destination.schema),
+        );
+        if (!imported) {
+          throw new Error(
+            `Import succeeded, but ${destination.schema}.${destination.table} is not visible yet.`,
+          );
+        }
+        setSelectedTable(imported);
+        setColumns(await fetchColumns(target, imported));
+        const preview = await fetchPreview(target, imported);
+        setResult(preview.query);
+        setSQL(preview.sql);
+        setResultView("profile");
+        setImportOpen(false);
+        setTrackedImport(undefined);
+      } catch (importedTableError) {
+        setError(
+          importedTableError instanceof Error
+            ? importedTableError.message
+            : String(importedTableError),
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [endpoints],
+  );
+
+  useEffect(() => {
+    if (trackedImport && activeImportJob?.phase === "Succeeded") {
+      void revealImportedTable(trackedImport);
+    }
+  }, [activeImportJob?.phase, revealImportedTable, trackedImport]);
+
+  const closeImport = () => {
+    setImportOpen(false);
+    if (activeImportJob?.phase === "Failed" || activeImportJob?.phase === "Succeeded") {
+      setTrackedImport(undefined);
+    }
+  };
 
   return (
     <Box sx={{ height: "100%", minHeight: 640, display: "flex", gap: 2, p: 2 }}>
@@ -309,6 +447,14 @@ export function DuckDBExplorer({
                 <Chip size="small" label={endpoint.accessMode} />
               </Stack>
             )}
+            <Button
+              variant="contained"
+              startIcon={<CloudUploadIcon />}
+              disabled={!instance}
+              onClick={() => setImportOpen(true)}
+            >
+              Import data
+            </Button>
           </Stack>
         </Box>
         <Divider />
@@ -443,6 +589,7 @@ export function DuckDBExplorer({
                   <TableRow>
                     <TableCell>Job</TableCell>
                     <TableCell>Source</TableCell>
+                    <TableCell>Destination</TableCell>
                     <TableCell>Schedule</TableCell>
                     <TableCell>Phase</TableCell>
                     <TableCell align="right">Runs</TableCell>
@@ -454,6 +601,11 @@ export function DuckDBExplorer({
                     <TableRow key={job.name}>
                       <TableCell>{job.name}</TableCell>
                       <TableCell>{job.connector ?? "SQL"}</TableCell>
+                      <TableCell>
+                        {job.destination
+                          ? `${job.destination.schema}.${job.destination.table}`
+                          : "—"}
+                      </TableCell>
                       <TableCell>{job.schedule ?? "One shot"}</TableCell>
                       <TableCell>
                         <Chip
@@ -503,30 +655,18 @@ export function DuckDBExplorer({
           </Box>
           <Divider />
           {result ? (
-            <TableContainer sx={{ maxHeight: 460 }}>
-              <Table size="small" stickyHeader>
-                <TableHead>
-                  <TableRow>
-                    {result.columns.map((column) => (
-                      <TableCell key={column}>{column}</TableCell>
-                    ))}
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {result.rows.map((row, rowIndex) => (
-                    <TableRow key={rowIndex}>
-                      {result.columns.map((column) => (
-                        <TableCell key={column} sx={{ maxWidth: 360 }}>
-                          <Box component="span" sx={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
-                            {cellValue(row[column])}
-                          </Box>
-                        </TableCell>
-                      ))}
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </TableContainer>
+            <ResultExplorer
+              result={result}
+              columns={columns}
+              activeView={resultView}
+              onViewChange={setResultView}
+              onGenerateFilter={
+                selectedTable
+                  ? (column, value) => setSQL(buildTableFilterSQL(selectedTable, column, value))
+                  : undefined
+              }
+              views={resultViews}
+            />
           ) : (
             <Typography color="text.secondary" sx={{ p: 2 }}>
               Run a query or select a table to preview data.
@@ -534,6 +674,16 @@ export function DuckDBExplorer({
           )}
         </Paper>
       </Box>
+      <ImportDataDrawer
+        open={importOpen}
+        instance={instance}
+        writerEndpoint={writerEndpoint}
+        activeJob={activeImportJob}
+        canImport={canImport}
+        sourceAdapters={importSourceAdapters}
+        onClose={closeImport}
+        onCreate={createImport}
+      />
     </Box>
   );
 }

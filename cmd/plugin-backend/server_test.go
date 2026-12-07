@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
@@ -115,6 +116,118 @@ func TestListJobsReturnsOnlyAuthorizedEndpointHistory(t *testing.T) {
 		strings.Contains(response.Body.String(), `"name":"other"`) ||
 		strings.Contains(response.Body.String(), "do not expose") {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestCreateImportJobUsesAuthorizedWriterEndpoint(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	endpoint := testEndpoint("analytics-writer", "analytics-conn")
+	endpoint.Spec.AccessMode = duckdbv1alpha1.AccessModeReadWrite
+	handler, kube := testBackend(t, everest.URL, endpoint)
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/jobs",
+		strings.NewReader(`{
+			"namespace":"team",
+			"endpoint":"analytics-writer",
+			"name":"import-events",
+			"connector":{
+				"type":"Postgres",
+				"secretRef":{"name":"source-postgres"},
+				"postgres":{
+					"connectionKey":"uri",
+					"schema":"public",
+					"table":"events"
+				},
+				"destination":{"schema":"main","table":"events","mode":"Create"}
+			}
+		}`),
+	)
+	request.Header.Set("X-Everest-User", testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	created := &duckdbv1alpha1.DuckDBJob{}
+	key := client.ObjectKey{Namespace: "team", Name: "import-events"}
+	if err := kube.Get(t.Context(), key, created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Spec.EndpointRef.Name != endpoint.Name ||
+		created.Spec.Connector == nil ||
+		created.Spec.Connector.Type != duckdbv1alpha1.DuckDBJobConnectorPostgres ||
+		created.Spec.SQL != "" ||
+		created.Spec.IdempotencyKey != created.Name ||
+		created.Spec.Retries != 2 ||
+		created.Spec.Timeout.Duration != 30*time.Minute {
+		t.Fatalf("created job = %#v", created.Spec)
+	}
+	if strings.Contains(response.Body.String(), "source-postgres") ||
+		strings.Contains(response.Body.String(), "postgresql://") {
+		t.Fatalf("response leaked connector source details: %s", response.Body.String())
+	}
+}
+
+func TestCreateImportJobRejectsReadOnlyEndpointAndInvalidConnector(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
+	writer := testEndpoint("analytics-writer", "analytics-conn")
+	writer.Spec.AccessMode = duckdbv1alpha1.AccessModeReadWrite
+	handler, kube := testBackend(t, everest.URL, endpoint, writer)
+
+	for _, test := range []struct {
+		name     string
+		endpoint string
+		body     string
+		status   int
+	}{
+		{
+			name:     "read only",
+			endpoint: "analytics-duckdb",
+			body: `{"namespace":"team","endpoint":"analytics-duckdb","connector":{
+				"type":"Parquet","parquet":{"uri":"s3://bucket/events.parquet"},
+				"destination":{"schema":"main","table":"events","mode":"Create"}}}`,
+			status: http.StatusBadRequest,
+		},
+		{
+			name:     "invalid destination",
+			endpoint: "analytics-writer",
+			body: `{"namespace":"team","endpoint":"analytics-writer","connector":{
+				"type":"Parquet","parquet":{"uri":"s3://bucket/events.parquet"},
+				"destination":{"schema":"main","table":"events; DROP TABLE users","mode":"Create"}}}`,
+			status: http.StatusBadRequest,
+		},
+		{
+			name:     "invalid schedule",
+			endpoint: "analytics-writer",
+			body: `{"namespace":"team","endpoint":"analytics-writer","schedule":"every night","connector":{
+				"type":"Parquet","parquet":{"uri":"s3://bucket/events.parquet"},
+				"destination":{"schema":"main","table":"events","mode":"Create"}}}`,
+			status: http.StatusBadRequest,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(test.body))
+			request.Header.Set("X-Everest-User", testUserJWT)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != test.status {
+				t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+			}
+		})
+	}
+
+	var jobs duckdbv1alpha1.DuckDBJobList
+	if err := kube.List(t.Context(), &jobs); err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs.Items) != 0 {
+		t.Fatalf("created invalid jobs: %d", len(jobs.Items))
 	}
 }
 

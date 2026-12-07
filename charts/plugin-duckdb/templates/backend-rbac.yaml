@@ -19,7 +19,7 @@ rules:
     verbs: ["get", "list", "create", "update", "patch", "delete"]
   - apiGroups: ["duckdb.openeverest.io"]
     resources: ["duckdbjobs"]
-    verbs: ["get", "list"]
+    verbs: ["get", "list", "create"]
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get"]

@@ -18,10 +18,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/robfig/cron/v3"
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
@@ -47,6 +49,7 @@ type duckLakeInstance struct {
 	Name             string
 	Provider         string
 	ConnectionSecret string
+	GrantedRoles     []string
 }
 
 type endpointView struct {
@@ -66,22 +69,23 @@ type endpointView struct {
 }
 
 type jobView struct {
-	Name               string                        `json:"name"`
-	Namespace          string                        `json:"namespace"`
-	Endpoint           string                        `json:"endpoint"`
-	Schedule           string                        `json:"schedule,omitempty"`
-	Connector          string                        `json:"connector,omitempty"`
-	Phase              duckdbv1alpha1.DuckDBJobPhase `json:"phase,omitempty"`
-	Message            string                        `json:"message,omitempty"`
-	ActiveRun          string                        `json:"activeRun,omitempty"`
-	LastRun            string                        `json:"lastRun,omitempty"`
-	RunCount           int32                         `json:"runCount"`
-	SucceededRuns      int32                         `json:"succeededRuns"`
-	FailedRuns         int32                         `json:"failedRuns"`
-	LastScheduleTime   *metav1.Time                  `json:"lastScheduleTime,omitempty"`
-	LastStartTime      *metav1.Time                  `json:"lastStartTime,omitempty"`
-	LastCompletionTime *metav1.Time                  `json:"lastCompletionTime,omitempty"`
-	Conditions         []metav1.Condition            `json:"conditions,omitempty"`
+	Name               string                               `json:"name"`
+	Namespace          string                               `json:"namespace"`
+	Endpoint           string                               `json:"endpoint"`
+	Schedule           string                               `json:"schedule,omitempty"`
+	Connector          string                               `json:"connector,omitempty"`
+	Destination        *duckdbv1alpha1.DuckDBJobDestination `json:"destination,omitempty"`
+	Phase              duckdbv1alpha1.DuckDBJobPhase        `json:"phase,omitempty"`
+	Message            string                               `json:"message,omitempty"`
+	ActiveRun          string                               `json:"activeRun,omitempty"`
+	LastRun            string                               `json:"lastRun,omitempty"`
+	RunCount           int32                                `json:"runCount"`
+	SucceededRuns      int32                                `json:"succeededRuns"`
+	FailedRuns         int32                                `json:"failedRuns"`
+	LastScheduleTime   *metav1.Time                         `json:"lastScheduleTime,omitempty"`
+	LastStartTime      *metav1.Time                         `json:"lastStartTime,omitempty"`
+	LastCompletionTime *metav1.Time                         `json:"lastCompletionTime,omitempty"`
+	Conditions         []metav1.Condition                   `json:"conditions,omitempty"`
 }
 
 type createEndpointRequest struct {
@@ -90,6 +94,15 @@ type createEndpointRequest struct {
 	Instance   string `json:"instance"`
 	Name       string `json:"name,omitempty"`
 	AccessMode string `json:"accessMode,omitempty"`
+}
+
+type createJobRequest struct {
+	Namespace      string                             `json:"namespace"`
+	Endpoint       string                             `json:"endpoint"`
+	Name           string                             `json:"name,omitempty"`
+	Connector      *duckdbv1alpha1.DuckDBJobConnector `json:"connector"`
+	Schedule       string                             `json:"schedule,omitempty"`
+	IdempotencyKey string                             `json:"idempotencyKey,omitempty"`
 }
 
 type proxyQueryRequest struct {
@@ -156,6 +169,7 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 	mux.HandleFunc("GET /api/queries/{namespace}/{endpoint}/{id}", server.handleQueryStatus)
 	mux.HandleFunc("DELETE /api/queries/{namespace}/{endpoint}/{id}", server.handleCancelQuery)
 	mux.HandleFunc("GET /api/jobs", server.handleListJobs)
+	mux.HandleFunc("POST /api/jobs", server.handleCreateJob)
 	return mux
 }
 
@@ -178,20 +192,22 @@ func (s *backendServer) handleListInstances(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if roleAllows(roles, roleRead) {
+			instance.GrantedRoles = roles
 			allowed = append(allowed, instance)
 		}
 	}
 	writeJSON(w, map[string]any{"instances": instancesToView(allowed)})
 }
 
-func instancesToView(instances []duckLakeInstance) []map[string]string {
-	result := make([]map[string]string, 0, len(instances))
+func instancesToView(instances []duckLakeInstance) []map[string]any {
+	result := make([]map[string]any, 0, len(instances))
 	for _, instance := range instances {
-		result = append(result, map[string]string{
-			"k8sCluster": instance.K8sCluster,
-			"namespace":  instance.Namespace,
-			"name":       instance.Name,
-			"provider":   instance.Provider,
+		result = append(result, map[string]any{
+			"k8sCluster":   instance.K8sCluster,
+			"namespace":    instance.Namespace,
+			"name":         instance.Name,
+			"provider":     instance.Provider,
+			"grantedRoles": instance.GrantedRoles,
 		})
 	}
 	return result
@@ -381,31 +397,188 @@ func (s *backendServer) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		if job.Spec.EndpointRef.Name != endpoint.Name {
 			continue
 		}
-		connector := ""
-		if job.Spec.Connector != nil {
-			connector = string(job.Spec.Connector.Type)
-		}
-		jobs = append(jobs, jobView{
-			Name:               job.Name,
-			Namespace:          job.Namespace,
-			Endpoint:           job.Spec.EndpointRef.Name,
-			Schedule:           job.Spec.Schedule,
-			Connector:          connector,
-			Phase:              job.Status.Phase,
-			Message:            job.Status.Message,
-			ActiveRun:          job.Status.ActiveRun,
-			LastRun:            job.Status.LastRun,
-			RunCount:           job.Status.RunCount,
-			SucceededRuns:      job.Status.SucceededRuns,
-			FailedRuns:         job.Status.FailedRuns,
-			LastScheduleTime:   job.Status.LastScheduleTime,
-			LastStartTime:      job.Status.LastStartTime,
-			LastCompletionTime: job.Status.LastCompletionTime,
-			Conditions:         job.Status.Conditions,
-		})
+		jobs = append(jobs, viewJob(job))
 	}
 	sort.Slice(jobs, func(i, j int) bool { return jobs[i].Name < jobs[j].Name })
 	writeJSON(w, map[string]any{"jobs": jobs})
+}
+
+func (s *backendServer) handleCreateJob(w http.ResponseWriter, r *http.Request) {
+	var req createJobRequest
+	if err := decodeJSONBody(r, maxBackendQueryBody, &req); err != nil {
+		apiError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Namespace == "" || req.Endpoint == "" {
+		apiError(w, http.StatusBadRequest, "namespace and endpoint are required")
+		return
+	}
+	_, endpoint, _, err := s.authorizeEndpoint(
+		r.Context(), callerRequestJWT(r), req.Namespace, req.Endpoint, roleReadWrite,
+	)
+	if err != nil {
+		writeEverestError(w, err)
+		return
+	}
+	if endpoint.Spec.AccessMode != duckdbv1alpha1.AccessModeReadWrite {
+		apiError(w, http.StatusBadRequest, "imports require a ReadWrite endpoint")
+		return
+	}
+	if err := validateImportConnector(req.Connector); err != nil {
+		apiError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if schedule := strings.TrimSpace(req.Schedule); schedule != "" {
+		parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
+		if _, err := parser.Parse(schedule); err != nil {
+			apiError(w, http.StatusBadRequest, "invalid cron schedule: "+err.Error())
+			return
+		}
+	}
+
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = importJobName(req.Endpoint, req.Connector.Destination.Table)
+	}
+	if errors := validation.IsDNS1123Subdomain(name); len(errors) != 0 {
+		apiError(w, http.StatusBadRequest, "job name is invalid: "+strings.Join(errors, "; "))
+		return
+	}
+	idempotencyKey := strings.TrimSpace(req.IdempotencyKey)
+	if idempotencyKey == "" {
+		idempotencyKey = name
+	}
+	job := &duckdbv1alpha1.DuckDBJob{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: req.Namespace,
+			Labels: map[string]string{
+				"app.kubernetes.io/managed-by": "plugin-duckdb",
+			},
+		},
+		Spec: duckdbv1alpha1.DuckDBJobSpec{
+			EndpointRef:    corev1.LocalObjectReference{Name: req.Endpoint},
+			Connector:      req.Connector.DeepCopy(),
+			IdempotencyKey: idempotencyKey,
+			Schedule:       strings.TrimSpace(req.Schedule),
+			Retries:        2,
+			Timeout:        metav1.Duration{Duration: 30 * time.Minute},
+		},
+	}
+	if err := s.kube.Create(r.Context(), job); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			apiError(w, http.StatusConflict, "a DuckDB job with this name already exists")
+			return
+		}
+		apiError(w, http.StatusInternalServerError, "create DuckDB job failed")
+		return
+	}
+	w.WriteHeader(http.StatusCreated)
+	writeJSON(w, viewJob(job))
+}
+
+func viewJob(job *duckdbv1alpha1.DuckDBJob) jobView {
+	connector := ""
+	var destination *duckdbv1alpha1.DuckDBJobDestination
+	if job.Spec.Connector != nil {
+		connector = string(job.Spec.Connector.Type)
+		value := job.Spec.Connector.Destination
+		destination = &value
+	}
+	return jobView{
+		Name:               job.Name,
+		Namespace:          job.Namespace,
+		Endpoint:           job.Spec.EndpointRef.Name,
+		Schedule:           job.Spec.Schedule,
+		Connector:          connector,
+		Destination:        destination,
+		Phase:              job.Status.Phase,
+		Message:            job.Status.Message,
+		ActiveRun:          job.Status.ActiveRun,
+		LastRun:            job.Status.LastRun,
+		RunCount:           job.Status.RunCount,
+		SucceededRuns:      job.Status.SucceededRuns,
+		FailedRuns:         job.Status.FailedRuns,
+		LastScheduleTime:   job.Status.LastScheduleTime,
+		LastStartTime:      job.Status.LastStartTime,
+		LastCompletionTime: job.Status.LastCompletionTime,
+		Conditions:         job.Status.Conditions,
+	}
+}
+
+var importIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var importSecretKey = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+func validateImportConnector(connector *duckdbv1alpha1.DuckDBJobConnector) error {
+	if connector == nil {
+		return fmt.Errorf("connector is required")
+	}
+	destination := connector.Destination
+	if !importIdentifier.MatchString(destination.Table) ||
+		(destination.Schema != "" && !importIdentifier.MatchString(destination.Schema)) {
+		return fmt.Errorf("connector destination uses an invalid SQL identifier")
+	}
+	if destination.Mode != duckdbv1alpha1.DuckDBJobDestinationCreate &&
+		destination.Mode != duckdbv1alpha1.DuckDBJobDestinationAppend {
+		return fmt.Errorf("unsupported connector destination mode %q", destination.Mode)
+	}
+	switch connector.Type {
+	case duckdbv1alpha1.DuckDBJobConnectorPostgres:
+		if connector.Postgres == nil || connector.Parquet != nil || connector.SecretRef == nil {
+			return fmt.Errorf("Postgres connector requires postgres settings and secretRef")
+		}
+		if errs := validation.IsDNS1123Subdomain(connector.SecretRef.Name); len(errs) != 0 {
+			return fmt.Errorf("connector secretRef name is invalid")
+		}
+		key := connector.Postgres.ConnectionKey
+		if key == "" {
+			key = "uri"
+		}
+		if !importSecretKey.MatchString(key) {
+			return fmt.Errorf("connector Secret key is invalid")
+		}
+		if !importIdentifier.MatchString(connector.Postgres.Schema) ||
+			!importIdentifier.MatchString(connector.Postgres.Table) {
+			return fmt.Errorf("Postgres connector uses an invalid SQL identifier")
+		}
+	case duckdbv1alpha1.DuckDBJobConnectorParquet:
+		if connector.Parquet == nil || connector.Postgres != nil ||
+			(connector.SecretRef == nil && strings.TrimSpace(connector.Parquet.URI) == "") ||
+			(connector.SecretRef != nil && strings.TrimSpace(connector.Parquet.URI) != "") {
+			return fmt.Errorf("Parquet connector requires either a non-empty uri or secretRef")
+		}
+		if connector.SecretRef != nil {
+			if errs := validation.IsDNS1123Subdomain(connector.SecretRef.Name); len(errs) != 0 {
+				return fmt.Errorf("connector secretRef name is invalid")
+			}
+			key := connector.Parquet.URIKey
+			if key == "" {
+				key = "uri"
+			}
+			if !importSecretKey.MatchString(key) {
+				return fmt.Errorf("connector Secret key is invalid")
+			}
+		}
+	default:
+		return fmt.Errorf("unsupported connector type %q", connector.Type)
+	}
+	return nil
+}
+
+func importJobName(endpoint, table string) string {
+	hashInput := fmt.Sprintf("%s/%s/%d", endpoint, table, time.Now().UnixNano())
+	sum := sha256.Sum256([]byte(hashInput))
+	prefix := "import-" + strings.ToLower(table)
+	prefix = regexp.MustCompile(`[^a-z0-9-]`).ReplaceAllString(prefix, "-")
+	maxPrefix := 63 - 1 - 8
+	prefix = strings.Trim(prefix, "-")
+	if prefix == "" {
+		prefix = "import-data"
+	}
+	if len(prefix) > maxPrefix {
+		prefix = strings.TrimRight(prefix[:maxPrefix], "-")
+	}
+	return prefix + "-" + hex.EncodeToString(sum[:])[:8]
 }
 
 func (s *backendServer) handleProxyQuery(w http.ResponseWriter, r *http.Request) {

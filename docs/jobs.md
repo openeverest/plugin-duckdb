@@ -4,6 +4,23 @@
 a `ReadWrite` endpoint. The controller creates a Kubernetes Job or CronJob;
 it never embeds endpoint credentials in the custom resource or job status.
 
+## Import data in the Explorer
+
+The DuckDB Explorer's **Import data** drawer creates connector jobs without
+asking users to write a `DuckDBJob` manifest. PostgreSQL sources reference a
+connection Secret; Parquet sources can use a public URI or a Secret-backed URI.
+The UI creates or reuses a `ReadWrite` endpoint, waits for it to become ready,
+and then submits the import.
+
+Job progress remains visible in the drawer while the Explorer polls status. When
+a one-shot import succeeds, the Explorer opens the destination as a bounded
+preview and profiles the returned sample in the browser. The Column Explorer
+shows completeness, distinct counts, ranges, and numeric histograms or frequent
+values. Results can be searched and sorted locally; selecting a frequent value
+filters the sample and generates a quoted table query in the SQL editor. None of
+these browser interactions runs a hidden or additional query. The connector
+shape and source credentials remain out of the job summary returned to the UI.
+
 ## PostgreSQL connector example
 
 ```yaml

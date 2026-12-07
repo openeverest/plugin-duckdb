@@ -5,6 +5,7 @@ export interface DuckLakeInstance {
   namespace: string;
   name: string;
   provider: string;
+  grantedRoles?: string[];
 }
 
 export interface DuckDBEndpoint {
@@ -16,6 +17,7 @@ export interface DuckDBEndpoint {
   adapter: string;
   accessMode: "ReadOnly" | "ReadWrite";
   capabilities?: string[];
+  grantedRoles?: string[];
   readyReplicas: number;
   endpoint?: string;
   target?: {
@@ -53,6 +55,7 @@ export interface DuckDBJob {
   endpoint: string;
   schedule?: string;
   connector?: string;
+  destination?: ImportDestination;
   phase?: "Pending" | "Running" | "Succeeded" | "Failed" | "Suspended";
   message?: string;
   activeRun?: string;
@@ -63,6 +66,42 @@ export interface DuckDBJob {
   lastScheduleTime?: string;
   lastStartTime?: string;
   lastCompletionTime?: string;
+}
+
+export interface ImportDestination {
+  schema: string;
+  table: string;
+  mode: "Create" | "Append";
+}
+
+export interface PostgresImportConnector {
+  type: "Postgres";
+  secretRef: { name: string };
+  postgres: {
+    connectionKey: string;
+    schema: string;
+    table: string;
+  };
+  destination: ImportDestination;
+}
+
+export interface ParquetImportConnector {
+  type: "Parquet";
+  secretRef?: { name: string };
+  parquet: {
+    uri?: string;
+    uriKey?: string;
+  };
+  destination: ImportDestination;
+}
+
+export type ImportConnector = PostgresImportConnector | ParquetImportConnector;
+
+export interface CreateImportJobRequest {
+  namespace: string;
+  endpoint: string;
+  connector: ImportConnector;
+  schedule?: string;
 }
 
 async function apiFetch(path: string, init?: RequestInit): Promise<unknown> {
@@ -112,6 +151,40 @@ export async function fetchJobs(endpoint: DuckDBEndpoint): Promise<DuckDBJob[]> 
 export async function createReadOnlyEndpoint(
   instance: DuckLakeInstance,
 ): Promise<DuckDBEndpoint> {
+  return createEndpoint(instance, "ReadOnly");
+}
+
+export async function createReadWriteEndpoint(
+  instance: DuckLakeInstance,
+): Promise<DuckDBEndpoint> {
+  const suffix = "-duckdb-writer";
+  const name = `${instance.name.slice(0, 63 - suffix.length)}${suffix}`;
+  return createEndpoint(instance, "ReadWrite", name);
+}
+
+export async function waitForEndpointReady(
+  target: DuckDBEndpoint,
+  timeoutMs = 120_000,
+): Promise<DuckDBEndpoint> {
+  const key = endpointKey(target);
+  const deadline = Date.now() + timeoutMs;
+  let current = target;
+  while (current.readyReplicas === 0 && Date.now() < deadline) {
+    await new Promise((resolve) => window.setTimeout(resolve, 2_000));
+    const endpoints = await fetchEndpoints();
+    current = endpoints.find((item) => endpointKey(item) === key) ?? current;
+  }
+  if (current.readyReplicas === 0) {
+    throw new Error(`Endpoint ${target.name} did not become ready in time.`);
+  }
+  return current;
+}
+
+async function createEndpoint(
+  instance: DuckLakeInstance,
+  accessMode: DuckDBEndpoint["accessMode"],
+  name?: string,
+): Promise<DuckDBEndpoint> {
   return (await apiFetch("/endpoints", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -119,9 +192,20 @@ export async function createReadOnlyEndpoint(
       k8sCluster: instance.k8sCluster,
       namespace: instance.namespace,
       instance: instance.name,
-      accessMode: "ReadOnly",
+      name,
+      accessMode,
     }),
   })) as DuckDBEndpoint;
+}
+
+export async function createImportJob(
+  request: CreateImportJobRequest,
+): Promise<DuckDBJob> {
+  return (await apiFetch("/jobs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  })) as DuckDBJob;
 }
 
 export async function runQuery(
@@ -153,6 +237,31 @@ export async function cancelQuery(endpoint: DuckDBEndpoint, id: string): Promise
 
 function quoteIdentifier(value: string): string {
   return `"${value.replaceAll("\"", "\"\"")}"`;
+}
+
+function sqlLiteral(value: unknown): string {
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
+  const text = typeof value === "object" ? JSON.stringify(value) : String(value);
+  return `'${text.replaceAll("'", "''")}'`;
+}
+
+export function buildTableFilterSQL(
+  table: TableRef,
+  column: string,
+  value: unknown,
+  limit = 100,
+): string {
+  const relation = [
+    table.catalog,
+    table.schema,
+    table.name,
+  ].map(quoteIdentifier).join(".");
+  const predicate =
+    value === null || value === undefined
+      ? `${quoteIdentifier(column)} IS NULL`
+      : `${quoteIdentifier(column)} = ${sqlLiteral(value)}`;
+  return `SELECT * FROM ${relation} WHERE ${predicate} LIMIT ${limit}`;
 }
 
 export async function fetchTables(endpoint: DuckDBEndpoint): Promise<TableRef[]> {
