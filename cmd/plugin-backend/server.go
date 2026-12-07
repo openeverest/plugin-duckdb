@@ -105,6 +105,15 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 		w.Header().Set("Content-Type", "text/javascript")
 		_, _ = w.Write(data)
 	})
+	mux.HandleFunc("GET /icon.svg", func(w http.ResponseWriter, _ *http.Request) {
+		data, err := frontend.ReadFile("assets/DuckDB_icon-lightmode.svg")
+		if err != nil {
+			http.Error(w, "plugin icon is unavailable", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "image/svg+xml")
+		_, _ = w.Write(data)
+	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]string{"status": "ok"})
 	})
@@ -344,7 +353,7 @@ func (s *backendServer) authorizeEndpoint(
 	if jwt == "" {
 		return "", nil, duckLakeInstance{}, &everestError{
 			status: http.StatusUnauthorized,
-			body:   "missing X-Everest-User",
+			body:   "missing caller bearer token",
 		}
 	}
 	endpoint := &duckdbv1alpha1.DuckDBEndpoint{}
@@ -666,13 +675,19 @@ func endpointName(instance string) string {
 }
 
 func callerRequestJWT(r *http.Request) string {
+	const prefix = "Bearer "
+	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authorization) > len(prefix) &&
+		strings.EqualFold(authorization[:len(prefix)], prefix) {
+		return strings.TrimSpace(authorization[len(prefix):])
+	}
 	return strings.TrimSpace(r.Header.Get("X-Everest-User"))
 }
 
 func callerJWT(r *http.Request) (string, error) {
 	jwt := callerRequestJWT(r)
 	if jwt == "" {
-		return "", errors.New("missing X-Everest-User header")
+		return "", errors.New("missing caller bearer token")
 	}
 	return jwt, nil
 }

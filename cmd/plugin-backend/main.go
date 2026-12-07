@@ -18,7 +18,7 @@ import (
 	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
 )
 
-//go:embed dist/main.js
+//go:embed dist/main.js assets/DuckDB_icon-lightmode.svg
 var frontend embed.FS
 
 func main() {

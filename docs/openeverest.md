@@ -6,11 +6,12 @@ object-store, or endpoint query credentials to the browser.
 
 ## Authorization
 
-Every API call requires `X-Everest-User`, injected by the OpenEverest plugin
-proxy. Before an endpoint is listed, changed, queried, or deleted, the backend
-matches it to a caller-visible DuckLake Instance and verifies access to that
-Instance's connection endpoint. The endpoint query token remains in the
-backend; only the query result reaches the browser.
+Every API call requires the caller bearer token forwarded by the OpenEverest
+plugin proxy. The backend also accepts the legacy `X-Everest-User` header.
+Before an endpoint is listed, changed, queried, or deleted, the backend matches
+it to a caller-visible DuckLake Instance and verifies access to that Instance's
+connection endpoint. The endpoint query token remains in the backend; only the
+query result reaches the browser.
 
 The plugin backend has a ServiceAccount separate from the controller. It can
 manage `DuckDBEndpoint` resources and read endpoint query-token Secrets, but it

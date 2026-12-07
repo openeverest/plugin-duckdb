@@ -53,13 +53,26 @@ func TestListInstancesDoesNotExposeConnectionSecretNames(t *testing.T) {
 	handler, _ := testBackend(t, everest.URL)
 
 	request := httptest.NewRequest(http.MethodGet, "/api/instances", nil)
-	request.Header.Set("X-Everest-User", "user-token")
+	request.Header.Set("Authorization", "Bearer user-token")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK ||
 		!strings.Contains(response.Body.String(), `"name":"analytics"`) ||
 		strings.Contains(response.Body.String(), "analytics-conn") {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestCallerJWTSupportsProxyBearerToken(t *testing.T) {
+	request := httptest.NewRequest(http.MethodGet, "/api/instances", nil)
+	request.Header.Set("Authorization", "Bearer user-token")
+
+	jwt, err := callerJWT(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jwt != "user-token" {
+		t.Fatalf("jwt = %q", jwt)
 	}
 }
 
@@ -72,6 +85,23 @@ func TestListEndpointsRequiresOpenEverestIdentity(t *testing.T) {
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/endpoints", nil))
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestServesDuckDBIcon(t *testing.T) {
+	handler, _ := testBackend(t, "http://everest.invalid")
+	response := httptest.NewRecorder()
+
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/icon.svg", nil))
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if contentType := response.Header().Get("Content-Type"); contentType != "image/svg+xml" {
+		t.Fatalf("content type = %q", contentType)
+	}
+	if !strings.Contains(response.Body.String(), "<svg") {
+		t.Fatal("response does not contain an SVG")
 	}
 }
 
