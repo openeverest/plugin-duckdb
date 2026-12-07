@@ -28,6 +28,7 @@ An explicit `spec.runtime.image` is an advanced override. Compatible images
 must provide:
 
 - `/runtime`, the plugin endpoint runtime executable;
+- `/duckdb-launcher`, the Landlock sandbox launcher;
 - `/duckdb`, the supported DuckDB executable;
 - a non-root runtime suitable for a read-only root filesystem.
 
@@ -87,8 +88,10 @@ The controller creates an endpoint-owned query token Secret. The runtime mounts
 the token and requires a matching bearer token for every query. The connection
 Secret remains a separate read-only mount consumed only by adapter-approved
 startup SQL. Immediately after adapter startup, the runtime restricts DuckDB
-local filesystem access to its spill directory, disables extension autoinstall,
-and disables persistent-secret storage and unredacted-secret output before
-accepting user queries. Remote target access through configured DuckDB
-extensions and secrets remains available, while mounted Secrets and other
-pod-local paths are outside the allowed directory.
+local filesystem access with Linux Landlock to the DuckDB binary, packaged
+extensions, system libraries, DNS/TLS files, and its spill directory. Startup
+file references are resolved from the mounted connection Secret before the
+untrusted query process is launched, so mounted Secrets and other pod-local
+paths are outside the child process sandbox. The runtime also disables
+extension autoinstall, persistent-secret storage, and unredacted-secret output
+before accepting user queries. Remote target access remains available.

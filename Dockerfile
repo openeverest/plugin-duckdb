@@ -28,7 +28,8 @@ COPY --from=frontend /src/cmd/plugin-backend/dist/main.js ./cmd/plugin-backend/d
 RUN CGO_ENABLED=0 go build -trimpath -o /controller ./cmd/controller && \
     CGO_ENABLED=0 go build -trimpath -o /plugin-backend ./cmd/plugin-backend && \
     CGO_ENABLED=0 go build -trimpath -o /runtime ./cmd/runtime && \
-    CGO_ENABLED=0 go build -trimpath -o /job-runner ./cmd/job-runner
+    CGO_ENABLED=0 go build -trimpath -o /job-runner ./cmd/job-runner && \
+    CGO_ENABLED=0 go build -trimpath -o /duckdb-launcher ./cmd/duckdb-launcher
 
 FROM duckdb
 COPY --from=duckdb-extensions /duckdb-extensions /home/nonroot/.duckdb/extensions
@@ -36,5 +37,6 @@ COPY --from=backend /controller /controller
 COPY --from=backend /plugin-backend /plugin-backend
 COPY --from=backend /runtime /runtime
 COPY --from=backend /job-runner /job-runner
+COPY --from=backend /duckdb-launcher /duckdb-launcher
 USER 65532:65532
 ENTRYPOINT ["/controller"]

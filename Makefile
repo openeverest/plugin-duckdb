@@ -40,6 +40,7 @@ build: generate ## Build controller and optional plugin backend.
 	go build -o bin/plugin-duckdb-backend ./cmd/plugin-backend
 	go build -o bin/plugin-duckdb-runtime ./cmd/runtime
 	go build -o bin/plugin-duckdb-job-runner ./cmd/job-runner
+	go build -o bin/plugin-duckdb-duckdb-launcher ./cmd/duckdb-launcher
 
 .PHONY: helm-template
 helm-template: generate ## Render the chart in standalone and OpenEverest modes.

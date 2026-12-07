@@ -12,6 +12,8 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,8 +26,7 @@ const (
 	markerColumn             = "__plugin_duckdb_marker__"
 	runtimeSecretLockdownSQL = "SET allow_persistent_secrets = false;\n" +
 		"SET allow_unredacted_secrets = false;"
-	runtimeFilesystemLockdownSQL = "SET allowed_directories = ['/tmp/duckdb-temp'];\n" +
-		"SET autoinstall_known_extensions = false;"
+	runtimeFilesystemLockdownSQL  = "SET autoinstall_known_extensions = false;"
 	runtimeConnectorExtensionsSQL = "LOAD postgres;\nLOAD httpfs;"
 )
 
@@ -56,6 +57,8 @@ type Executor interface {
 
 type RunnerConfig struct {
 	DuckDBPath     string
+	LauncherPath   string
+	ConnectionPath string
 	StartupSQL     string
 	TargetType     string
 	ReadOnly       bool
@@ -359,13 +362,17 @@ func (r *Runner) restartLocked() error {
 	if err := r.stopLocked(); err != nil {
 		return err
 	}
-	process, err := startProcess(r.config.DuckDBPath)
+	process, err := startProcess(r.config.DuckDBPath, r.config.LauncherPath)
 	if err != nil {
 		return err
 	}
 	r.process = process
 
-	startup := startupSQL(r.config)
+	startup, err := startupSQL(r.config)
+	if err != nil {
+		_ = r.stopLocked()
+		return fmt.Errorf("resolve startup SQL: %w", err)
+	}
 	lines, err := r.runProcess(context.Background(), process, startup)
 	if err == nil {
 		for _, line := range lines {
@@ -382,14 +389,55 @@ func (r *Runner) restartLocked() error {
 	return fmt.Errorf("initialize DuckDB session: %w", err)
 }
 
-func startupSQL(config RunnerConfig) string {
+func startupSQL(config RunnerConfig) (string, error) {
 	startup := resourceLimitSQL(config.MaxMemoryBytes, config.MaxSpillBytes) +
 		"\n" + runtimeConnectorExtensionsSQL +
 		"\n" + runtimeSecretLockdownSQL
 	if adapterStartup := strings.TrimSpace(config.StartupSQL); adapterStartup != "" {
+		adapterStartup, err := resolveStartupFiles(adapterStartup, config.ConnectionPath)
+		if err != nil {
+			return "", err
+		}
 		startup += "\n" + ensureStatement(adapterStartup)
 	}
-	return startup + "\n" + runtimeFilesystemLockdownSQL
+	return startup + "\n" + runtimeFilesystemLockdownSQL, nil
+}
+
+var startupTextFile = regexp.MustCompile(`(?i)read_text\s*\(\s*'([^']*)'\s*\)`)
+
+func resolveStartupFiles(sql, connectionPath string) (string, error) {
+	root := filepath.Clean(connectionPath)
+	if connectionPath == "" || root == "." {
+		if startupTextFile.MatchString(sql) {
+			return "", fmt.Errorf("startup SQL file references require a connection path")
+		}
+		return sql, nil
+	}
+	matches := startupTextFile.FindAllStringSubmatchIndex(sql, -1)
+	var resolved strings.Builder
+	last := 0
+	for _, match := range matches {
+		path := sql[match[2]:match[3]]
+		clean := filepath.Clean(path)
+		relative, err := filepath.Rel(root, clean)
+		if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("startup file %q is outside the connection Secret", path)
+		}
+		data, err := os.ReadFile(clean)
+		if err != nil {
+			return "", fmt.Errorf("read startup file %q: %w", path, err)
+		}
+		if strings.IndexByte(string(data), 0) >= 0 {
+			return "", fmt.Errorf("startup file %q contains NUL", path)
+		}
+		resolved.WriteString(sql[last:match[0]])
+		resolved.WriteString("(SELECT ")
+		resolved.WriteString(sqlStringLiteral(string(data)))
+		resolved.WriteString(" AS content)")
+		last = match[1]
+	}
+	resolved.WriteString(sql[last:])
+	return resolved.String(), nil
 }
 
 func (r *Runner) run(ctx context.Context, script string) ([]string, error) {
@@ -467,8 +515,15 @@ func (r *Runner) stopLocked() error {
 	return nil
 }
 
-func startProcess(path string) (*duckProcess, error) {
-	command := exec.Command(path, "-json", "-batch", "-no-init")
+func startProcess(path, launcher string) (*duckProcess, error) {
+	var command *exec.Cmd
+	args := []string{"-json", "-batch", "-no-init"}
+	if launcher == "" {
+		command = exec.Command(path, args...)
+	} else {
+		command = exec.Command(launcher, append([]string{path}, args...)...)
+	}
+	command.Env = append(os.Environ(), "DUCKDB_SANDBOX=1")
 	input, err := command.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("open DuckDB stdin: %w", err)

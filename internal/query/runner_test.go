@@ -1,6 +1,8 @@
 package query
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -65,11 +67,14 @@ func TestSanitizeDuckDBError(t *testing.T) {
 }
 
 func TestStartupSQLLocksSecretsBeforeAdapterAndFilesystemAfter(t *testing.T) {
-	sql := startupSQL(RunnerConfig{
+	sql, err := startupSQL(RunnerConfig{
 		MaxMemoryBytes: 512 * 1024 * 1024,
 		MaxSpillBytes:  4 * 1024 * 1024 * 1024,
 		StartupSQL:     "CREATE SECRET target (TYPE s3, KEY_ID 'redacted');",
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	secretLock := strings.Index(sql, runtimeSecretLockdownSQL)
 	extensions := strings.Index(sql, runtimeConnectorExtensionsSQL)
 	adapter := strings.Index(sql, "CREATE SECRET target")
@@ -77,6 +82,31 @@ func TestStartupSQLLocksSecretsBeforeAdapterAndFilesystemAfter(t *testing.T) {
 	if secretLock < 0 || adapter < 0 || filesystemLock < 0 || extensions < 0 ||
 		secretLock >= adapter || adapter >= filesystemLock || extensions >= secretLock {
 		t.Fatalf("startup ordering is unsafe: %q", sql)
+	}
+}
+
+func TestResolveStartupFilesEmbedsOnlyConnectionSecretContent(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "password")
+	if err := os.WriteFile(path, []byte("sensitive'value"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sql, err := resolveStartupFiles(
+		"SET VARIABLE password = (SELECT trim(content) FROM read_text('"+path+"'));",
+		directory,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(sql, path) ||
+		!strings.Contains(sql, `sensitive''value`) {
+		t.Fatalf("resolved startup SQL = %q", sql)
+	}
+	if _, err := resolveStartupFiles(
+		"SELECT * FROM read_text('/var/run/secrets/token')",
+		directory,
+	); err == nil {
+		t.Fatal("startup file outside connection Secret was accepted")
 	}
 }
 
