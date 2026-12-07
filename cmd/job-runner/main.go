@@ -22,12 +22,11 @@ const (
 )
 
 type queryRequest struct {
-	ID               string `json:"id"`
-	SQL              string `json:"sql"`
-	Parameters       []any  `json:"parameters,omitempty"`
-	IdempotencyKey   string `json:"idempotencyKey,omitempty"`
-	Statement        bool   `json:"statement,omitempty"`
-	RemoteFilesystem bool   `json:"remoteFilesystem,omitempty"`
+	ID             string `json:"id"`
+	SQL            string `json:"sql"`
+	Parameters     []any  `json:"parameters,omitempty"`
+	IdempotencyKey string `json:"idempotencyKey,omitempty"`
+	Statement      bool   `json:"statement,omitempty"`
 }
 
 type queryResult struct {
@@ -65,15 +64,14 @@ func main() {
 }
 
 type config struct {
-	endpointURL      string
-	token            string
-	queryID          string
-	idempotencyKey   string
-	sql              string
-	parameters       []any
-	timeout          time.Duration
-	statement        bool
-	remoteFilesystem bool
+	endpointURL    string
+	token          string
+	queryID        string
+	idempotencyKey string
+	sql            string
+	parameters     []any
+	timeout        time.Duration
+	statement      bool
 }
 
 type jobConnector struct {
@@ -114,7 +112,6 @@ func loadConfig() (config, error) {
 	}
 	sql := os.Getenv("DUCKDB_JOB_SQL")
 	statement := false
-	remoteFilesystem := false
 	if encoded := os.Getenv("DUCKDB_JOB_CONNECTOR"); encoded != "" {
 		var connector jobConnector
 		if err := json.Unmarshal([]byte(encoded), &connector); err != nil {
@@ -125,7 +122,6 @@ func loadConfig() (config, error) {
 			return config{}, err
 		}
 		statement = true
-		remoteFilesystem = connector.Type == "Parquet"
 	} else if strings.TrimSpace(sql) == "" {
 		return config{}, fmt.Errorf("DUCKDB_JOB_SQL is required when no connector is configured")
 	}
@@ -137,15 +133,14 @@ func loadConfig() (config, error) {
 		key += "-" + run
 	}
 	return config{
-		endpointURL:      strings.TrimRight(required("DUCKDB_ENDPOINT_URL"), "/"),
-		token:            strings.TrimSpace(string(tokenBytes)),
-		queryID:          queryID,
-		idempotencyKey:   key,
-		sql:              sql,
-		parameters:       parameters,
-		timeout:          timeout,
-		statement:        statement,
-		remoteFilesystem: remoteFilesystem,
+		endpointURL:    strings.TrimRight(required("DUCKDB_ENDPOINT_URL"), "/"),
+		token:          strings.TrimSpace(string(tokenBytes)),
+		queryID:        queryID,
+		idempotencyKey: key,
+		sql:            sql,
+		parameters:     parameters,
+		timeout:        timeout,
+		statement:      statement,
 	}, nil
 }
 
@@ -170,12 +165,11 @@ func run(config config) (queryResult, error) {
 	}
 
 	body, err := json.Marshal(queryRequest{
-		ID:               config.queryID,
-		SQL:              config.sql,
-		Parameters:       config.parameters,
-		IdempotencyKey:   config.idempotencyKey,
-		Statement:        config.statement,
-		RemoteFilesystem: config.remoteFilesystem,
+		ID:             config.queryID,
+		SQL:            config.sql,
+		Parameters:     config.parameters,
+		IdempotencyKey: config.idempotencyKey,
+		Statement:      config.statement,
 	})
 	if err != nil {
 		return queryResult{}, err

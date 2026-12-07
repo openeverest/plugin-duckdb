@@ -24,7 +24,8 @@ const (
 	markerColumn             = "__plugin_duckdb_marker__"
 	runtimeSecretLockdownSQL = "SET allow_persistent_secrets = false;\n" +
 		"SET allow_unredacted_secrets = false;"
-	runtimeFilesystemLockdownSQL  = "SET disabled_filesystems = 'LocalFileSystem';"
+	runtimeFilesystemLockdownSQL = "SET allowed_directories = ['/tmp/duckdb-temp'];\n" +
+		"SET autoinstall_known_extensions = false;"
 	runtimeConnectorExtensionsSQL = "LOAD postgres;\nLOAD httpfs;"
 )
 
@@ -34,12 +35,11 @@ var (
 )
 
 type Request struct {
-	ID               string `json:"id,omitempty"`
-	SQL              string `json:"sql"`
-	Parameters       []any  `json:"parameters,omitempty"`
-	IdempotencyKey   string `json:"idempotencyKey,omitempty"`
-	Statement        bool   `json:"statement,omitempty"`
-	RemoteFilesystem bool   `json:"remoteFilesystem,omitempty"`
+	ID             string `json:"id,omitempty"`
+	SQL            string `json:"sql"`
+	Parameters     []any  `json:"parameters,omitempty"`
+	IdempotencyKey string `json:"idempotencyKey,omitempty"`
+	Statement      bool   `json:"statement,omitempty"`
 }
 
 type Result struct {
@@ -143,12 +143,7 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 		if err != nil {
 			return Result{}, &ExecutionError{Message: err.Error()}
 		}
-		script = statementScript(
-			bound,
-			request.IdempotencyKey,
-			r.config.TargetType,
-			request.RemoteFilesystem,
-		)
+		script = statementScript(bound, request.IdempotencyKey, r.config.TargetType)
 	} else {
 		script = queryScript(
 			request.SQL,
@@ -188,11 +183,8 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 	return result, err
 }
 
-func statementScript(sql, idempotencyKey, targetType string, remoteFilesystem bool) string {
+func statementScript(sql, idempotencyKey, targetType string) string {
 	statements := make([]string, 0, 4)
-	if remoteFilesystem {
-		statements = append(statements, "SET disabled_filesystems = '';")
-	}
 	if idempotencyKey == "" {
 		statements = append(statements, "BEGIN TRANSACTION;")
 	}
@@ -205,9 +197,6 @@ func statementScript(sql, idempotencyKey, targetType string, remoteFilesystem bo
 		)
 	}
 	statements = append(statements, "COMMIT;")
-	if remoteFilesystem {
-		statements = append(statements, runtimeFilesystemLockdownSQL)
-	}
 	return strings.Join(statements, "\n")
 }
 

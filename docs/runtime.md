@@ -11,9 +11,9 @@ docker.io/duckdb/duckdb@sha256:6f42e04517e2445b525d105dcfd12ef774c30d29f7e124c72
 ```
 
 The image installs the pinned `postgres` and `httpfs` extensions at build
-time. Runtime pods load them from their non-root home before disabling
-the local filesystem; connector execution does not download extensions at
-query time.
+time. Runtime pods load them from their non-root home before restricting local
+paths and disabling extension autoinstall; connector execution does not
+download extensions at query time.
 
 The endpoint runtime starts by executing `duckdb --version` and refuses to
 start if that binary does not match the contract-advertised version.
@@ -86,7 +86,9 @@ provider/source Secrets.
 The controller creates an endpoint-owned query token Secret. The runtime mounts
 the token and requires a matching bearer token for every query. The connection
 Secret remains a separate read-only mount consumed only by adapter-approved
-startup SQL. Immediately after adapter startup, the runtime disables DuckDB's
-local filesystem, persistent-secret storage, and unredacted-secret output before
+startup SQL. Immediately after adapter startup, the runtime restricts DuckDB
+local filesystem access to its spill directory, disables extension autoinstall,
+and disables persistent-secret storage and unredacted-secret output before
 accepting user queries. Remote target access through configured DuckDB
-extensions and secrets remains available.
+extensions and secrets remains available, while mounted Secrets and other
+pod-local paths are outside the allowed directory.
