@@ -341,8 +341,19 @@ func testBackend(
 			},
 		},
 		Data: map[string][]byte{
-			grantSubjectKey: []byte("alice"),
-			grantRolesKey:   []byte(`["admin"]`),
+			grantSubjectKey:     []byte("alice"),
+			grantRolesKey:       []byte(`["admin"]`),
+			grantCredentialsKey: []byte("alice-credentials"),
+			grantCredentialRef:  []byte("password"),
+		},
+	})
+	runtimeObjects = append(runtimeObjects, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "alice-credentials",
+			Namespace: "team",
+		},
+		Data: map[string][]byte{
+			"password": []byte("oe_duckdb_0123456789012345678901234567890123456789"),
 		},
 	})
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runtimeObjects...).Build()

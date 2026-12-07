@@ -23,6 +23,8 @@ const (
 	grantManagedBy      = "plugin-user-management"
 	grantSubjectKey     = "subject"
 	grantRolesKey       = "roles"
+	grantCredentialsKey = "credentialsSecret"
+	grantCredentialRef  = "credentialsKey"
 
 	roleRead      = "read"
 	roleReadWrite = "readWrite"
@@ -109,6 +111,9 @@ func (s *backendServer) instanceGrantRoles(
 			string(secret.Data[grantSubjectKey]) != candidate {
 			continue
 		}
+		if err := s.validateGrantCredential(ctx, instance.Namespace, secret); err != nil {
+			return nil, err
+		}
 		var granted []string
 		if err := json.Unmarshal(secret.Data[grantRolesKey], &granted); err != nil {
 			return nil, fmt.Errorf("decode DuckDB access grant %q: %w", key.Name, err)
@@ -129,6 +134,33 @@ func (s *backendServer) instanceGrantRoles(
 		}
 	}
 	return result, nil
+}
+
+func (s *backendServer) validateGrantCredential(
+	ctx context.Context,
+	namespace string,
+	grant *corev1.Secret,
+) error {
+	name := string(grant.Data[grantCredentialsKey])
+	key := string(grant.Data[grantCredentialRef])
+	if name == "" || key == "" {
+		return fmt.Errorf("DuckDB access grant %q has no credential reference", grant.Name)
+	}
+	credential := &corev1.Secret{}
+	if err := s.kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, credential); err != nil {
+		if apierrors.IsNotFound(err) {
+			return &everestError{
+				status: http.StatusForbidden,
+				body:   "DuckDB endpoint grant credentials were revoked",
+			}
+		}
+		return fmt.Errorf("get DuckDB grant credential %q: %w", name, err)
+	}
+	value := strings.TrimSpace(string(credential.Data[key]))
+	if !strings.HasPrefix(value, "oe_duckdb_") || len(value) < 50 {
+		return fmt.Errorf("DuckDB access grant %q has invalid credentials", grant.Name)
+	}
+	return nil
 }
 
 func accessGrantName(instance, subject string) string {
@@ -158,9 +190,15 @@ func roleAllows(roles []string, required string) bool {
 
 func writeEntitlementError(w http.ResponseWriter, err error) {
 	var requestErr *everestError
-	if errors.As(err, &requestErr) && requestErr.status == http.StatusUnauthorized {
-		apiError(w, http.StatusUnauthorized, "OpenEverest authentication required")
-		return
+	if errors.As(err, &requestErr) {
+		switch requestErr.status {
+		case http.StatusUnauthorized:
+			apiError(w, http.StatusUnauthorized, "OpenEverest authentication required")
+			return
+		case http.StatusForbidden:
+			apiError(w, http.StatusForbidden, requestErr.body)
+			return
+		}
 	}
 	apiError(w, http.StatusInternalServerError, "resolve DuckDB endpoint entitlement failed")
 }
