@@ -47,7 +47,10 @@ func TestParameterLiterals(t *testing.T) {
 
 func TestResourceLimitSQL(t *testing.T) {
 	got := resourceLimitSQL(512*1024*1024, 4*1024*1024*1024)
-	want := "SET memory_limit = '536870912B';\nSET max_temp_directory_size = '4294967296B';"
+	want := "SET extension_directory = '/tmp/duckdb-extensions';\n" +
+		"SET temp_directory = '/tmp/duckdb-temp';\n" +
+		"SET memory_limit = '536870912B';\n" +
+		"SET max_temp_directory_size = '4294967296B';"
 	if got != want {
 		t.Fatalf("resource SQL = %q, want %q", got, want)
 	}

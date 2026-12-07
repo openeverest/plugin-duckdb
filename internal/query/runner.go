@@ -451,7 +451,10 @@ func ensureStatement(script string) string {
 
 func resourceLimitSQL(maxMemoryBytes, maxSpillBytes int64) string {
 	return fmt.Sprintf(
-		"SET memory_limit = '%dB';\nSET max_temp_directory_size = '%dB';",
+		"SET extension_directory = '/tmp/duckdb-extensions';\n"+
+			"SET temp_directory = '/tmp/duckdb-temp';\n"+
+			"SET memory_limit = '%dB';\n"+
+			"SET max_temp_directory_size = '%dB';",
 		maxMemoryBytes,
 		maxSpillBytes,
 	)
