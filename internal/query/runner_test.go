@@ -134,12 +134,25 @@ func TestStatementScriptBindsAndCommitsOneStatement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := statementScript(sql, "job-123", "ducklake")
+	script := statementScript(sql, "job-123", "ducklake", false)
 	if strings.Contains(script, "BEGIN TRANSACTION") ||
 		!strings.Contains(script, "CREATE TABLE events AS") ||
 		!strings.Contains(script, "UPDATE lake.__plugin_duckdb_job_checkpoints") ||
 		!strings.Contains(script, "COMMIT;") {
 		t.Fatalf("statement script = %q", script)
+	}
+}
+
+func TestStatementScriptRelocksFilesystemForRemoteConnector(t *testing.T) {
+	script := statementScript(
+		`SELECT * FROM read_parquet($1)`,
+		"",
+		"duckdb",
+		true,
+	)
+	if !strings.HasPrefix(script, "SET disabled_filesystems = '';") ||
+		!strings.HasSuffix(script, runtimeFilesystemLockdownSQL) {
+		t.Fatalf("remote statement script = %q", script)
 	}
 }
 

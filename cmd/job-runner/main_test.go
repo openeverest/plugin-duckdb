@@ -192,4 +192,19 @@ func TestConnectorQuerySupportsParquetURIAndSecret(t *testing.T) {
 	})
 }
 
+func TestConnectorQueryRejectsLocalParquetURI(t *testing.T) {
+	var connector jobConnector
+	err := json.Unmarshal([]byte(`{
+		"type":"Parquet",
+		"parquet":{"uri":"file:///var/run/secrets/token"},
+		"destination":{"table":"events"}
+	}`), &connector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := connectorQuery(connector, t.TempDir()); err == nil {
+		t.Fatal("local Parquet URI was accepted")
+	}
+}
+
 var _ = context.Background

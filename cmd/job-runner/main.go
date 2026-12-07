@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,11 +22,12 @@ const (
 )
 
 type queryRequest struct {
-	ID             string `json:"id"`
-	SQL            string `json:"sql"`
-	Parameters     []any  `json:"parameters,omitempty"`
-	IdempotencyKey string `json:"idempotencyKey,omitempty"`
-	Statement      bool   `json:"statement,omitempty"`
+	ID               string `json:"id"`
+	SQL              string `json:"sql"`
+	Parameters       []any  `json:"parameters,omitempty"`
+	IdempotencyKey   string `json:"idempotencyKey,omitempty"`
+	Statement        bool   `json:"statement,omitempty"`
+	RemoteFilesystem bool   `json:"remoteFilesystem,omitempty"`
 }
 
 type queryResult struct {
@@ -63,14 +65,15 @@ func main() {
 }
 
 type config struct {
-	endpointURL    string
-	token          string
-	queryID        string
-	idempotencyKey string
-	sql            string
-	parameters     []any
-	timeout        time.Duration
-	statement      bool
+	endpointURL      string
+	token            string
+	queryID          string
+	idempotencyKey   string
+	sql              string
+	parameters       []any
+	timeout          time.Duration
+	statement        bool
+	remoteFilesystem bool
 }
 
 type jobConnector struct {
@@ -111,6 +114,7 @@ func loadConfig() (config, error) {
 	}
 	sql := os.Getenv("DUCKDB_JOB_SQL")
 	statement := false
+	remoteFilesystem := false
 	if encoded := os.Getenv("DUCKDB_JOB_CONNECTOR"); encoded != "" {
 		var connector jobConnector
 		if err := json.Unmarshal([]byte(encoded), &connector); err != nil {
@@ -121,6 +125,7 @@ func loadConfig() (config, error) {
 			return config{}, err
 		}
 		statement = true
+		remoteFilesystem = connector.Type == "Parquet"
 	} else if strings.TrimSpace(sql) == "" {
 		return config{}, fmt.Errorf("DUCKDB_JOB_SQL is required when no connector is configured")
 	}
@@ -132,14 +137,15 @@ func loadConfig() (config, error) {
 		key += "-" + run
 	}
 	return config{
-		endpointURL:    strings.TrimRight(required("DUCKDB_ENDPOINT_URL"), "/"),
-		token:          strings.TrimSpace(string(tokenBytes)),
-		queryID:        queryID,
-		idempotencyKey: key,
-		sql:            sql,
-		parameters:     parameters,
-		timeout:        timeout,
-		statement:      statement,
+		endpointURL:      strings.TrimRight(required("DUCKDB_ENDPOINT_URL"), "/"),
+		token:            strings.TrimSpace(string(tokenBytes)),
+		queryID:          queryID,
+		idempotencyKey:   key,
+		sql:              sql,
+		parameters:       parameters,
+		timeout:          timeout,
+		statement:        statement,
+		remoteFilesystem: remoteFilesystem,
 	}, nil
 }
 
@@ -164,11 +170,12 @@ func run(config config) (queryResult, error) {
 	}
 
 	body, err := json.Marshal(queryRequest{
-		ID:             config.queryID,
-		SQL:            config.sql,
-		Parameters:     config.parameters,
-		IdempotencyKey: config.idempotencyKey,
-		Statement:      config.statement,
+		ID:               config.queryID,
+		SQL:              config.sql,
+		Parameters:       config.parameters,
+		IdempotencyKey:   config.idempotencyKey,
+		Statement:        config.statement,
+		RemoteFilesystem: config.remoteFilesystem,
 	})
 	if err != nil {
 		return queryResult{}, err
@@ -259,6 +266,10 @@ func connectorQuery(connector jobConnector, secretDirectory string) (string, []a
 		if strings.TrimSpace(uri) == "" {
 			return "", nil, fmt.Errorf("Parquet connector URI is required")
 		}
+		parsed, err := url.Parse(uri)
+		if err != nil || !allowedRemoteScheme(parsed.Scheme) {
+			return "", nil, fmt.Errorf("Parquet connector URI must use an approved remote scheme")
+		}
 		source = "SELECT * FROM read_parquet($1)"
 		parameters = []any{uri}
 	default:
@@ -273,6 +284,15 @@ func connectorQuery(connector jobConnector, secretDirectory string) (string, []a
 	default:
 		return "", nil, fmt.Errorf("unsupported connector destination mode %q",
 			connector.Destination.Mode)
+	}
+}
+
+func allowedRemoteScheme(scheme string) bool {
+	switch strings.ToLower(scheme) {
+	case "http", "https", "s3", "r2", "gs", "gcs", "azure", "az", "abfs", "abfss":
+		return true
+	default:
+		return false
 	}
 }
 

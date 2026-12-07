@@ -34,11 +34,12 @@ var (
 )
 
 type Request struct {
-	ID             string `json:"id,omitempty"`
-	SQL            string `json:"sql"`
-	Parameters     []any  `json:"parameters,omitempty"`
-	IdempotencyKey string `json:"idempotencyKey,omitempty"`
-	Statement      bool   `json:"statement,omitempty"`
+	ID               string `json:"id,omitempty"`
+	SQL              string `json:"sql"`
+	Parameters       []any  `json:"parameters,omitempty"`
+	IdempotencyKey   string `json:"idempotencyKey,omitempty"`
+	Statement        bool   `json:"statement,omitempty"`
+	RemoteFilesystem bool   `json:"remoteFilesystem,omitempty"`
 }
 
 type Result struct {
@@ -142,7 +143,12 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 		if err != nil {
 			return Result{}, &ExecutionError{Message: err.Error()}
 		}
-		script = statementScript(bound, request.IdempotencyKey, r.config.TargetType)
+		script = statementScript(
+			bound,
+			request.IdempotencyKey,
+			r.config.TargetType,
+			request.RemoteFilesystem,
+		)
 	} else {
 		script = queryScript(
 			request.SQL,
@@ -182,8 +188,11 @@ func (r *Runner) Execute(ctx context.Context, request Request) (Result, error) {
 	return result, err
 }
 
-func statementScript(sql, idempotencyKey, targetType string) string {
+func statementScript(sql, idempotencyKey, targetType string, remoteFilesystem bool) string {
 	statements := make([]string, 0, 4)
+	if remoteFilesystem {
+		statements = append(statements, "SET disabled_filesystems = '';")
+	}
 	if idempotencyKey == "" {
 		statements = append(statements, "BEGIN TRANSACTION;")
 	}
@@ -196,6 +205,9 @@ func statementScript(sql, idempotencyKey, targetType string) string {
 		)
 	}
 	statements = append(statements, "COMMIT;")
+	if remoteFilesystem {
+		statements = append(statements, runtimeFilesystemLockdownSQL)
+	}
 	return strings.Join(statements, "\n")
 }
 
