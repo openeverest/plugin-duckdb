@@ -18,6 +18,8 @@ import (
 	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
 )
 
+const testUserJWT = "e30.eyJzdWIiOiJhbGljZTpsb2dpbiIsInByZWZlcnJlZF91c2VybmFtZSI6ImFsaWNlIiwiZ3JvdXBzIjpbImFuYWx5c3RzIl19.sig"
+
 func TestListEndpointsUsesCallerVisibleDuckLakeInstances(t *testing.T) {
 	everest := newEverestServer(t, true)
 	defer everest.Close()
@@ -32,7 +34,7 @@ func TestListEndpointsUsesCallerVisibleDuckLakeInstances(t *testing.T) {
 	handler, _ := testBackend(t, everest.URL, visible, hidden)
 
 	request := httptest.NewRequest(http.MethodGet, "/api/endpoints", nil)
-	request.Header.Set("X-Everest-User", "user-token")
+	request.Header.Set("X-Everest-User", testUserJWT)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 
@@ -53,7 +55,7 @@ func TestListInstancesDoesNotExposeConnectionSecretNames(t *testing.T) {
 	handler, _ := testBackend(t, everest.URL)
 
 	request := httptest.NewRequest(http.MethodGet, "/api/instances", nil)
-	request.Header.Set("Authorization", "Bearer user-token")
+	request.Header.Set("X-Everest-User", testUserJWT)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK ||
@@ -112,7 +114,7 @@ func TestCreateAndDeleteEndpointUseInstanceConnectionAuthorization(t *testing.T)
 
 	body := `{"namespace":"team","instance":"analytics"}`
 	createRequest := httptest.NewRequest(http.MethodPost, "/api/endpoints", strings.NewReader(body))
-	createRequest.Header.Set("X-Everest-User", "user-token")
+	createRequest.Header.Set("X-Everest-User", testUserJWT)
 	createResponse := httptest.NewRecorder()
 	handler.ServeHTTP(createResponse, createRequest)
 	if createResponse.Code != http.StatusCreated {
@@ -135,7 +137,7 @@ func TestCreateAndDeleteEndpointUseInstanceConnectionAuthorization(t *testing.T)
 		"/api/endpoints/team/analytics-duckdb",
 		nil,
 	)
-	deleteRequest.Header.Set("X-Everest-User", "user-token")
+	deleteRequest.Header.Set("X-Everest-User", testUserJWT)
 	deleteResponse := httptest.NewRecorder()
 	handler.ServeHTTP(deleteResponse, deleteRequest)
 	if deleteResponse.Code != http.StatusNoContent {
@@ -147,7 +149,7 @@ func TestCreateAndDeleteEndpointUseInstanceConnectionAuthorization(t *testing.T)
 	}
 }
 
-func TestCreateEndpointRejectsWritesAndUnknownProviderInstance(t *testing.T) {
+func TestCreateEndpointAllowsEntitledWriteAndRejectsUnknownProvider(t *testing.T) {
 	everest := newEverestServer(t, true)
 	defer everest.Close()
 	handler, kube := testBackend(t, everest.URL)
@@ -157,10 +159,10 @@ func TestCreateEndpointRejectsWritesAndUnknownProviderInstance(t *testing.T) {
 		"/api/endpoints",
 		strings.NewReader(`{"namespace":"team","instance":"analytics","accessMode":"ReadWrite"}`),
 	)
-	writeRequest.Header.Set("X-Everest-User", "user-token")
+	writeRequest.Header.Set("X-Everest-User", testUserJWT)
 	writeResponse := httptest.NewRecorder()
 	handler.ServeHTTP(writeResponse, writeRequest)
-	if writeResponse.Code != http.StatusForbidden {
+	if writeResponse.Code != http.StatusCreated {
 		t.Fatalf("write status = %d, body = %s", writeResponse.Code, writeResponse.Body.String())
 	}
 
@@ -169,14 +171,14 @@ func TestCreateEndpointRejectsWritesAndUnknownProviderInstance(t *testing.T) {
 		"/api/endpoints",
 		strings.NewReader(`{"namespace":"team","instance":"unknown"}`),
 	)
-	unknownRequest.Header.Set("X-Everest-User", "user-token")
+	unknownRequest.Header.Set("X-Everest-User", testUserJWT)
 	unknownResponse := httptest.NewRecorder()
 	handler.ServeHTTP(unknownResponse, unknownRequest)
 	if unknownResponse.Code != http.StatusNotFound {
 		t.Fatalf("unknown status = %d, body = %s", unknownResponse.Code, unknownResponse.Body.String())
 	}
-	if len(testEndpointList(t, kube)) != 0 {
-		t.Fatal("rejected create persisted an endpoint")
+	if len(testEndpointList(t, kube)) != 1 {
+		t.Fatal("expected only the entitled writer endpoint to be persisted")
 	}
 }
 
@@ -222,7 +224,7 @@ func TestQueryProxyUsesEndpointTokenAndCallerAuthorization(t *testing.T) {
 		"/api/query",
 		strings.NewReader(`{"namespace":"team","endpoint":"analytics-duckdb","id":"query-1","sql":"SELECT 1"}`),
 	)
-	request.Header.Set("X-Everest-User", "user-token")
+	request.Header.Set("X-Everest-User", testUserJWT)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK ||
@@ -261,7 +263,7 @@ func TestQueryLifecycleProxyPreservesStatusAndCancellation(t *testing.T) {
 		{method: http.MethodDelete, path: "/api/queries/team/analytics-duckdb/query-1"},
 	} {
 		request := httptest.NewRequest(test.method, test.path, nil)
-		request.Header.Set("X-Everest-User", "user-token")
+		request.Header.Set("X-Everest-User", testUserJWT)
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		if response.Code != http.StatusOK ||
@@ -282,7 +284,26 @@ func TestQueryProxyRejectsCallerWithoutConnectionAccess(t *testing.T) {
 		"/api/query",
 		strings.NewReader(`{"namespace":"team","endpoint":"analytics-duckdb","sql":"SELECT 1"}`),
 	)
-	request.Header.Set("X-Everest-User", "user-token")
+	request.Header.Set("X-Everest-User", testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestQueryProxyRejectsCallerWithoutDuckDBGrant(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
+	handler, _ := testBackend(t, everest.URL, endpoint)
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/query",
+		strings.NewReader(`{"namespace":"team","endpoint":"analytics-duckdb","sql":"SELECT 1"}`),
+	)
+	request.Header.Set("X-Everest-User", "e30.eyJzdWIiOiJib2I6bG9naW4ifQ.sig")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusForbidden {
@@ -303,12 +324,27 @@ func testBackend(
 	if err := duckdbv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	runtimeObjects := make([]client.Object, 0, len(objects))
+	runtimeObjects := make([]client.Object, 0, len(objects)+1)
 	for _, object := range objects {
 		if object != nil {
 			runtimeObjects = append(runtimeObjects, object)
 		}
 	}
+	runtimeObjects = append(runtimeObjects, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      accessGrantName("analytics", "alice"),
+			Namespace: "team",
+			Labels: map[string]string{
+				grantLabel:          "true",
+				grantManagedByLabel: grantManagedBy,
+				instanceLabel:       "analytics",
+			},
+		},
+		Data: map[string][]byte{
+			grantSubjectKey: []byte("alice"),
+			grantRolesKey:   []byte(`["admin"]`),
+		},
+	})
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runtimeObjects...).Build()
 	return requestLog(newBackendMux(kube, everestURL, "main")), kube
 }
@@ -351,7 +387,7 @@ func testEndpointList(t *testing.T, kube client.Client) []duckdbv1alpha1.DuckDBE
 func newEverestServer(t *testing.T, allowConnection bool) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer user-token" {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 			t.Errorf("OpenEverest authorization = %q", r.Header.Get("Authorization"))
 		}
 		w.Header().Set("Content-Type", "application/json")

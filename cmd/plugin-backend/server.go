@@ -54,6 +54,7 @@ type endpointView struct {
 	Adapter       string                         `json:"adapter"`
 	AccessMode    duckdbv1alpha1.AccessMode      `json:"accessMode"`
 	Capabilities  []string                       `json:"capabilities,omitempty"`
+	GrantedRoles  []string                       `json:"grantedRoles,omitempty"`
 	ReadyReplicas int32                          `json:"readyReplicas"`
 	Endpoint      string                         `json:"endpoint,omitempty"`
 	Conditions    []metav1.Condition             `json:"conditions,omitempty"`
@@ -145,7 +146,18 @@ func (s *backendServer) handleListInstances(w http.ResponseWriter, r *http.Reque
 		writeEverestError(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{"instances": instancesToView(instances)})
+	allowed := make([]duckLakeInstance, 0, len(instances))
+	for _, instance := range instances {
+		roles, err := s.instanceGrantRoles(r.Context(), jwt, instance)
+		if err != nil {
+			writeEntitlementError(w, err)
+			return
+		}
+		if roleAllows(roles, roleRead) {
+			allowed = append(allowed, instance)
+		}
+	}
+	writeJSON(w, map[string]any{"instances": instancesToView(allowed)})
 }
 
 func instancesToView(instances []duckLakeInstance) []map[string]string {
@@ -189,7 +201,19 @@ func (s *backendServer) handleListEndpoints(w http.ResponseWriter, r *http.Reque
 		if !ok {
 			continue
 		}
-		endpoints = append(endpoints, viewEndpoint(endpoint, instance))
+		roles, err := s.instanceGrantRoles(r.Context(), jwt, instance)
+		if err != nil {
+			writeEntitlementError(w, err)
+			return
+		}
+		required := roleRead
+		if endpoint.Spec.AccessMode == duckdbv1alpha1.AccessModeReadWrite {
+			required = roleReadWrite
+		}
+		if !roleAllows(roles, required) {
+			continue
+		}
+		endpoints = append(endpoints, viewEndpoint(endpoint, instance, roles))
 	}
 	sort.Slice(endpoints, func(i, j int) bool {
 		left := endpoints[i].Namespace + "/" + endpoints[i].Name
@@ -218,10 +242,6 @@ func (s *backendServer) handleCreateEndpoint(w http.ResponseWriter, r *http.Requ
 	if accessMode == "" {
 		accessMode = duckdbv1alpha1.AccessModeReadOnly
 	}
-	if accessMode != duckdbv1alpha1.AccessModeReadOnly {
-		apiError(w, http.StatusForbidden, "write endpoints require a separate writer policy")
-		return
-	}
 	instance, err := s.resolveDuckLakeInstance(r.Context(), jwt, req.K8sCluster, req.Namespace, req.Instance)
 	if err != nil {
 		writeEverestError(w, err)
@@ -229,6 +249,19 @@ func (s *backendServer) handleCreateEndpoint(w http.ResponseWriter, r *http.Requ
 	}
 	if _, err := s.getInstanceConnection(r.Context(), jwt, instance); err != nil {
 		writeEverestError(w, err)
+		return
+	}
+	requiredRole := roleRead
+	if accessMode == duckdbv1alpha1.AccessModeReadWrite {
+		requiredRole = roleReadWrite
+	}
+	roles, err := s.instanceGrantRoles(r.Context(), jwt, instance)
+	if err != nil {
+		writeEntitlementError(w, err)
+		return
+	}
+	if !roleAllows(roles, requiredRole) {
+		apiError(w, http.StatusForbidden, "DuckDB endpoint grant does not allow this access mode")
 		return
 	}
 
@@ -267,7 +300,7 @@ func (s *backendServer) handleCreateEndpoint(w http.ResponseWriter, r *http.Requ
 			}
 			if existing.Spec.Target.ConnectionSecretRef.Name == instance.ConnectionSecret &&
 				existing.Spec.AccessMode == accessMode {
-				writeJSON(w, viewEndpoint(existing, instance))
+				writeJSON(w, viewEndpoint(existing, instance, roles))
 				return
 			}
 			apiError(w, http.StatusConflict, "DuckDB endpoint name is already in use")
@@ -277,11 +310,17 @@ func (s *backendServer) handleCreateEndpoint(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	w.WriteHeader(http.StatusCreated)
-	writeJSON(w, viewEndpoint(endpoint, instance))
+	writeJSON(w, viewEndpoint(endpoint, instance, roles))
 }
 
 func (s *backendServer) handleDeleteEndpoint(w http.ResponseWriter, r *http.Request) {
-	_, endpoint, _, err := s.authorizeEndpoint(r.Context(), callerRequestJWT(r), r.PathValue("namespace"), r.PathValue("endpoint"))
+	_, endpoint, _, err := s.authorizeEndpoint(
+		r.Context(),
+		callerRequestJWT(r),
+		r.PathValue("namespace"),
+		r.PathValue("endpoint"),
+		roleAdmin,
+	)
 	if err != nil {
 		writeEverestError(w, err)
 		return
@@ -304,7 +343,7 @@ func (s *backendServer) handleProxyQuery(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	_, endpoint, _, err := s.authorizeEndpoint(
-		r.Context(), callerRequestJWT(r), req.Namespace, req.Endpoint,
+		r.Context(), callerRequestJWT(r), req.Namespace, req.Endpoint, roleRead,
 	)
 	if err != nil {
 		writeEverestError(w, err)
@@ -324,7 +363,7 @@ func (s *backendServer) handleProxyQuery(w http.ResponseWriter, r *http.Request)
 
 func (s *backendServer) handleQueryStatus(w http.ResponseWriter, r *http.Request) {
 	_, endpoint, _, err := s.authorizeEndpoint(
-		r.Context(), callerRequestJWT(r), r.PathValue("namespace"), r.PathValue("endpoint"),
+		r.Context(), callerRequestJWT(r), r.PathValue("namespace"), r.PathValue("endpoint"), roleRead,
 	)
 	if err != nil {
 		writeEverestError(w, err)
@@ -336,7 +375,7 @@ func (s *backendServer) handleQueryStatus(w http.ResponseWriter, r *http.Request
 
 func (s *backendServer) handleCancelQuery(w http.ResponseWriter, r *http.Request) {
 	_, endpoint, _, err := s.authorizeEndpoint(
-		r.Context(), callerRequestJWT(r), r.PathValue("namespace"), r.PathValue("endpoint"),
+		r.Context(), callerRequestJWT(r), r.PathValue("namespace"), r.PathValue("endpoint"), roleRead,
 	)
 	if err != nil {
 		writeEverestError(w, err)
@@ -348,7 +387,7 @@ func (s *backendServer) handleCancelQuery(w http.ResponseWriter, r *http.Request
 
 func (s *backendServer) authorizeEndpoint(
 	ctx context.Context,
-	jwt, namespace, endpointName string,
+	jwt, namespace, endpointName, requiredRole string,
 ) (string, *duckdbv1alpha1.DuckDBEndpoint, duckLakeInstance, error) {
 	if jwt == "" {
 		return "", nil, duckLakeInstance{}, &everestError{
@@ -377,6 +416,19 @@ func (s *backendServer) authorizeEndpoint(
 		}
 		if _, err := s.getInstanceConnection(ctx, jwt, instance); err != nil {
 			return "", nil, duckLakeInstance{}, err
+		}
+		if requiredRole == roleRead && endpoint.Spec.AccessMode == duckdbv1alpha1.AccessModeReadWrite {
+			requiredRole = roleReadWrite
+		}
+		roles, err := s.instanceGrantRoles(ctx, jwt, instance)
+		if err != nil {
+			return "", nil, duckLakeInstance{}, err
+		}
+		if !roleAllows(roles, requiredRole) {
+			return "", nil, duckLakeInstance{}, &everestError{
+				status: http.StatusForbidden,
+				body:   "DuckDB endpoint grant does not allow this action",
+			}
 		}
 		return jwt, endpoint, instance, nil
 	}
@@ -638,6 +690,7 @@ func (s *backendServer) validateCluster(requested string) (string, error) {
 func viewEndpoint(
 	endpoint *duckdbv1alpha1.DuckDBEndpoint,
 	instance duckLakeInstance,
+	grantedRoles []string,
 ) endpointView {
 	var capabilities []string
 	if endpoint.Status.ResolvedTarget != nil {
@@ -657,6 +710,7 @@ func viewEndpoint(
 		Adapter:       endpoint.Spec.Target.Adapter,
 		AccessMode:    endpoint.Spec.AccessMode,
 		Capabilities:  capabilities,
+		GrantedRoles:  grantedRoles,
 		ReadyReplicas: endpoint.Status.ReadyReplicas,
 		Endpoint:      endpoint.Status.Endpoint,
 		Conditions:    conditions,
