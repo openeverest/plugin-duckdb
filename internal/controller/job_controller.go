@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"github.com/robfig/cron/v3"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -48,6 +50,7 @@ type JobReconciler struct {
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbjobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbjobs/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=batch,resources=jobs;cronjobs,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create
 
 func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	job := &duckdbv1alpha1.DuckDBJob{}
@@ -169,6 +172,10 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	if err := r.Status().Patch(ctx, job, client.MergeFrom(original)); err != nil {
 		return ctrl.Result{}, err
 	}
+	recordJobMetrics(job, original)
+	if original.Status.Phase != job.Status.Phase {
+		r.recordJobPhaseEvent(ctx, job, endpoint, original.Status.Phase)
+	}
 	if job.Status.ActiveRun != "" {
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
@@ -176,6 +183,64 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+func (r *JobReconciler) recordJobPhaseEvent(
+	ctx context.Context,
+	job *duckdbv1alpha1.DuckDBJob,
+	endpoint *duckdbv1alpha1.DuckDBEndpoint,
+	previous duckdbv1alpha1.DuckDBJobPhase,
+) {
+	gvk := duckdbv1alpha1.GroupVersion.WithKind("DuckDBJob")
+	reporter, err := os.Hostname()
+	if err != nil {
+		reporter = "duckdb-controller"
+	}
+	annotations := map[string]string{
+		"openeverest.io/actor-type": "system",
+		"openeverest.io/actor-id":   "plugin-duckdb-controller",
+		"openeverest.io/phase-from": string(previous),
+		"openeverest.io/phase-to":   string(job.Status.Phase),
+		"openeverest.io/provider":   "ducklake",
+	}
+	if endpoint != nil {
+		annotations["openeverest.io/instance"] =
+			endpoint.Labels["plugin-duckdb.openeverest.io/lakehouse-instance"]
+	}
+	event := &eventsv1.Event{
+		ObjectMeta: metav1.ObjectMeta{
+			GenerateName: workloadLikeName(job.Name, "-phase-"),
+			Namespace:    job.Namespace,
+			Labels: map[string]string{
+				"openeverest.io/lifecycle-event": "true",
+			},
+			Annotations: annotations,
+		},
+		EventTime:           metav1.NewMicroTime(time.Now().UTC()),
+		ReportingController: "openeverest.io/everest",
+		ReportingInstance:   reporter,
+		Action:              "PhaseChanged",
+		Reason:              "PhaseChanged",
+		Regarding: corev1.ObjectReference{
+			APIVersion:      gvk.GroupVersion().String(),
+			Kind:            gvk.Kind,
+			Namespace:       job.Namespace,
+			Name:            job.Name,
+			UID:             job.UID,
+			ResourceVersion: job.ResourceVersion,
+		},
+		Note: fmt.Sprintf(
+			"DuckDBJob %s/%s phase changed from %q to %q",
+			job.Namespace, job.Name, previous, job.Status.Phase,
+		),
+		Type: corev1.EventTypeNormal,
+	}
+	if job.Status.Phase == duckdbv1alpha1.DuckDBJobFailed {
+		event.Type = corev1.EventTypeWarning
+	}
+	if err := r.Create(ctx, event); err != nil {
+		ctrl.Log.Error(err, "record DuckDB job lifecycle event", "job", client.ObjectKeyFromObject(job))
+	}
 }
 
 func (r *JobReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -430,7 +495,14 @@ func (r *JobReconciler) jobFailure(
 		Reason:             "Invalid",
 		Message:            message,
 	})
-	return ctrl.Result{}, r.Status().Patch(ctx, job, client.MergeFrom(original))
+	if err := r.Status().Patch(ctx, job, client.MergeFrom(original)); err != nil {
+		return ctrl.Result{}, err
+	}
+	recordJobMetrics(job, original)
+	if original.Status.Phase != job.Status.Phase {
+		r.recordJobPhaseEvent(ctx, job, nil, original.Status.Phase)
+	}
+	return ctrl.Result{}, nil
 }
 
 var (

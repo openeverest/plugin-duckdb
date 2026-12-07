@@ -47,6 +47,24 @@ export interface ColumnRef {
   nullable: boolean;
 }
 
+export interface DuckDBJob {
+  name: string;
+  namespace: string;
+  endpoint: string;
+  schedule?: string;
+  connector?: string;
+  phase?: "Pending" | "Running" | "Succeeded" | "Failed" | "Suspended";
+  message?: string;
+  activeRun?: string;
+  lastRun?: string;
+  runCount: number;
+  succeededRuns: number;
+  failedRuns: number;
+  lastScheduleTime?: string;
+  lastStartTime?: string;
+  lastCompletionTime?: string;
+}
+
 async function apiFetch(path: string, init?: RequestInit): Promise<unknown> {
   const response = await pluginFetch(`/api${path}`, init);
   if (!response.ok) {
@@ -80,6 +98,15 @@ export async function fetchInstances(): Promise<DuckLakeInstance[]> {
 export async function fetchEndpoints(): Promise<DuckDBEndpoint[]> {
   const data = (await apiFetch("/endpoints")) as { endpoints?: DuckDBEndpoint[] };
   return data.endpoints ?? [];
+}
+
+export async function fetchJobs(endpoint: DuckDBEndpoint): Promise<DuckDBJob[]> {
+  const params = new URLSearchParams({
+    namespace: endpoint.namespace,
+    endpoint: endpoint.name,
+  });
+  const data = (await apiFetch(`/jobs?${params}`)) as { jobs?: DuckDBJob[] };
+  return data.jobs ?? [];
 }
 
 export async function createReadOnlyEndpoint(

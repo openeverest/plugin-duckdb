@@ -18,6 +18,8 @@ import (
 	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
 	"github.com/openeverest/plugin-duckdb/internal/duckruntime"
 	"github.com/openeverest/plugin-duckdb/internal/query"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 type infoResponse struct {
@@ -102,6 +104,7 @@ func main() {
 			log.Printf("close DuckDB session: %v", err)
 		}
 	}()
+	queryMetrics := query.NewMetrics(prometheus.DefaultRegisterer)
 	queryHandler, err := query.NewHandler(query.ServerConfig{
 		Executor:       runner,
 		Token:          token,
@@ -109,6 +112,7 @@ func main() {
 		MaxRows:        maxRows,
 		MaxResultBytes: maxResultBytes,
 		MaxConcurrent:  maxConcurrent,
+		Metrics:        queryMetrics,
 	})
 	if err != nil {
 		log.Fatalf("configure query handler: %v", err)
@@ -152,6 +156,7 @@ func newRuntimeMux(queryHandler http.Handler, expectedVersion, access string) *h
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
 	mux.HandleFunc("GET /readyz", healthz)
+	mux.Handle("GET /metrics", promhttp.Handler())
 	mux.Handle("/api/v1/", queryHandler)
 	mux.HandleFunc("GET /api/v1/info", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, infoResponse{

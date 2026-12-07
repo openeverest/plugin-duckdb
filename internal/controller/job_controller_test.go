@@ -7,6 +7,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -43,6 +44,15 @@ func TestJobReconcilerCreatesOneShotRunner(t *testing.T) {
 	if run.Spec.Template.Spec.Volumes[0].Secret == nil ||
 		run.Spec.Template.Spec.Volumes[0].Secret.SecretName != endpoint.Status.QuerySecretRef.Name {
 		t.Fatalf("job auth volume = %#v", run.Spec.Template.Spec.Volumes)
+	}
+	events := &eventsv1.EventList{}
+	if err := kube.List(context.Background(), events, client.InNamespace(job.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+	if len(events.Items) == 0 ||
+		events.Items[0].Reason != "PhaseChanged" ||
+		strings.Contains(events.Items[0].Note, job.Spec.SQL) {
+		t.Fatalf("job audit events = %#v", events.Items)
 	}
 }
 
@@ -199,6 +209,7 @@ func testJobReconciler(
 	for _, add := range []func(*runtime.Scheme) error{
 		corev1.AddToScheme,
 		batchv1.AddToScheme,
+		eventsv1.AddToScheme,
 		duckdbv1alpha1.AddToScheme,
 	} {
 		if err := add(scheme); err != nil {

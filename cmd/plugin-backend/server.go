@@ -9,13 +9,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
+	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -59,6 +63,25 @@ type endpointView struct {
 	Endpoint      string                         `json:"endpoint,omitempty"`
 	Conditions    []metav1.Condition             `json:"conditions,omitempty"`
 	Target        *duckdbv1alpha1.ResolvedTarget `json:"target,omitempty"`
+}
+
+type jobView struct {
+	Name               string                        `json:"name"`
+	Namespace          string                        `json:"namespace"`
+	Endpoint           string                        `json:"endpoint"`
+	Schedule           string                        `json:"schedule,omitempty"`
+	Connector          string                        `json:"connector,omitempty"`
+	Phase              duckdbv1alpha1.DuckDBJobPhase `json:"phase,omitempty"`
+	Message            string                        `json:"message,omitempty"`
+	ActiveRun          string                        `json:"activeRun,omitempty"`
+	LastRun            string                        `json:"lastRun,omitempty"`
+	RunCount           int32                         `json:"runCount"`
+	SucceededRuns      int32                         `json:"succeededRuns"`
+	FailedRuns         int32                         `json:"failedRuns"`
+	LastScheduleTime   *metav1.Time                  `json:"lastScheduleTime,omitempty"`
+	LastStartTime      *metav1.Time                  `json:"lastStartTime,omitempty"`
+	LastCompletionTime *metav1.Time                  `json:"lastCompletionTime,omitempty"`
+	Conditions         []metav1.Condition            `json:"conditions,omitempty"`
 }
 
 type createEndpointRequest struct {
@@ -132,6 +155,7 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 	mux.HandleFunc("POST /api/query", server.handleProxyQuery)
 	mux.HandleFunc("GET /api/queries/{namespace}/{endpoint}/{id}", server.handleQueryStatus)
 	mux.HandleFunc("DELETE /api/queries/{namespace}/{endpoint}/{id}", server.handleCancelQuery)
+	mux.HandleFunc("GET /api/jobs", server.handleListJobs)
 	return mux
 }
 
@@ -332,6 +356,58 @@ func (s *backendServer) handleDeleteEndpoint(w http.ResponseWriter, r *http.Requ
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *backendServer) handleListJobs(w http.ResponseWriter, r *http.Request) {
+	namespace := strings.TrimSpace(r.URL.Query().Get("namespace"))
+	endpointName := strings.TrimSpace(r.URL.Query().Get("endpoint"))
+	if namespace == "" || endpointName == "" {
+		apiError(w, http.StatusBadRequest, "namespace and endpoint are required")
+		return
+	}
+	_, endpoint, _, err := s.authorizeEndpoint(
+		r.Context(), callerRequestJWT(r), namespace, endpointName, roleRead,
+	)
+	if err != nil {
+		writeEverestError(w, err)
+		return
+	}
+	list := &duckdbv1alpha1.DuckDBJobList{}
+	if err := s.kube.List(r.Context(), list, client.InNamespace(namespace)); err != nil {
+		apiError(w, http.StatusInternalServerError, "list DuckDB jobs failed")
+		return
+	}
+	jobs := make([]jobView, 0, len(list.Items))
+	for i := range list.Items {
+		job := &list.Items[i]
+		if job.Spec.EndpointRef.Name != endpoint.Name {
+			continue
+		}
+		connector := ""
+		if job.Spec.Connector != nil {
+			connector = string(job.Spec.Connector.Type)
+		}
+		jobs = append(jobs, jobView{
+			Name:               job.Name,
+			Namespace:          job.Namespace,
+			Endpoint:           job.Spec.EndpointRef.Name,
+			Schedule:           job.Spec.Schedule,
+			Connector:          connector,
+			Phase:              job.Status.Phase,
+			Message:            job.Status.Message,
+			ActiveRun:          job.Status.ActiveRun,
+			LastRun:            job.Status.LastRun,
+			RunCount:           job.Status.RunCount,
+			SucceededRuns:      job.Status.SucceededRuns,
+			FailedRuns:         job.Status.FailedRuns,
+			LastScheduleTime:   job.Status.LastScheduleTime,
+			LastStartTime:      job.Status.LastStartTime,
+			LastCompletionTime: job.Status.LastCompletionTime,
+			Conditions:         job.Status.Conditions,
+		})
+	}
+	sort.Slice(jobs, func(i, j int) bool { return jobs[i].Name < jobs[j].Name })
+	writeJSON(w, map[string]any{"jobs": jobs})
+}
+
 func (s *backendServer) handleProxyQuery(w http.ResponseWriter, r *http.Request) {
 	var req proxyQueryRequest
 	if err := decodeJSONBody(r, maxBackendQueryBody, &req); err != nil {
@@ -342,10 +418,24 @@ func (s *backendServer) handleProxyQuery(w http.ResponseWriter, r *http.Request)
 		apiError(w, http.StatusBadRequest, "namespace, endpoint, and sql are required")
 		return
 	}
-	_, endpoint, _, err := s.authorizeEndpoint(
+	jwt, endpoint, instance, err := s.authorizeEndpoint(
 		r.Context(), callerRequestJWT(r), req.Namespace, req.Endpoint, roleRead,
 	)
 	if err != nil {
+		deniedEndpoint := &duckdbv1alpha1.DuckDBEndpoint{}
+		if getErr := s.kube.Get(r.Context(), client.ObjectKey{
+			Namespace: req.Namespace, Name: req.Endpoint,
+		}, deniedEndpoint); getErr == nil {
+			deniedInstance := duckLakeInstance{
+				Name:     deniedEndpoint.Labels["plugin-duckdb.openeverest.io/lakehouse-instance"],
+				Provider: "ducklake",
+			}
+			s.recordQueryEvent(
+				r.Context(), deniedEndpoint, deniedInstance, callerSubject(callerRequestJWT(r)),
+				safeAuditQueryID(req.ID), queryFingerprint(req.SQL), "QueryRejected", "Warning",
+				0, 0, "authorization_denied",
+			)
+		}
 		writeEverestError(w, err)
 		return
 	}
@@ -358,7 +448,145 @@ func (s *backendServer) handleProxyQuery(w http.ResponseWriter, r *http.Request)
 		apiError(w, http.StatusInternalServerError, "encode query failed")
 		return
 	}
-	s.proxyEndpointRequest(w, r, endpoint, http.MethodPost, "/api/v1/query", payload)
+	started := time.Now()
+	fingerprint := queryFingerprint(req.SQL)
+	subject := callerSubject(jwt)
+	auditID := safeAuditQueryID(req.ID)
+	s.recordQueryEvent(r.Context(), endpoint, instance, subject, auditID, fingerprint,
+		"QuerySubmitted", "Normal", 0, 0, "")
+	capture := &captureResponseWriter{ResponseWriter: w, status: http.StatusOK}
+	s.proxyEndpointRequest(capture, r, endpoint, http.MethodPost, "/api/v1/query", payload)
+	reason, severity := "QueryCompleted", "Normal"
+	if capture.status >= http.StatusBadRequest {
+		reason, severity = "QueryFailed", "Warning"
+	}
+	rows := responseRowCount(capture.body.Bytes())
+	s.recordQueryEvent(r.Context(), endpoint, instance, subject, auditID, fingerprint,
+		reason, severity, time.Since(started), rows, responseErrorCode(capture.body.Bytes()))
+}
+
+type captureResponseWriter struct {
+	http.ResponseWriter
+	status int
+	body   bytes.Buffer
+}
+
+func (w *captureResponseWriter) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *captureResponseWriter) Write(data []byte) (int, error) {
+	if w.body.Len() < 64*1024 {
+		remaining := 64*1024 - w.body.Len()
+		w.body.Write(data[:min(len(data), remaining)])
+	}
+	return w.ResponseWriter.Write(data)
+}
+
+func queryFingerprint(sql string) string {
+	sum := sha256.Sum256([]byte(sql))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+var auditQueryID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+func safeAuditQueryID(value string) string {
+	if auditQueryID.MatchString(value) {
+		return value
+	}
+	return "generated"
+}
+
+func callerSubject(jwt string) string {
+	identity, err := identityFromToken(jwt)
+	if err != nil || len(identity.Candidates) == 0 {
+		return ""
+	}
+	return identity.Candidates[0]
+}
+
+func responseRowCount(body []byte) int {
+	var result struct {
+		RowCount int `json:"rowCount"`
+	}
+	_ = json.Unmarshal(body, &result)
+	return result.RowCount
+}
+
+func responseErrorCode(body []byte) string {
+	var result struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(body, &result)
+	return result.Error.Code
+}
+
+func (s *backendServer) recordQueryEvent(
+	ctx context.Context,
+	endpoint *duckdbv1alpha1.DuckDBEndpoint,
+	instance duckLakeInstance,
+	actor, queryID, fingerprint, reason, severity string,
+	duration time.Duration,
+	rows int,
+	errorCode string,
+) {
+	reporter, err := os.Hostname()
+	if err != nil {
+		reporter = "plugin-duckdb-backend"
+	}
+	annotations := map[string]string{
+		"openeverest.io/actor-type": "user",
+		"openeverest.io/actor-id":   actor,
+		"openeverest.io/instance":   instance.Name,
+		"openeverest.io/provider":   instance.Provider,
+	}
+	message := fmt.Sprintf("DuckDB query %s", queryID)
+	if fingerprint != "" {
+		message += " fingerprint=" + fingerprint
+	}
+	message += " " + strings.TrimPrefix(reason, "Query")
+	if duration > 0 {
+		message += fmt.Sprintf(" durationMs=%d rows=%d", duration.Milliseconds(), rows)
+	}
+	if errorCode != "" {
+		message += " errorCode=" + errorCode
+	}
+	eventType := corev1.EventTypeNormal
+	if severity == "Warning" {
+		eventType = corev1.EventTypeWarning
+	}
+	event := &eventsv1.Event{
+		ObjectMeta: metav1.ObjectMeta{
+			GenerateName: endpoint.Name + "-query-",
+			Namespace:    endpoint.Namespace,
+			Labels: map[string]string{
+				"openeverest.io/lifecycle-event": "true",
+			},
+			Annotations: annotations,
+		},
+		EventTime:           metav1.NewMicroTime(time.Now().UTC()),
+		ReportingController: "openeverest.io/everest",
+		ReportingInstance:   reporter,
+		Action:              reason,
+		Reason:              reason,
+		Regarding: corev1.ObjectReference{
+			APIVersion:      duckdbv1alpha1.GroupVersion.String(),
+			Kind:            "DuckDBEndpoint",
+			Namespace:       endpoint.Namespace,
+			Name:            endpoint.Name,
+			UID:             endpoint.UID,
+			ResourceVersion: endpoint.ResourceVersion,
+		},
+		Note: message,
+		Type: eventType,
+	}
+	if err := s.kube.Create(ctx, event); err != nil {
+		// Audit must not turn a successfully executed query into a client failure.
+		log.Printf("record DuckDB query event: %v", err)
+	}
 }
 
 func (s *backendServer) handleQueryStatus(w http.ResponseWriter, r *http.Request) {
@@ -374,7 +602,7 @@ func (s *backendServer) handleQueryStatus(w http.ResponseWriter, r *http.Request
 }
 
 func (s *backendServer) handleCancelQuery(w http.ResponseWriter, r *http.Request) {
-	_, endpoint, _, err := s.authorizeEndpoint(
+	jwt, endpoint, instance, err := s.authorizeEndpoint(
 		r.Context(), callerRequestJWT(r), r.PathValue("namespace"), r.PathValue("endpoint"), roleRead,
 	)
 	if err != nil {
@@ -382,7 +610,18 @@ func (s *backendServer) handleCancelQuery(w http.ResponseWriter, r *http.Request
 		return
 	}
 	path := "/api/v1/queries/" + url.PathEscape(r.PathValue("id"))
-	s.proxyEndpointRequest(w, r, endpoint, http.MethodDelete, path, nil)
+	capture := &captureResponseWriter{ResponseWriter: w, status: http.StatusOK}
+	s.proxyEndpointRequest(capture, r, endpoint, http.MethodDelete, path, nil)
+	reason, severity := "QueryCanceled", "Normal"
+	errorCode := ""
+	if capture.status >= http.StatusBadRequest {
+		reason, severity = "QueryCancelFailed", "Warning"
+		errorCode = responseErrorCode(capture.body.Bytes())
+	}
+	s.recordQueryEvent(
+		r.Context(), endpoint, instance, callerSubject(jwt), safeAuditQueryID(r.PathValue("id")),
+		"", reason, severity, 0, 0, errorCode,
+	)
 }
 
 func (s *backendServer) authorizeEndpoint(

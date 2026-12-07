@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -75,6 +76,45 @@ func TestCallerJWTSupportsProxyBearerToken(t *testing.T) {
 	}
 	if jwt != "user-token" {
 		t.Fatalf("jwt = %q", jwt)
+	}
+}
+
+func TestListJobsReturnsOnlyAuthorizedEndpointHistory(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
+	matching := &duckdbv1alpha1.DuckDBJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "load-events", Namespace: "team"},
+		Spec: duckdbv1alpha1.DuckDBJobSpec{
+			EndpointRef: corev1.LocalObjectReference{Name: endpoint.Name},
+			SQL:         "SELECT 'do not expose this SQL'",
+		},
+		Status: duckdbv1alpha1.DuckDBJobStatus{
+			Phase:         duckdbv1alpha1.DuckDBJobSucceeded,
+			RunCount:      2,
+			SucceededRuns: 2,
+		},
+	}
+	other := &duckdbv1alpha1.DuckDBJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "team"},
+		Spec: duckdbv1alpha1.DuckDBJobSpec{
+			EndpointRef: corev1.LocalObjectReference{Name: "other-endpoint"},
+		},
+	}
+	handler, _ := testBackend(t, everest.URL, endpoint, matching, other)
+	request := httptest.NewRequest(
+		http.MethodGet,
+		"/api/jobs?namespace=team&endpoint=analytics-duckdb",
+		nil,
+	)
+	request.Header.Set("X-Everest-User", testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), `"name":"load-events"`) ||
+		strings.Contains(response.Body.String(), `"name":"other"`) ||
+		strings.Contains(response.Body.String(), "do not expose") {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 	}
 }
 
@@ -217,7 +257,7 @@ func TestQueryProxyUsesEndpointTokenAndCallerAuthorization(t *testing.T) {
 		},
 		Data: map[string][]byte{"token": []byte("endpoint-token")},
 	}
-	handler, _ := testBackend(t, everest.URL, endpoint, secret)
+	handler, kube := testBackend(t, everest.URL, endpoint, secret)
 
 	request := httptest.NewRequest(
 		http.MethodPost,
@@ -233,6 +273,24 @@ func TestQueryProxyUsesEndpointTokenAndCallerAuthorization(t *testing.T) {
 	}
 	if strings.Contains(response.Body.String(), "endpoint-token") {
 		t.Fatal("endpoint token leaked to browser")
+	}
+	events := &eventsv1.EventList{}
+	if err := kube.List(t.Context(), events, client.InNamespace("team")); err != nil {
+		t.Fatal(err)
+	}
+	if len(events.Items) != 2 {
+		t.Fatalf("audit events = %d", len(events.Items))
+	}
+	for _, event := range events.Items {
+		if event.Annotations["openeverest.io/actor-id"] != "alice:login" {
+			t.Fatalf("audit actor = %q", event.Annotations["openeverest.io/actor-id"])
+		}
+		if strings.Contains(event.Note, "SELECT 1") {
+			t.Fatalf("audit event leaked SQL: %q", event.Note)
+		}
+		if !strings.Contains(event.Note, "fingerprint=") {
+			t.Fatalf("audit event lacks fingerprint: %q", event.Note)
+		}
 	}
 }
 
@@ -322,6 +380,9 @@ func testBackend(
 		t.Fatal(err)
 	}
 	if err := duckdbv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := eventsv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	runtimeObjects := make([]client.Object, 0, len(objects)+1)

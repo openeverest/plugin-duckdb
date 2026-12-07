@@ -10,7 +10,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -129,6 +131,51 @@ func TestReconcileResolvesValidConnectionContract(t *testing.T) {
 	}
 	if len(service.Spec.Ports) != 1 || service.Spec.Ports[0].Port != 8080 {
 		t.Fatalf("service ports = %#v", service.Spec.Ports)
+	}
+}
+
+func TestReconcilePodMonitorScopesDuckDBMetricsToInstance(t *testing.T) {
+	endpoint := &duckdbv1alpha1.DuckDBEndpoint{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "lake-reader",
+			Namespace: "analytics",
+			UID:       "endpoint-uid",
+			Labels: map[string]string{
+				"plugin-duckdb.openeverest.io/lakehouse-instance": "lakehouse",
+			},
+		},
+	}
+	scheme := runtime.NewScheme()
+	if err := duckdbv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	gvk := schema.GroupVersionKind{Group: "monitoring.coreos.com", Version: "v1", Kind: "PodMonitor"}
+	monitorType := &unstructured.Unstructured{}
+	monitorType.SetGroupVersionKind(gvk)
+	monitorList := &unstructured.UnstructuredList{}
+	monitorList.SetGroupVersionKind(gvk.GroupVersion().WithKind("PodMonitorList"))
+	scheme.AddKnownTypeWithName(gvk, monitorType)
+	scheme.AddKnownTypeWithName(gvk.GroupVersion().WithKind("PodMonitorList"), monitorList)
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(endpoint).Build()
+	reconciler := &EndpointReconciler{Client: kube, Scheme: scheme}
+	if err := reconciler.reconcilePodMonitor(context.Background(), endpoint); err != nil {
+		t.Fatal(err)
+	}
+	monitor := &unstructured.Unstructured{}
+	monitor.SetGroupVersionKind(gvk)
+	if err := kube.Get(context.Background(), types.NamespacedName{
+		Name: "lake-reader-duckdb-metrics", Namespace: endpoint.Namespace,
+	}, monitor); err != nil {
+		t.Fatal(err)
+	}
+	if monitor.GetLabels()["core.openeverest.io/instance"] != "lakehouse" {
+		t.Fatalf("monitor labels = %#v", monitor.GetLabels())
+	}
+	selector, _, _ := unstructured.NestedStringMap(
+		monitor.Object, "spec", "selector", "matchLabels",
+	)
+	if selector[endpointLabel] != "lake-reader-duckdb" {
+		t.Fatalf("monitor selector = %#v", selector)
 	}
 }
 

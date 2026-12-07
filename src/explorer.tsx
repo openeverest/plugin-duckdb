@@ -38,12 +38,14 @@ import {
   fetchColumns,
   fetchEndpoints,
   fetchInstances,
+  fetchJobs,
   fetchPreview,
   fetchTables,
   instanceKey,
   runQuery,
   type ColumnRef,
   type DuckDBEndpoint,
+  type DuckDBJob,
   type DuckLakeInstance,
   type QueryResult,
   type TableRef,
@@ -71,6 +73,7 @@ export function DuckDBExplorer({
   const [selectedInstance, setSelectedInstance] = useState(initialInstanceKey ?? "");
   const [selectedEndpoint, setSelectedEndpoint] = useState("");
   const [tables, setTables] = useState<TableRef[]>([]);
+  const [jobs, setJobs] = useState<DuckDBJob[]>([]);
   const [selectedTable, setSelectedTable] = useState<TableRef>();
   const [columns, setColumns] = useState<ColumnRef[]>([]);
   const [sql, setSQL] = useState(DEFAULT_SQL);
@@ -151,6 +154,30 @@ export function DuckDBExplorer({
   useEffect(() => {
     void loadCatalog(endpoint);
   }, [endpoint, loadCatalog]);
+
+  useEffect(() => {
+    let canceled = false;
+    const loadJobs = async () => {
+      if (!endpoint) {
+        if (!canceled) setJobs([]);
+        return;
+      }
+      try {
+        const nextJobs = await fetchJobs(endpoint);
+        if (!canceled) setJobs(nextJobs);
+      } catch (jobError) {
+        if (!canceled) {
+          setError(jobError instanceof Error ? jobError.message : String(jobError));
+        }
+      }
+    };
+    void loadJobs();
+    const interval = window.setInterval(() => void loadJobs(), 10_000);
+    return () => {
+      canceled = true;
+      window.clearInterval(interval);
+    };
+  }, [endpoint]);
 
   const createEndpoint = async () => {
     if (!instance) return;
@@ -400,6 +427,69 @@ export function DuckDBExplorer({
             </TableContainer>
           </Paper>
         )}
+
+        <Paper variant="outlined" sx={{ overflow: "hidden" }}>
+          <Box sx={{ px: 2, py: 1.5, display: "flex", justifyContent: "space-between" }}>
+            <Typography variant="subtitle1">Import jobs</Typography>
+            <Typography variant="body2" color="text.secondary">
+              {jobs.length} job{jobs.length === 1 ? "" : "s"}
+            </Typography>
+          </Box>
+          <Divider />
+          {jobs.length > 0 ? (
+            <TableContainer sx={{ maxHeight: 240 }}>
+              <Table size="small" stickyHeader>
+                <TableHead>
+                  <TableRow>
+                    <TableCell>Job</TableCell>
+                    <TableCell>Source</TableCell>
+                    <TableCell>Schedule</TableCell>
+                    <TableCell>Phase</TableCell>
+                    <TableCell align="right">Runs</TableCell>
+                    <TableCell>Latest</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {jobs.map((job) => (
+                    <TableRow key={job.name}>
+                      <TableCell>{job.name}</TableCell>
+                      <TableCell>{job.connector ?? "SQL"}</TableCell>
+                      <TableCell>{job.schedule ?? "One shot"}</TableCell>
+                      <TableCell>
+                        <Chip
+                          size="small"
+                          label={job.phase ?? "Pending"}
+                          color={
+                            job.phase === "Succeeded"
+                              ? "success"
+                              : job.phase === "Failed"
+                                ? "error"
+                                : job.phase === "Running"
+                                  ? "primary"
+                                  : "default"
+                          }
+                        />
+                      </TableCell>
+                      <TableCell align="right">
+                        {job.succeededRuns}/{job.runCount}
+                        {job.failedRuns ? ` (${job.failedRuns} failed)` : ""}
+                      </TableCell>
+                      <TableCell>
+                        <Tooltip title={job.message ?? job.lastRun ?? ""}>
+                          <span>{job.lastCompletionTime ?? job.lastStartTime ?? job.message ?? "Waiting"}</span>
+                        </Tooltip>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          ) : (
+            <Typography color="text.secondary" sx={{ p: 2 }}>
+              No import jobs target this endpoint.
+            </Typography>
+          )}
+        </Paper>
 
         <Paper variant="outlined" sx={{ minHeight: 180, flex: 1, overflow: "hidden" }}>
           <Box sx={{ px: 2, py: 1.5, display: "flex", justifyContent: "space-between" }}>

@@ -13,6 +13,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -189,8 +192,53 @@ func (r *EndpointReconciler) reconcileWorkloads(
 	if err != nil {
 		return nil, fmt.Errorf("reconcile endpoint Service %q: %w", name, err)
 	}
+	if err := r.reconcilePodMonitor(ctx, endpoint); err != nil {
+		return nil, err
+	}
 
 	return deployment, nil
+}
+
+func (r *EndpointReconciler) reconcilePodMonitor(
+	ctx context.Context,
+	endpoint *duckdbv1alpha1.DuckDBEndpoint,
+) error {
+	instance := endpoint.Labels["plugin-duckdb.openeverest.io/lakehouse-instance"]
+	if instance == "" {
+		return nil
+	}
+	monitor := &unstructured.Unstructured{}
+	monitor.SetGroupVersionKind(schema.GroupVersionKind{
+		Group: "monitoring.coreos.com", Version: "v1", Kind: "PodMonitor",
+	})
+	monitor.SetName(workloadName(endpoint.Name) + "-metrics")
+	monitor.SetNamespace(endpoint.Namespace)
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, monitor, func() error {
+		if err := r.claimOwnedObject(endpoint, monitor); err != nil {
+			return err
+		}
+		monitor.SetLabels(mergeStringMap(monitor.GetLabels(), map[string]string{
+			"core.openeverest.io/instance": instance,
+			"app.kubernetes.io/managed-by": "everest",
+		}))
+		return unstructured.SetNestedMap(monitor.Object, map[string]any{
+			"selector": map[string]any{
+				"matchLabels": map[string]any{
+					endpointLabel: workloadName(endpoint.Name),
+				},
+			},
+			"podMetricsEndpoints": []any{
+				map[string]any{"path": "/metrics", "port": "http"},
+			},
+		}, "spec")
+	})
+	if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reconcile endpoint PodMonitor %q: %w", monitor.GetName(), err)
+	}
+	return nil
 }
 
 func (r *EndpointReconciler) deleteManagedWorkloads(

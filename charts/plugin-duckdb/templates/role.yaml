@@ -6,10 +6,10 @@ metadata:
     {{- include "plugin-duckdb.labels" . | nindent 4 }}
 rules:
   - apiGroups: ["duckdb.openeverest.io"]
-    resources: ["duckdbendpoints"]
+    resources: ["duckdbendpoints", "duckdbjobs"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: ["duckdb.openeverest.io"]
-    resources: ["duckdbendpoints/status"]
+    resources: ["duckdbendpoints/status", "duckdbjobs/status"]
     verbs: ["get", "update", "patch"]
   - apiGroups: [""]
     resources: ["secrets"]
@@ -25,4 +25,10 @@ rules:
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   - apiGroups: [""]
     resources: ["services"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create"]
+  - apiGroups: ["monitoring.coreos.com"]
+    resources: ["podmonitors"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

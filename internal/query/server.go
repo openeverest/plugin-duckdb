@@ -27,6 +27,7 @@ type ServerConfig struct {
 	MaxRows        int64
 	MaxResultBytes int64
 	MaxConcurrent  int
+	Metrics        *Metrics
 }
 
 type apiError struct {
@@ -81,6 +82,7 @@ func (s *queryServer) authenticate(next http.Handler) http.Handler {
 		header := r.Header.Get("Authorization")
 		if !strings.HasPrefix(header, prefix) ||
 			subtle.ConstantTimeCompare([]byte(strings.TrimPrefix(header, prefix)), []byte(s.config.Token)) != 1 {
+			s.config.Metrics.rejected()
 			writeError(w, http.StatusUnauthorized, "unauthorized", "a valid bearer token is required")
 			return
 		}
@@ -97,9 +99,11 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 	if err := decoder.Decode(&request); err != nil {
 		var maxBytesError *http.MaxBytesError
 		if errors.As(err, &maxBytesError) {
+			s.config.Metrics.rejected()
 			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds the limit")
 			return
 		}
+		s.config.Metrics.rejected()
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be a JSON object with SQL and parameters")
 		return
 	}
@@ -108,20 +112,24 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(request.SQL) == "" {
+		s.config.Metrics.rejected()
 		writeError(w, http.StatusBadRequest, "invalid_request", "sql is required")
 		return
 	}
 	queryID, err := normalizeQueryID(request.ID)
 	if err != nil {
+		s.config.Metrics.rejected()
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
 	if len(request.IdempotencyKey) > maxIdempotencyKey {
+		s.config.Metrics.rejected()
 		writeError(w, http.StatusBadRequest, "invalid_request",
 			fmt.Sprintf("idempotency key exceeds %d characters", maxIdempotencyKey))
 		return
 	}
 	if !acquire(s.permit) {
+		s.config.Metrics.rejected()
 		writeError(w, http.StatusTooManyRequests, "too_many_requests", "query concurrency limit reached")
 		return
 	}
@@ -132,24 +140,31 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 	defer cancelTimeout()
 	defer cancelCause(nil)
 	if !s.queries.start(queryID, cancelCause) {
+		s.config.Metrics.rejected()
 		writeError(w, http.StatusConflict, "query_id_conflict", "query id is already in use")
 		return
 	}
+	startedAt := time.Now()
+	s.config.Metrics.started()
 	result, err := s.config.Executor.Execute(ctx, request)
 	if err != nil {
+		outcome := "failed"
 		switch {
 		case errors.Is(err, ErrCanceled):
 			if r.Context().Err() != nil {
+				outcome = "canceled"
 				s.queries.finish(queryID, QueryStateCanceled, nil,
 					&errorBody{Code: "query_canceled", Message: "query client disconnected"})
 				return
 			}
 			if errors.Is(context.Cause(ctx), errExplicitCancel) {
+				outcome = "canceled"
 				queryErr := &errorBody{Code: "query_canceled", Message: "query was canceled"}
 				s.queries.finish(queryID, QueryStateCanceled, nil, queryErr)
 				writeQueryError(w, http.StatusConflict, queryID, queryErr)
 				return
 			}
+			outcome = "timed_out"
 			queryErr := &errorBody{Code: "query_timeout", Message: "query exceeded the configured timeout"}
 			s.queries.finish(queryID, QueryStateTimedOut, nil, queryErr)
 			writeQueryError(w, http.StatusGatewayTimeout, queryID, queryErr)
@@ -169,6 +184,7 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 			s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
 			writeQueryError(w, http.StatusInternalServerError, queryID, queryErr)
 		}
+		s.config.Metrics.finished(outcome, time.Since(startedAt), 0, 0)
 		return
 	}
 	if int64(len(result.Rows)) > s.config.MaxRows {
@@ -179,18 +195,21 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 	result.QueryID = queryID
 	encoded, err := json.Marshal(result)
 	if err != nil {
+		s.config.Metrics.finished("failed", time.Since(startedAt), 0, 0)
 		queryErr := &errorBody{Code: "query_failed", Message: "query result could not be encoded"}
 		s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
 		writeQueryError(w, http.StatusInternalServerError, queryID, queryErr)
 		return
 	}
 	if int64(len(encoded)) > s.config.MaxResultBytes {
+		s.config.Metrics.finished("failed", time.Since(startedAt), 0, len(encoded))
 		queryErr := &errorBody{Code: "result_too_large", Message: "query result exceeds the configured byte limit"}
 		s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
 		writeQueryError(w, http.StatusUnprocessableEntity, queryID, queryErr)
 		return
 	}
 	s.queries.finish(queryID, QueryStateSucceeded, &result, nil)
+	s.config.Metrics.finished("succeeded", time.Since(startedAt), result.RowCount, len(encoded))
 	writeJSON(w, http.StatusOK, result)
 }
 
