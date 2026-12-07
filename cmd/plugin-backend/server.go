@@ -634,6 +634,11 @@ func viewEndpoint(
 	if endpoint.Status.ResolvedTarget != nil {
 		capabilities = endpoint.Status.ResolvedTarget.Capabilities
 	}
+	conditions := make([]metav1.Condition, 0, len(endpoint.Status.Conditions))
+	for _, condition := range endpoint.Status.Conditions {
+		condition.Message = ""
+		conditions = append(conditions, condition)
+	}
 	return endpointView{
 		Name:          endpoint.Name,
 		Namespace:     endpoint.Namespace,
@@ -645,7 +650,7 @@ func viewEndpoint(
 		Capabilities:  capabilities,
 		ReadyReplicas: endpoint.Status.ReadyReplicas,
 		Endpoint:      endpoint.Status.Endpoint,
-		Conditions:    endpoint.Status.Conditions,
+		Conditions:    conditions,
 		Target:        endpoint.Status.ResolvedTarget,
 	}
 }

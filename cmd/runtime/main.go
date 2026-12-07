@@ -113,19 +113,7 @@ func main() {
 		log.Fatalf("configure query handler: %v", err)
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", healthz)
-	mux.HandleFunc("GET /readyz", healthz)
-	mux.Handle("POST /api/v1/query", queryHandler)
-	mux.HandleFunc("GET /api/v1/info", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, infoResponse{
-			Name:          "plugin-duckdb-runtime",
-			Phase:         1,
-			Endpoint:      os.Getenv("DUCKDB_ENDPOINT_NAME"),
-			DuckDBVersion: expectedVersion,
-			AccessMode:    access,
-		})
-	})
+	mux := newRuntimeMux(queryHandler, expectedVersion, access)
 
 	server := &http.Server{
 		Addr:              listenAddress,
@@ -157,6 +145,23 @@ func main() {
 			log.Printf("graceful shutdown: %v", err)
 		}
 	}
+}
+
+func newRuntimeMux(queryHandler http.Handler, expectedVersion, access string) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", healthz)
+	mux.HandleFunc("GET /readyz", healthz)
+	mux.Handle("/api/v1/", queryHandler)
+	mux.HandleFunc("GET /api/v1/info", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, infoResponse{
+			Name:          "plugin-duckdb-runtime",
+			Phase:         1,
+			Endpoint:      os.Getenv("DUCKDB_ENDPOINT_NAME"),
+			DuckDBVersion: expectedVersion,
+			AccessMode:    access,
+		})
+	})
+	return mux
 }
 
 func healthz(w http.ResponseWriter, _ *http.Request) {

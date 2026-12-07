@@ -23,6 +23,11 @@ func TestListEndpointsUsesCallerVisibleDuckLakeInstances(t *testing.T) {
 	defer everest.Close()
 
 	visible := testEndpoint("analytics-duckdb", "analytics-conn")
+	visible.Status.Conditions = []metav1.Condition{{
+		Type:    "TargetResolved",
+		Status:  metav1.ConditionTrue,
+		Message: `connection Secret "analytics-conn" resolved`,
+	}}
 	hidden := testEndpoint("hidden-duckdb", "hidden-conn")
 	handler, _ := testBackend(t, everest.URL, visible, hidden)
 
@@ -36,7 +41,8 @@ func TestListEndpointsUsesCallerVisibleDuckLakeInstances(t *testing.T) {
 	}
 	if !strings.Contains(response.Body.String(), `"name":"analytics-duckdb"`) ||
 		strings.Contains(response.Body.String(), `"name":"hidden-duckdb"`) ||
-		strings.Contains(response.Body.String(), "query-token") {
+		strings.Contains(response.Body.String(), "query-token") ||
+		strings.Contains(response.Body.String(), "analytics-conn") {
 		t.Fatalf("response = %s", response.Body.String())
 	}
 }
