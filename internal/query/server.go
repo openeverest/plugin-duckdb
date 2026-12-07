@@ -16,7 +16,7 @@ import (
 
 const (
 	maxRequestBody    = 1024 * 1024
-	maxQueryID        = 64
+	maxQueryID        = 512
 	maxIdempotencyKey = 256
 )
 
@@ -31,6 +31,7 @@ type ServerConfig struct {
 	MaxConcurrent     int
 	MaxConcurrentJobs int
 	Metrics           *Metrics
+	Routing           *RoutingConfig
 }
 
 type apiError struct {
@@ -48,6 +49,7 @@ type queryServer struct {
 	jobPermit chan struct{}
 	queries   *queryRegistry
 	draining  atomic.Bool
+	router    *queryRouter
 }
 
 type Lifecycle interface {
@@ -98,6 +100,13 @@ func NewHandler(config ServerConfig) (http.Handler, error) {
 		permit:    make(chan struct{}, config.MaxConcurrent),
 		jobPermit: make(chan struct{}, config.MaxConcurrentJobs),
 		queries:   newQueryRegistry(),
+	}
+	if config.Routing != nil {
+		router, err := newQueryRouter(*config.Routing)
+		if err != nil {
+			return nil, err
+		}
+		server.router = router
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /api/v1/query", http.HandlerFunc(server.query))
@@ -175,7 +184,7 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "sql is required")
 		return
 	}
-	queryID, err := normalizeQueryID(request.ID)
+	logicalID, err := normalizeQueryID(request.ID)
 	if err != nil {
 		s.config.Metrics.rejected()
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -186,6 +195,14 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request",
 			fmt.Sprintf("idempotency key exceeds %d characters", maxIdempotencyKey))
 		return
+	}
+	publicID := logicalID
+	if s.router != nil {
+		publicID, err = s.router.encode(logicalID)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "routing_failed", "query ownership could not be encoded")
+			return
+		}
 	}
 	if !acquire(s.permit) {
 		s.config.Metrics.rejectedQuota("endpoint")
@@ -210,7 +227,7 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 	ctx, cancelTimeout := context.WithTimeout(cancelContext, limits.timeout)
 	defer cancelTimeout()
 	defer cancelCause(nil)
-	if !s.queries.start(queryID, cancelCause) {
+	if !s.queries.start(logicalID, cancelCause) {
 		s.config.Metrics.rejected()
 		writeError(w, http.StatusConflict, "query_id_conflict", "query id is already in use")
 		return
@@ -228,36 +245,36 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrCanceled):
 			if r.Context().Err() != nil {
 				outcome = "canceled"
-				s.queries.finish(queryID, QueryStateCanceled, nil,
+				s.queries.finish(logicalID, QueryStateCanceled, nil,
 					&errorBody{Code: "query_canceled", Message: "query client disconnected"})
 				return
 			}
 			if errors.Is(context.Cause(ctx), errExplicitCancel) {
 				outcome = "canceled"
 				queryErr := &errorBody{Code: "query_canceled", Message: "query was canceled"}
-				s.queries.finish(queryID, QueryStateCanceled, nil, queryErr)
-				writeQueryError(w, http.StatusConflict, queryID, queryErr)
+				s.queries.finish(logicalID, QueryStateCanceled, nil, queryErr)
+				writeQueryError(w, http.StatusConflict, publicID, queryErr)
 				return
 			}
 			outcome = "timed_out"
 			queryErr := &errorBody{Code: "query_timeout", Message: "query exceeded the configured timeout"}
-			s.queries.finish(queryID, QueryStateTimedOut, nil, queryErr)
-			writeQueryError(w, http.StatusGatewayTimeout, queryID, queryErr)
+			s.queries.finish(logicalID, QueryStateTimedOut, nil, queryErr)
+			writeQueryError(w, http.StatusGatewayTimeout, publicID, queryErr)
 		case errors.Is(err, ErrUnavailable):
 			queryErr := &errorBody{Code: "runtime_unavailable", Message: "query runtime is unavailable"}
-			s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
-			writeQueryError(w, http.StatusServiceUnavailable, queryID, queryErr)
+			s.queries.finish(logicalID, QueryStateFailed, nil, queryErr)
+			writeQueryError(w, http.StatusServiceUnavailable, publicID, queryErr)
 		default:
 			var executionError *ExecutionError
 			if errors.As(err, &executionError) {
 				queryErr := &errorBody{Code: "query_failed", Message: executionError.Message}
-				s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
-				writeQueryError(w, http.StatusUnprocessableEntity, queryID, queryErr)
+				s.queries.finish(logicalID, QueryStateFailed, nil, queryErr)
+				writeQueryError(w, http.StatusUnprocessableEntity, publicID, queryErr)
 				return
 			}
 			queryErr := &errorBody{Code: "query_failed", Message: "query execution failed"}
-			s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
-			writeQueryError(w, http.StatusInternalServerError, queryID, queryErr)
+			s.queries.finish(logicalID, QueryStateFailed, nil, queryErr)
+			writeQueryError(w, http.StatusInternalServerError, publicID, queryErr)
 		}
 		return
 	}
@@ -266,24 +283,23 @@ func (s *queryServer) query(w http.ResponseWriter, r *http.Request) {
 		result.RowCount = len(result.Rows)
 		result.Truncated = true
 	}
-	result.QueryID = queryID
+	result.QueryID = publicID
 	encoded, err := json.Marshal(result)
 	if err != nil {
 		queryErr := &errorBody{Code: "query_failed", Message: "query result could not be encoded"}
-		s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
-		writeQueryError(w, http.StatusInternalServerError, queryID, queryErr)
+		s.queries.finish(logicalID, QueryStateFailed, nil, queryErr)
+		writeQueryError(w, http.StatusInternalServerError, publicID, queryErr)
 		return
 	}
 	if int64(len(encoded)) > limits.maxResultBytes {
 		resultBytes = len(encoded)
 		w.Header().Set("X-DuckDB-Usage-Bytes", strconv.Itoa(len(encoded)))
 		queryErr := &errorBody{Code: "result_too_large", Message: "query result exceeds the configured byte limit"}
-		s.queries.finish(queryID, QueryStateFailed, nil, queryErr)
-		writeQueryError(w, http.StatusUnprocessableEntity, queryID, queryErr)
+		s.queries.finish(logicalID, QueryStateFailed, nil, queryErr)
+		writeQueryError(w, http.StatusUnprocessableEntity, publicID, queryErr)
 		return
 	}
-
-	s.queries.finish(queryID, QueryStateSucceeded, &result, nil)
+	s.queries.finish(logicalID, QueryStateSucceeded, &result, nil)
 	outcome = "succeeded"
 	resultRows = result.RowCount
 	resultBytes = len(encoded)
@@ -341,17 +357,96 @@ func (s *queryServer) requestLimits(r *http.Request) (requestLimits, error) {
 }
 
 func (s *queryServer) queryStatus(w http.ResponseWriter, r *http.Request) {
-	status, ok := s.queries.get(r.PathValue("id"))
+	publicID := r.PathValue("id")
+	localID := publicID
+	if s.router != nil {
+		route, ok := s.router.decode(publicID)
+		if ok {
+			forwarded, err := s.router.forwardOwned(w, r, route.Owner)
+			if forwarded {
+				if err == nil {
+					return
+				}
+				relayed, relayErr := s.router.forwardToPeers(w, r)
+				if relayed {
+					return
+				}
+				if relayErr != nil && !errors.Is(relayErr, errQueryNotOwned) {
+					w.Header().Set("Retry-After", "1")
+					writeError(w, http.StatusServiceUnavailable, "query_owner_unavailable",
+						"the query owner is unavailable; retry the request")
+					return
+				}
+				writeError(w, http.StatusNotFound, "query_not_found",
+					"query does not exist or has expired")
+				return
+			}
+			localID = route.ID
+		}
+	}
+	status, ok := s.queries.get(localID)
 	if !ok {
+		if s.router != nil {
+			forwarded, err := s.router.forwardToPeers(w, r)
+			if forwarded {
+				return
+			}
+			if err != nil && !errors.Is(err, errQueryNotOwned) {
+				w.Header().Set("Retry-After", "1")
+				writeError(w, http.StatusServiceUnavailable, "query_owner_unavailable",
+					"the query owner could not be reached; retry the request")
+				return
+			}
+		}
 		writeError(w, http.StatusNotFound, "query_not_found", "query does not exist or has expired")
 		return
 	}
+	status.ID = publicID
 	writeJSON(w, http.StatusOK, status)
 }
 
 func (s *queryServer) cancelQuery(w http.ResponseWriter, r *http.Request) {
-	status, ok := s.queries.cancel(r.PathValue("id"), errExplicitCancel)
+	publicID := r.PathValue("id")
+	localID := publicID
+	if s.router != nil {
+		route, ok := s.router.decode(publicID)
+		if ok {
+			forwarded, err := s.router.forwardOwned(w, r, route.Owner)
+			if forwarded {
+				if err == nil {
+					return
+				}
+				relayed, relayErr := s.router.forwardToPeers(w, r)
+				if relayed {
+					return
+				}
+				if relayErr != nil && !errors.Is(relayErr, errQueryNotOwned) {
+					w.Header().Set("Retry-After", "1")
+					writeError(w, http.StatusServiceUnavailable, "query_owner_unavailable",
+						"the query owner is unavailable; retry the request")
+					return
+				}
+				writeError(w, http.StatusNotFound, "query_not_found",
+					"query does not exist or has expired")
+				return
+			}
+			localID = route.ID
+		}
+	}
+	status, ok := s.queries.cancel(localID, errExplicitCancel)
 	if !ok {
+		if s.router != nil {
+			forwarded, err := s.router.forwardToPeers(w, r)
+			if forwarded {
+				return
+			}
+			if err != nil && !errors.Is(err, errQueryNotOwned) {
+				w.Header().Set("Retry-After", "1")
+				writeError(w, http.StatusServiceUnavailable, "query_owner_unavailable",
+					"the query owner could not be reached; retry the request")
+				return
+			}
+		}
 		writeError(w, http.StatusNotFound, "query_not_found", "query does not exist or has expired")
 		return
 	}
@@ -359,6 +454,7 @@ func (s *queryServer) cancelQuery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "query_not_active", "query is already complete")
 		return
 	}
+	status.ID = publicID
 	writeJSON(w, http.StatusAccepted, status)
 }
 

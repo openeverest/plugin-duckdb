@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -216,6 +217,134 @@ func TestQueryHandlerReportsAndCancelsActiveQuery(t *testing.T) {
 		handler, http.MethodGet, "/api/v1/queries/cancel-me", "secret", "")
 	if finished.Code != http.StatusOK || !strings.Contains(finished.Body.String(), `"state":"canceled"`) {
 		t.Fatalf("finished status = %d, body = %s", finished.Code, finished.Body.String())
+	}
+}
+
+func TestMultiReplicaCancellationSurvivesOwnerDrainAndRoutesOpaqueQueryID(t *testing.T) {
+	started := make(chan struct{})
+	var serverAURL, serverBURL string
+	newRoutedHandler := func(owner string) http.Handler {
+		t.Helper()
+		handler, err := NewHandler(ServerConfig{
+			Executor: executorFunc(func(ctx context.Context, _ Request) (Result, error) {
+				if owner != "pod-a" {
+					t.Fatalf("query executed on non-owner %q", owner)
+				}
+				close(started)
+				<-ctx.Done()
+				return Result{}, ErrCanceled
+			}),
+			Token:          "secret",
+			Timeout:        5 * time.Second,
+			MaxRows:        10,
+			MaxResultBytes: 1024,
+			MaxConcurrent:  1,
+			Routing: &RoutingConfig{
+				Owner:       owner,
+				PeerService: "endpoint-peers",
+				Port:        8080,
+				Token:       "secret",
+				OwnerURL: func(owner string) string {
+					if owner == "pod-a" {
+						return serverAURL
+					}
+					return serverBURL
+				},
+				PeerURLs: func(context.Context) ([]string, error) {
+					if owner == "pod-a" {
+						return []string{serverBURL}, nil
+					}
+					return []string{serverAURL}, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return handler
+	}
+
+	handlerA := newRoutedHandler("pod-a")
+	handlerB := newRoutedHandler("pod-b")
+	serverA := httptest.NewServer(handlerA)
+	defer serverA.Close()
+	serverB := httptest.NewServer(handlerB)
+	defer serverB.Close()
+	serverAURL, serverBURL = serverA.URL, serverB.URL
+
+	queryDone := make(chan *http.Response, 1)
+	go func() {
+		request, _ := http.NewRequest(
+			http.MethodPost,
+			serverAURL+"/api/v1/query",
+			strings.NewReader(`{"id":"rollout-query","sql":"SELECT sleep(5)"}`),
+		)
+		request.Header.Set("Authorization", "Bearer secret")
+		response, err := serverA.Client().Do(request)
+		if err != nil {
+			t.Errorf("submit query: %v", err)
+			return
+		}
+		queryDone <- response
+	}()
+	<-started
+
+	lifecycle := handlerA.(Lifecycle)
+	lifecycle.Drain()
+	cancelRequest, _ := http.NewRequest(
+		http.MethodDelete,
+		serverBURL+"/api/v1/queries/rollout-query",
+		nil,
+	)
+	cancelRequest.Header.Set("Authorization", "Bearer secret")
+	cancelResponse, err := serverB.Client().Do(cancelRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancelResponse.Body.Close()
+	if cancelResponse.StatusCode != http.StatusAccepted {
+		body, _ := io.ReadAll(cancelResponse.Body)
+		t.Fatalf("relay cancel status = %d, body = %s", cancelResponse.StatusCode, body)
+	}
+
+	response := <-queryDone
+	responseBody, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusConflict ||
+		!strings.Contains(string(responseBody), `"code":"query_canceled"`) {
+		t.Fatalf("owner query status = %d, body = %s", response.StatusCode, responseBody)
+	}
+	var failure struct {
+		QueryID string `json:"queryId"`
+	}
+	if err := json.Unmarshal(responseBody, &failure); err != nil {
+		t.Fatal(err)
+	}
+	if failure.QueryID == "rollout-query" || !strings.HasPrefix(failure.QueryID, "q1_") {
+		t.Fatalf("query ID did not encode opaque ownership: %q", failure.QueryID)
+	}
+	if strings.Contains(failure.QueryID, "pod-a") {
+		t.Fatalf("query ID exposed replica identity: %q", failure.QueryID)
+	}
+
+	statusRequest, _ := http.NewRequest(
+		http.MethodGet,
+		serverBURL+"/api/v1/queries/"+failure.QueryID,
+		nil,
+	)
+	statusRequest.Header.Set("Authorization", "Bearer secret")
+	statusResponse, err := serverB.Client().Do(statusRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer statusResponse.Body.Close()
+	statusBody, _ := io.ReadAll(statusResponse.Body)
+	if statusResponse.StatusCode != http.StatusOK ||
+		!strings.Contains(string(statusBody), `"state":"canceled"`) {
+		t.Fatalf("relay status = %d, body = %s", statusResponse.StatusCode, statusBody)
 	}
 }
 

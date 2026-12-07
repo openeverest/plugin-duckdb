@@ -61,7 +61,13 @@ Successful responses contain ordered column names and JSON rows:
 
 `id` is optional, but clients that need to observe or cancel a running request
 should generate a stable value containing only letters, numbers, hyphens, or
-underscores. The server generates one when omitted.
+underscores. The server generates one when omitted. A scaled runtime returns an
+opaque `queryId` whose ownership token is encrypted with the endpoint's shared
+query credential. Status and cancellation requests carrying that returned ID
+are routed directly to the replica that owns the query record. A caller that
+knows only its submitted logical ID can still inspect or cancel an active query;
+the receiving replica relays the request across the endpoint's private
+headless-Service peers. Replica addresses are never returned to clients.
 
 The server caps request size, wraps row-producing queries in prepared
 statements, applies the CRD row limit plus one-row truncation detection, and
@@ -96,7 +102,9 @@ Authorization: Bearer <token>
 ```
 
 Cancellation is accepted while active. The original POST completes with a
-`query_canceled` error when the endpoint observes the cancellation.
+`query_canceled` error when the endpoint observes the cancellation. During a
+rolling replacement, terminating replicas remain discoverable until their pod
+is removed so cancellation can be relayed before graceful shutdown completes.
 
 Stable statuses are:
 

@@ -34,6 +34,7 @@ const (
 	endpointLabel        = "duckdb.openeverest.io/endpoint"
 	managedByLabel       = "app.kubernetes.io/managed-by"
 	managedByValue       = "plugin-duckdb"
+	peerServiceSuffix    = "-peers"
 )
 
 func (r *EndpointReconciler) reconcileWorkloads(
@@ -126,6 +127,7 @@ func (r *EndpointReconciler) reconcileWorkloads(
 			map[string]string{"duckdb.openeverest.io/connection-revision": runtime.SecretRevision},
 		)
 		deployment.Spec.Template.Spec.ServiceAccountName = endpoint.Spec.PodTemplate.ServiceAccountName
+		deployment.Spec.Template.Spec.Subdomain = peerServiceName(endpoint.Name)
 		deployment.Spec.Template.Spec.TerminationGracePeriodSeconds = int64Ptr(30)
 		deployment.Spec.Template.Spec.NodeSelector = endpoint.Spec.PodTemplate.NodeSelector
 		deployment.Spec.Template.Spec.Tolerations = endpoint.Spec.PodTemplate.Tolerations
@@ -144,6 +146,13 @@ func (r *EndpointReconciler) reconcileWorkloads(
 				"--duckdb-path=/duckdb",
 			},
 			Env: []corev1.EnvVar{
+				{
+					Name: "DUCKDB_POD_NAME",
+					ValueFrom: &corev1.EnvVarSource{
+						FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
+					},
+				},
+				{Name: "DUCKDB_PEER_SERVICE", Value: peerServiceName(endpoint.Name)},
 				{Name: "DUCKDB_VERSION", Value: runtime.Version},
 				{Name: "DUCKDB_TARGET_TYPE", Value: runtime.TargetType},
 				{Name: "DUCKDB_ENDPOINT_NAME", Value: endpoint.Name},
@@ -231,6 +240,27 @@ func (r *EndpointReconciler) reconcileWorkloads(
 	if err != nil {
 		return nil, fmt.Errorf("reconcile endpoint Service %q: %w", name, err)
 	}
+	peerService := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+		Name: peerServiceName(endpoint.Name), Namespace: endpoint.Namespace,
+	}}
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, peerService, func() error {
+		if err := r.claimOwnedObject(endpoint, peerService); err != nil {
+			return err
+		}
+		peerService.Labels = labels
+		peerService.Spec.ClusterIP = corev1.ClusterIPNone
+		peerService.Spec.PublishNotReadyAddresses = true
+		peerService.Spec.Selector = labels
+		peerService.Spec.Ports = []corev1.ServicePort{{
+			Name:       "http",
+			Port:       port,
+			TargetPort: intstr.FromString("http"),
+		}}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reconcile endpoint peer Service %q: %w", peerService.Name, err)
+	}
 	if err := r.reconcilePodMonitor(ctx, endpoint); err != nil {
 		return nil, err
 	}
@@ -291,6 +321,9 @@ func (r *EndpointReconciler) deleteManagedWorkloads(
 			Name: autoscalerName(endpoint.Name), Namespace: endpoint.Namespace,
 		}},
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: endpoint.Namespace}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{
+			Name: peerServiceName(endpoint.Name), Namespace: endpoint.Namespace,
+		}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 			Name:      queryAuthSecretName(endpoint.Name),
 			Namespace: endpoint.Namespace,
@@ -354,6 +387,16 @@ func exposurePort(endpoint *duckdbv1alpha1.DuckDBEndpoint) int32 {
 		return 8080
 	}
 	return endpoint.Spec.Exposure.Port
+}
+
+func peerServiceName(endpointName string) string {
+	name := workloadName(endpointName)
+	if len(name)+len(peerServiceSuffix) <= 63 {
+		return name + peerServiceSuffix
+	}
+	sum := sha256.Sum256([]byte(name))
+	hash := hex.EncodeToString(sum[:])[:8]
+	return name[:63-len(peerServiceSuffix)-1-len(hash)] + "-" + hash + peerServiceSuffix
 }
 
 func desiredReplicas(endpoint *duckdbv1alpha1.DuckDBEndpoint) int32 {

@@ -70,8 +70,17 @@ queries are rejected with `endpoint_draining` and `Retry-After: 1`, while
 already-admitted requests may finish during the grace period. The Deployment
 keeps one replacement surge slot and zero unavailable slots during rolling
 replacement. Read replicas are disposable; query-status records remain
-replica-local and may expire with a replica, while every successful POST
-remains a read-only, retry-safe operation.
+replica-local for bounded retention and routing works while that owner is
+alive. Once a pod is removed, its state is unavailable, while every successful
+POST remains a read-only, retry-safe operation.
+
+Every endpoint also owns a headless peer Service. The runtime encrypts the
+executing replica identity into a returned, opaque query ID using a key derived
+from the endpoint query token. Later status and cancellation operations are
+relayed directly to that owner. Requests containing a caller's original
+logical ID are broadcast only within the private peer Service so an in-flight
+query can be canceled before the POST response exposes its opaque ID. The
+implementation publishes no pod IP or peer DNS name to clients.
 
 ## Observability
 

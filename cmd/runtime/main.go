@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -90,6 +91,17 @@ func main() {
 	if token == "" {
 		log.Fatal("query authentication token is empty")
 	}
+	podName := requiredEnv("DUCKDB_POD_NAME")
+	peerService := requiredEnv("DUCKDB_PEER_SERVICE")
+	_, portText, err := net.SplitHostPort(listenAddress)
+	if err != nil {
+		log.Fatalf("parse query listen address %q: %v", listenAddress, err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port <= 0 {
+		// Runtime listens on address forms used by this controller (":8080").
+		log.Fatalf("derive query peer port from listen address %q: %v", listenAddress, err)
+	}
 
 	runner, err := query.NewRunner(query.RunnerConfig{
 		DuckDBPath:     duckdbPath,
@@ -120,6 +132,12 @@ func main() {
 		MaxConcurrent:     maxConcurrent,
 		MaxConcurrentJobs: maxConcurrentJobs,
 		Metrics:           queryMetrics,
+		Routing: &query.RoutingConfig{
+			Owner:       podName,
+			PeerService: peerService,
+			Port:        port,
+			Token:       token,
+		},
 	})
 	if err != nil {
 		log.Fatalf("configure query handler: %v", err)
@@ -154,6 +172,7 @@ func main() {
 		if lifecycle, ok := queryHandler.(query.Lifecycle); ok {
 			lifecycle.Drain()
 		}
+		time.Sleep(2 * time.Second)
 		shutdownContext, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownContext); err != nil {

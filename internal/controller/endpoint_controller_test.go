@@ -134,6 +134,32 @@ func TestReconcileResolvesValidConnectionContract(t *testing.T) {
 	if len(service.Spec.Ports) != 1 || service.Spec.Ports[0].Port != 8080 {
 		t.Fatalf("service ports = %#v", service.Spec.Ports)
 	}
+	peers := &corev1.Service{}
+	if err := kubeClient.Get(t.Context(), types.NamespacedName{
+		Name: peerServiceName(endpoint.Name), Namespace: endpoint.Namespace,
+	}, peers); err != nil {
+		t.Fatal(err)
+	}
+	if peers.Spec.ClusterIP != corev1.ClusterIPNone ||
+		!peers.Spec.PublishNotReadyAddresses ||
+		peers.Spec.Selector[endpointLabel] != workloadName(endpoint.Name) {
+		t.Fatalf("peer Service routing configuration = %#v", peers.Spec)
+	}
+	foundPodName, foundPeerService := false, false
+	for _, env := range container.Env {
+		switch env.Name {
+		case "DUCKDB_POD_NAME":
+			foundPodName = env.ValueFrom != nil &&
+				env.ValueFrom.FieldRef != nil &&
+				env.ValueFrom.FieldRef.FieldPath == "metadata.name"
+		case "DUCKDB_PEER_SERVICE":
+			foundPeerService = env.Value == peerServiceName(endpoint.Name)
+		}
+	}
+	if !foundPodName || !foundPeerService ||
+		deployment.Spec.Template.Spec.Subdomain != peerServiceName(endpoint.Name) {
+		t.Fatal("runtime pod did not receive deterministic peer routing configuration")
+	}
 }
 
 func TestReconcilePodMonitorScopesDuckDBMetricsToInstance(t *testing.T) {
@@ -431,6 +457,118 @@ func TestReconcileReportsMissingMetricsWithoutDroppingReadCapacity(t *testing.T)
 	}
 	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas < 2 {
 		t.Fatalf("missing metrics removed read capacity: %#v", deployment.Spec.Replicas)
+	}
+}
+
+func TestReconcileReportsUnableToScaleAsFailedScaling(t *testing.T) {
+	endpoint, secret := testObjects()
+	enableAutoscaling(endpoint, 2, 8)
+	reconciler, kubeClient := testReconciler(t, endpoint, secret)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(endpoint)}
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	deployment := &appsv1.Deployment{}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), deployment); err != nil {
+		t.Fatal(err)
+	}
+	deployment.Status.Replicas = 2
+	deployment.Status.ObservedGeneration = deployment.Generation
+	if err := kubeClient.Status().Update(t.Context(), deployment); err != nil {
+		t.Fatal(err)
+	}
+	hpa := &autoscalingv2.HorizontalPodAutoscaler{}
+	if err := kubeClient.Get(t.Context(), types.NamespacedName{
+		Namespace: endpoint.Namespace,
+		Name:      autoscalerName(endpoint.Name),
+	}, hpa); err != nil {
+		t.Fatal(err)
+	}
+	hpa.Status.DesiredReplicas = 2
+	hpa.Status.Conditions = []autoscalingv2.HorizontalPodAutoscalerCondition{
+		{
+			Type:    autoscalingv2.AbleToScale,
+			Status:  corev1.ConditionFalse,
+			Reason:  "FailedUpdateScale",
+			Message: "scale subresource update failed",
+		},
+		{
+			Type:   autoscalingv2.ScalingActive,
+			Status: corev1.ConditionTrue,
+		},
+	}
+	if err := kubeClient.Status().Update(t.Context(), hpa); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kubeClient.Get(t.Context(), request.NamespacedName, updated); err != nil {
+		t.Fatal(err)
+	}
+	condition := meta.FindStatusCondition(updated.Status.Conditions, conditionScalingActive)
+	if condition == nil || condition.Status != metav1.ConditionFalse ||
+		condition.Reason != reasonScalingBlocked {
+		t.Fatalf("unable-to-scale condition = %#v", condition)
+	}
+}
+
+func TestReconcileReportsDeploymentReplicaMismatch(t *testing.T) {
+	endpoint, secret := testObjects()
+	enableAutoscaling(endpoint, 2, 8)
+	reconciler, kubeClient := testReconciler(t, endpoint, secret)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(endpoint)}
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	hpa := &autoscalingv2.HorizontalPodAutoscaler{}
+	if err := kubeClient.Get(t.Context(), types.NamespacedName{
+		Namespace: endpoint.Namespace,
+		Name:      autoscalerName(endpoint.Name),
+	}, hpa); err != nil {
+		t.Fatal(err)
+	}
+	hpa.Status.DesiredReplicas = 2
+	hpa.Status.Conditions = []autoscalingv2.HorizontalPodAutoscalerCondition{{
+		Type:   autoscalingv2.ScalingActive,
+		Status: corev1.ConditionTrue,
+	}}
+	if err := kubeClient.Status().Update(t.Context(), hpa); err != nil {
+		t.Fatal(err)
+	}
+	deployment := &appsv1.Deployment{}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), deployment); err != nil {
+		t.Fatal(err)
+	}
+	deployment.Spec.Replicas = int32Ptr(4)
+	if err := kubeClient.Update(t.Context(), deployment); err != nil {
+		t.Fatal(err)
+	}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), deployment); err != nil {
+		t.Fatal(err)
+	}
+	deployment.Status.Replicas = 2
+	deployment.Status.ReadyReplicas = 2
+	deployment.Status.ObservedGeneration = deployment.Generation
+	if err := kubeClient.Status().Update(t.Context(), deployment); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kubeClient.Get(t.Context(), request.NamespacedName, updated); err != nil {
+		t.Fatal(err)
+	}
+	condition := meta.FindStatusCondition(updated.Status.Conditions, conditionScalingActive)
+	if condition == nil || condition.Status != metav1.ConditionFalse ||
+		condition.Reason != reasonReplicaCountMismatch {
+		t.Fatalf("replica mismatch condition = %#v", condition)
 	}
 }
 

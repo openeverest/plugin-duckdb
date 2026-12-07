@@ -242,6 +242,9 @@ func setAutoscalingStatus(
 		hpaCondition := hpa.Status.Conditions[i]
 		switch hpaCondition.Type {
 		case autoscalingv2.ScalingActive:
+			if condition.Reason == reasonScalingBlocked {
+				continue
+			}
 			if hpaCondition.Status == corev1.ConditionTrue {
 				condition.Status = metav1.ConditionTrue
 				condition.Reason = reasonAutoscalingActive
@@ -257,10 +260,41 @@ func setAutoscalingStatus(
 					condition.Message = "autoscaler cannot evaluate CPU metrics"
 				}
 			}
+		case autoscalingv2.AbleToScale:
+			if hpaCondition.Status == corev1.ConditionFalse {
+				condition.Status = metav1.ConditionFalse
+				condition.Reason = reasonScalingBlocked
+				condition.Message = hpaCondition.Message
+				if condition.Message == "" {
+					condition.Message = "autoscaler cannot change the endpoint Deployment scale"
+				}
+			}
 		case autoscalingv2.ScalingLimited:
 			// A successful autoscaler can still be at a bound; leave ScalingActive
 			// as the primary condition and include the bound in status.
 		}
+	}
+	if condition.Status != metav1.ConditionFalse &&
+		deployment.Spec.Replicas != nil &&
+		deployment.Status.Replicas != *deployment.Spec.Replicas {
+		condition.Status = metav1.ConditionFalse
+		condition.Reason = reasonReplicaCountMismatch
+		condition.Message = fmt.Sprintf(
+			"Deployment has %d actual replicas for a desired target of %d",
+			deployment.Status.Replicas,
+			*deployment.Spec.Replicas,
+		)
+	} else if condition.Status != metav1.ConditionFalse &&
+		deployment.Spec.Replicas != nil &&
+		hpa.Status.DesiredReplicas != 0 &&
+		hpa.Status.DesiredReplicas != *deployment.Spec.Replicas {
+		condition.Status = metav1.ConditionFalse
+		condition.Reason = reasonReplicaCountMismatch
+		condition.Message = fmt.Sprintf(
+			"HPA desires %d replicas but the Deployment scale target is %d",
+			hpa.Status.DesiredReplicas,
+			*deployment.Spec.Replicas,
+		)
 	}
 	return condition, desired
 }

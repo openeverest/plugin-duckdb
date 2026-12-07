@@ -47,6 +47,8 @@ const (
 	reasonAutoscalingPending    = "AutoscalingPending"
 	reasonMetricsUnavailable    = "MetricsUnavailable"
 	reasonAutoscalerUnavailable = "AutoscalerUnavailable"
+	reasonScalingBlocked        = "ScalingBlocked"
+	reasonReplicaCountMismatch  = "ReplicaCountMismatch"
 	connectionSecretIndex       = ".spec.target.connectionSecretRef.name"
 )
 
