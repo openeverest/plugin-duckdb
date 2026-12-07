@@ -24,7 +24,8 @@ const (
 	markerColumn             = "__plugin_duckdb_marker__"
 	runtimeSecretLockdownSQL = "SET allow_persistent_secrets = false;\n" +
 		"SET allow_unredacted_secrets = false;"
-	runtimeFilesystemLockdownSQL = "SET disabled_filesystems = 'LocalFileSystem';"
+	runtimeFilesystemLockdownSQL  = "SET disabled_filesystems = 'LocalFileSystem';"
+	runtimeConnectorExtensionsSQL = "LOAD postgres;\nLOAD httpfs;"
 )
 
 var (
@@ -382,6 +383,7 @@ func (r *Runner) restartLocked() error {
 
 func startupSQL(config RunnerConfig) string {
 	startup := resourceLimitSQL(config.MaxMemoryBytes, config.MaxSpillBytes) +
+		"\n" + runtimeConnectorExtensionsSQL +
 		"\n" + runtimeSecretLockdownSQL
 	if adapterStartup := strings.TrimSpace(config.StartupSQL); adapterStartup != "" {
 		startup += "\n" + ensureStatement(adapterStartup)
@@ -647,7 +649,7 @@ func ensureStatement(script string) string {
 
 func resourceLimitSQL(maxMemoryBytes, maxSpillBytes int64) string {
 	return fmt.Sprintf(
-		"SET extension_directory = '/tmp/duckdb-extensions';\n"+
+		"SET extension_directory = '/opt/duckdb-extensions';\n"+
 			"SET temp_directory = '/tmp/duckdb-temp';\n"+
 			"SET memory_limit = '%dB';\n"+
 			"SET max_temp_directory_size = '%dB';",

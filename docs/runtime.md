@@ -10,6 +10,11 @@ The plugin image embeds DuckDB from the upstream multi-architecture image:
 docker.io/duckdb/duckdb@sha256:6f42e04517e2445b525d105dcfd12ef774c30d29f7e124c72daaf655fcffc0bb
 ```
 
+The image installs the pinned `postgres` and `httpfs` extensions at build
+time. Runtime pods load them from `/opt/duckdb-extensions` before disabling
+the local filesystem; connector execution does not download extensions at
+query time.
+
 The endpoint runtime starts by executing `duckdb --version` and refuses to
 start if that binary does not match the contract-advertised version.
 
@@ -32,13 +37,10 @@ compatibility guarantee.
 
 ## Extensions
 
-Phase 1A does not install extensions at startup. This avoids runtime network
-access, non-reproducible extension selection, and an extension/image mismatch.
-The CRD accepts a future `spec.runtime.extensions` list, but a non-empty list is
-currently rejected with `UnsupportedRuntime`.
-
-DuckLake and other extension-backed adapters will require a later, explicit
-policy for build-time extension packaging and offline installation.
+The supported connector image installs only the pinned `postgres` and `httpfs`
+extensions at build time and has no runtime extension-download path. The CRD
+accepts a future `spec.runtime.extensions` list, but a non-empty list remains
+rejected with `UnsupportedRuntime`.
 
 ## Startup and health
 

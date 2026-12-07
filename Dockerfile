@@ -8,6 +8,9 @@ RUN npm run build
 
 FROM duckdb/duckdb@sha256:6f42e04517e2445b525d105dcfd12ef774c30d29f7e124c72daaf655fcffc0bb AS duckdb
 
+RUN mkdir -p /opt/duckdb-extensions && \
+    /duckdb -c "SET extension_directory = '/opt/duckdb-extensions'; INSTALL postgres; INSTALL httpfs;"
+
 FROM golang:1.27 AS backend
 WORKDIR /src
 COPY go.mod go.sum* ./
