@@ -138,6 +138,12 @@ does not transfer the Lease to another endpoint; an operator replaces or
 deletes the endpoint explicitly. Orphaned or manually altered Leases fail closed
 until an administrator resolves them.
 
+Lease coordination prevents concurrent plugin-managed writers but does not add
+storage durability. A failover to a generic in-memory target starts from that
+target's own durable state; only adapters such as DuckLake carry catalog and
+object data across endpoint replacement. Generic local data must be treated as
+ephemeral unless an adapter explicitly provides durable target storage.
+
 Writer-capable endpoints commit a single prepared SQL statement per transaction.
 Read-only endpoints execute bounded `SELECT` wrappers in read-only transactions
 and roll them back. Externally coordinated and uncoordinated multi-writer modes
