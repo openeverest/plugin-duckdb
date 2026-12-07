@@ -180,8 +180,8 @@ func (r *Runner) restartLocked() error {
 	lines, err := r.runProcess(context.Background(), process, startup)
 	if err == nil {
 		for _, line := range lines {
-			if isDuckDBError(line) {
-				err = errors.New("DuckDB reported a startup error")
+			if category := duckDBErrorCategory(line); category != "" {
+				err = fmt.Errorf("DuckDB reported a startup %s", category)
 				break
 			}
 		}
@@ -458,6 +458,10 @@ func resourceLimitSQL(maxMemoryBytes, maxSpillBytes int64) string {
 }
 
 func isDuckDBError(line string) bool {
+	return duckDBErrorCategory(line) != ""
+}
+
+func duckDBErrorCategory(line string) string {
 	for _, prefix := range []string{
 		"Binder Error:",
 		"Catalog Error:",
@@ -469,8 +473,8 @@ func isDuckDBError(line string) bool {
 		"TransactionContext Error:",
 	} {
 		if strings.HasPrefix(strings.TrimSpace(line), prefix) {
-			return true
+			return strings.TrimSuffix(prefix, ":")
 		}
 	}
-	return false
+	return ""
 }
