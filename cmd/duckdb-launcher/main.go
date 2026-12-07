@@ -80,6 +80,7 @@ func restrictFilesystem(duckDBPath string) error {
 	defer unix.Close(rulesetFD)
 
 	rules := []pathRule{
+		{path: "/", access: unix.LANDLOCK_ACCESS_FS_READ_DIR},
 		{path: duckDBPath, access: executable},
 		{path: "/lib", access: read},
 		{path: "/lib64", access: read},
