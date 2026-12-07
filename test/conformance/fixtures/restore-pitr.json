@@ -1,0 +1,16 @@
+{
+  "apiVersion": "everest.percona.com/v1alpha1",
+  "kind": "Restore",
+  "metadata": {
+    "name": "conformance-pitr",
+    "namespace": "conformance"
+  },
+  "spec": {
+    "dbClusterName": "lakehouse",
+    "backupName": "conformance-backup",
+    "pitr": {
+      "type": "date",
+      "date": "REPLACE_WITH_CAPTURED_RESTORE_POINT"
+    }
+  }
+}

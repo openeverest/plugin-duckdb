@@ -1,5 +1,12 @@
 # DuckDB plugin
 
+Release/user-journey validation is documented in
+[`test/conformance/README.md`](test/conformance/README.md). It includes the
+portable cross-component runner, expected evidence, and failure gates. See the
+[compatibility matrix](docs/conformance-compatibility.md) and
+[release checklist](docs/conformance-release-checklist.md) before signing a
+DuckDB/DuckLake release.
+
 A Kubernetes-native DuckDB compute plugin for managed query endpoints. The
 portable controller and query runtime do not require OpenEverest or DuckLake.
 OpenEverest management and DuckLake target discovery are optional adapters.

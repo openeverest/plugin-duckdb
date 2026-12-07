@@ -1,0 +1,12 @@
+{
+  "apiVersion": "everest.percona.com/v1alpha1",
+  "kind": "Backup",
+  "metadata": {
+    "name": "conformance-backup",
+    "namespace": "conformance"
+  },
+  "spec": {
+    "dbClusterName": "lakehouse",
+    "backupStorageName": "conformance-storage"
+  }
+}

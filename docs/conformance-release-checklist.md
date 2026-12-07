@@ -1,0 +1,53 @@
+# DuckDB/DuckLake release checklist
+
+## Stack and build
+
+- [ ] Record the six lane tips and verify every declared base exists.
+- [ ] Rebase lane branches bottom-up so each PR has one explicit predecessor.
+- [ ] Rebase `feat/duckdb-conformance` on the final integrated plugin tip.
+- [ ] Resolve provider, core, chart, plugin CRD, and UI schema compatibility.
+- [ ] Run Go tests, frontend build, chart lint, generated-artifact verification,
+      and the full integration suite in CI.
+
+## Candidate installation
+
+- [ ] Install OpenEverest and CRDs before the DuckLake provider.
+- [ ] Install provider candidate, then seed catalog/object-store prerequisites.
+- [ ] Install the integrated DuckDB plugin CRDs/chart and wait for both
+      controllers/backends.
+- [ ] Confirm no example fixture names, credentials, registry, or cluster IDs
+      are release-specific.
+
+## Required journeys
+
+- [ ] Create/grant and ordinary Python client query.
+- [ ] Read-only scale, quota rejection, and successful retry.
+- [ ] PostgreSQL import, Parquet import/export, and query cancellation.
+- [ ] Interrupted job runner and committed idempotency proof.
+- [ ] Connection credential rotation and observed worker rollout.
+- [ ] Endpoint runtime upgrade and controller restart.
+- [ ] Provider backup/PITR restore with restored data query.
+- [ ] Inventory freshness and maintenance dry-run/destructive safety.
+
+## Evidence and sign-off
+
+- [ ] `conformance-evidence.json` has `passed: true`.
+- [ ] All 12 named journeys have at least one `checks` entry.
+- [ ] Evidence includes no token, password, URI credential, cloud identifier,
+      or response body containing connection data.
+- [ ] An old release can create/read its original DuckLake and endpoint objects
+      after the candidate upgrade.
+- [ ] Release notes link the compatibility matrix and the command above.
+- [ ] A failure was reproduced by mutating at least one behavior in each new
+      implementation branch's focused unit or integration test.
+
+## Suggested stack shape
+
+1. DuckLake provider/backend lifecycle and recovery.
+2. OpenEverest DuckLake inventory and public operation contracts.
+3. DuckDB client connectivity and endpoint entitlements.
+4. Read scaling and query quota enforcement.
+5. Data movement, import/export, restart, and UI convenience.
+6. This conformance suite, based on the resulting plugin tip.
+
+This is dependency order, not a claim that any branch already exists.

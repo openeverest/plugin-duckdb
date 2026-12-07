@@ -1,0 +1,65 @@
+{
+  "everestURL": "http://127.0.0.1:8080/v1",
+  "pluginURL": "http://127.0.0.1:8081",
+  "cluster": "main",
+  "namespace": "conformance",
+  "instance": "lakehouse",
+  "subject": "analyst@example.test",
+  "instanceManifest": "fixtures/instance.json",
+  "endpointName": "lakehouse-read",
+  "endpointReplicas": 3,
+  "queryTimeout": "30s",
+  "pythonImage": "python:3.14-alpine",
+  "postgresSecret": "source-postgres",
+  "parquetURI": "https://example.invalid/conformance/source.parquet",
+  "exportURI": "s3://conformance-exports/lakehouse/result.parquet",
+  "rotationSecret": "lakehouse-connection",
+  "rotationKey": "storageSecretAccessKey",
+  "rotationValueEnv": "DUCKDB_CONFORMANCE_ROTATED_CREDENTIAL",
+  "upgradeImage": "ghcr.io/openeverest/plugin-duckdb:candidate",
+  "controllerNamespace": "duckdb-system",
+  "controllerSelector": "app.kubernetes.io/name=plugin-duckdb-controller",
+  "backup": {
+    "target": "everest",
+    "method": "POST",
+    "path": "/clusters/main/namespaces/conformance/backups",
+    "bodyFile": "fixtures/backup.json",
+    "wantStatus": [201],
+    "pollPath": "/clusters/main/namespaces/conformance/backups/conformance-backup",
+    "pollUntil": {"status": {"phase": "Completed"}},
+    "wantBody": {"metadata": {"name": "conformance-backup"}}
+  },
+  "restore": {
+    "target": "everest",
+    "method": "POST",
+    "path": "/clusters/main/namespaces/conformance/restores",
+    "bodyFile": "fixtures/restore-pitr.json",
+    "wantStatus": [201],
+    "pollPath": "/clusters/main/namespaces/conformance/restores/conformance-pitr",
+    "pollUntil": {"status": {"phase": "Completed"}},
+    "verifyQuery": "SELECT count(*) AS n FROM main.from_parquet",
+    "expectedRows": [{"n": 2}]
+  },
+  "inventoryPatch": "fixtures/inventory-patch.json",
+  "inventoryWantField": "inventory",
+  "inventoryWantValue": "fresh",
+  "inventoryMetricProbe": {
+    "target": "plugin",
+    "method": "GET",
+    "path": "/metrics",
+    "wantStatus": [200]
+  },
+  "maintenanceDryRun": {
+    "target": "everest",
+    "method": "PATCH",
+    "path": "/clusters/main/namespaces/conformance/instances/lakehouse?dryRun=All",
+    "bodyFile": "fixtures/maintenance.json",
+    "wantStatus": [200]
+  },
+  "maintenanceDestructive": {
+    "target": "everest",
+    "method": "DELETE",
+    "path": "/clusters/main/namespaces/conformance/instances/lakehouse?dryRun=All",
+    "wantStatus": [422, 409]
+  }
+}

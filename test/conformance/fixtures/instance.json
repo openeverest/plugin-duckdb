@@ -1,0 +1,30 @@
+{
+  "apiVersion": "core.openeverest.io/v1alpha1",
+  "kind": "Instance",
+  "metadata": {
+    "name": "lakehouse"
+  },
+  "spec": {
+    "providerRef": {
+      "name": "ducklake"
+    },
+    "version": "1.0.0",
+    "topology": {
+      "type": "default"
+    },
+    "parameters": {
+      "catalog": {
+        "instanceRef": "catalog"
+      },
+      "storage": {
+        "name": "conformance-data"
+      },
+      "retainData": true
+    },
+    "components": {
+      "lakehouse": {
+        "version": "1.5.6"
+      }
+    }
+  }
+}

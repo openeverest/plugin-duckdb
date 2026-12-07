@@ -28,6 +28,12 @@ fmt: ## Format Go code.
 test: ## Run Go tests.
 	go test -race ./...
 
+.PHONY: test-conformance
+test-conformance: ## Run the DuckDB/DuckLake release conformance suite against a configured cluster.
+	@test -n "$(CONFORMANCE_CONFIG)" || (echo "CONFORMANCE_CONFIG is required"; exit 1)
+	go run ./test/conformance -config "$(CONFORMANCE_CONFIG)" \
+		-evidence "$${CONFORMANCE_EVIDENCE:-conformance-evidence.json}"
+
 .PHONY: lint
 lint: ## Run vet, generated frontend type checks, and Helm lint.
 	go vet ./...
