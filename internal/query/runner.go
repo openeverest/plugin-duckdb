@@ -722,7 +722,7 @@ func startupSQL(config RunnerConfig) (string, error) {
 		startup += "\n" + ensureStatement(adapterStartup)
 	}
 	return startup + "\n" + credentialVariableCleanupSQL(config.StartupSQL) + "\n" +
-		runtimeSecretLockdownSQL + "\n" + runtimeFilesystemLockdownSQL, nil
+		runtimeFilesystemLockdownSQL, nil
 }
 
 var startupTextFile = regexp.MustCompile(`(?i)read_text\s*\(\s*'([^']*)'\s*\)`)
