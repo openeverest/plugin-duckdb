@@ -382,7 +382,7 @@ func TestIncrementalStatementUsesAtomicWatermarkCheckpoint(t *testing.T) {
 		"CREATE OR REPLACE TEMP TABLE __plugin_duckdb_import_batch AS SELECT",
 		`INSERT INTO "lake"."events" SELECT * FROM __plugin_duckdb_import_batch`,
 		"FROM __plugin_duckdb_import_batch ORDER BY \"updated_at\" DESC, \"id\" DESC",
-		"ON CONFLICT (checkpoint_key) DO UPDATE",
+		"DELETE FROM lake.__plugin_duckdb_import_checkpoints",
 		"UPDATE lake.__plugin_duckdb_job_checkpoints",
 		"COMMIT;",
 		"rowsAffected",
@@ -390,6 +390,9 @@ func TestIncrementalStatementUsesAtomicWatermarkCheckpoint(t *testing.T) {
 		if !strings.Contains(script, required) {
 			t.Fatalf("incremental script missing %q: %q", required, script)
 		}
+	}
+	if strings.Contains(script, "PRIMARY KEY") || strings.Contains(script, "ON CONFLICT") {
+		t.Fatalf("incremental checkpoint uses DuckLake-unsupported constraints: %q", script)
 	}
 }
 

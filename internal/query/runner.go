@@ -438,7 +438,7 @@ func statementScript(
 	if incremental != nil {
 		statements = append(statements,
 			"CREATE TABLE IF NOT EXISTS "+incrementalTable(targetType)+
-				" (checkpoint_key VARCHAR PRIMARY KEY, watermark VARCHAR NOT NULL, "+
+				" (checkpoint_key VARCHAR, watermark VARCHAR NOT NULL, "+
 				"tie_breaker VARCHAR NOT NULL, updated_at TIMESTAMPTZ);",
 			"CREATE OR REPLACE TEMP TABLE __plugin_duckdb_import_watermark AS "+
 				"SELECT watermark, tie_breaker FROM "+incrementalTable(targetType)+
@@ -465,13 +465,13 @@ func statementScript(
 			"INSERT INTO "+destination+" SELECT * FROM __plugin_duckdb_import_batch;",
 		)
 		statements = append(statements,
+			"DELETE FROM "+incrementalTable(targetType)+
+				" WHERE checkpoint_key = "+sqlStringLiteral(incremental.CheckpointKey)+";",
 			"INSERT INTO "+incrementalTable(targetType)+
 				" (checkpoint_key, watermark, tie_breaker, updated_at) "+
 				"SELECT "+sqlStringLiteral(incremental.CheckpointKey)+
 				", CAST("+column+" AS VARCHAR), CAST("+tie+" AS VARCHAR), now() "+
-				"FROM __plugin_duckdb_import_batch ORDER BY "+column+" DESC, "+tie+" DESC LIMIT 1 "+
-				"ON CONFLICT (checkpoint_key) DO UPDATE SET watermark = EXCLUDED.watermark, "+
-				"tie_breaker = EXCLUDED.tie_breaker, updated_at = now();",
+				"FROM __plugin_duckdb_import_batch ORDER BY "+column+" DESC, "+tie+" DESC LIMIT 1;",
 		)
 	} else {
 		statements = append(statements, ensureStatement(sql))
