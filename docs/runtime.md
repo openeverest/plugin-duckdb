@@ -10,7 +10,7 @@ The plugin image embeds DuckDB from the upstream multi-architecture image:
 docker.io/duckdb/duckdb@sha256:6f42e04517e2445b525d105dcfd12ef774c30d29f7e124c72daaf655fcffc0bb
 ```
 
-The image installs the pinned `postgres` and `httpfs` extensions at build
+The image installs the pinned `postgres`, `httpfs`, and `ducklake` extensions at build
 time. Runtime pods load them from their non-root home before restricting local
 paths and disabling extension autoinstall; connector execution does not
 download extensions at query time.
@@ -38,7 +38,7 @@ compatibility guarantee.
 
 ## Extensions
 
-The supported connector image installs only the pinned `postgres` and `httpfs`
+The supported connector image installs the pinned `postgres`, `httpfs`, and `ducklake`
 extensions at build time and has no runtime extension-download path. The CRD
 accepts a future `spec.runtime.extensions` list, but a non-empty list remains
 rejected with `UnsupportedRuntime`.

@@ -10,7 +10,7 @@ FROM duckdb/duckdb@sha256:6f42e04517e2445b525d105dcfd12ef774c30d29f7e124c72daaf6
 
 FROM frontend AS duckdb-extensions
 COPY --from=duckdb /duckdb /duckdb
-RUN /duckdb -c "INSTALL postgres; INSTALL httpfs;" && \
+RUN /duckdb -c "INSTALL postgres; INSTALL httpfs; INSTALL ducklake;" && \
     extension_root="$(find / -type d -path '*/.duckdb/extensions' -print -quit)" && \
     test -n "$extension_root" && \
     mkdir /duckdb-extensions && \
