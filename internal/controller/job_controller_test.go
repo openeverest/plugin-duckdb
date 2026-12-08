@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	eventsv1 "k8s.io/api/events/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -158,6 +159,31 @@ func TestJobReconcilerRejectsReadOnlyEndpoint(t *testing.T) {
 	if updated.Status.Phase != duckdbv1alpha1.DuckDBJobFailed ||
 		!strings.Contains(updated.Status.Message, "ReadWrite") {
 		t.Fatalf("job status = %#v", updated.Status)
+	}
+}
+
+func TestJobReconcilerWaitsForReadyEndpoint(t *testing.T) {
+	job, endpoint := testJobObjects()
+	endpoint.Status.Conditions = nil
+	reconciler, kube := testJobReconciler(t, job, endpoint)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)}
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := &duckdbv1alpha1.DuckDBJob{}
+	if err := kube.Get(t.Context(), request.NamespacedName, updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status.Phase != duckdbv1alpha1.DuckDBJobPending ||
+		updated.Status.Message != "waiting for endpoint to become ready" {
+		t.Fatalf("job status = %#v", updated.Status)
+	}
+	run := &batchv1.Job{}
+	if err := kube.Get(t.Context(), types.NamespacedName{
+		Namespace: job.Namespace, Name: oneShotJobName(job),
+	}, run); !apierrors.IsNotFound(err) {
+		t.Fatalf("run was created before endpoint readiness: %v", err)
 	}
 }
 
@@ -430,6 +456,9 @@ func testJobObjects() (*duckdbv1alpha1.DuckDBJob, *duckdbv1alpha1.DuckDBEndpoint
 		Status: duckdbv1alpha1.DuckDBEndpointStatus{
 			Endpoint:       "lake-writer-duckdb.data.svc:8080",
 			QuerySecretRef: &corev1.LocalObjectReference{Name: "lake-writer-auth"},
+			Conditions: []metav1.Condition{{
+				Type: conditionReady, Status: metav1.ConditionTrue,
+			}},
 		},
 	}
 	return job, endpoint

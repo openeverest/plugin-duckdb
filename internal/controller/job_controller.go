@@ -103,8 +103,9 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		}
 		return ctrl.Result{}, err
 	}
-	if endpoint.Status.Endpoint == "" || endpoint.Status.QuerySecretRef == nil {
-		return r.jobFailure(ctx, original, job, "endpoint is not ready")
+	if endpoint.Status.Endpoint == "" || endpoint.Status.QuerySecretRef == nil ||
+		!meta.IsStatusConditionTrue(endpoint.Status.Conditions, conditionReady) {
+		return r.jobEndpointPending(ctx, original, job)
 	}
 	if endpoint.Spec.AccessMode != duckdbv1alpha1.AccessModeReadWrite {
 		return r.jobFailure(ctx, original, job, "jobs require a ReadWrite endpoint")
@@ -297,11 +298,30 @@ func (r *JobReconciler) jobQuotaBlocked(
 	if err := r.Status().Patch(ctx, job, client.MergeFrom(original)); err != nil {
 		return ctrl.Result{}, err
 	}
+
 	if r.Recorder != nil && original.Status.Message != job.Status.Message {
 		r.Recorder.Event(job, corev1.EventTypeWarning, reasonJobQuotaExceeded, job.Status.Message)
 	}
 	if original.Status.Message != job.Status.Message {
 		duckDBJobQuotaRejections.Inc()
+	}
+	return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+}
+
+func (r *JobReconciler) jobEndpointPending(
+	ctx context.Context,
+	original, job *duckdbv1alpha1.DuckDBJob,
+) (ctrl.Result, error) {
+	job.Status.ObservedGeneration = job.Generation
+	job.Status.Phase = duckdbv1alpha1.DuckDBJobPending
+	job.Status.Message = "waiting for endpoint to become ready"
+	meta.SetStatusCondition(&job.Status.Conditions, metav1.Condition{
+		Type: jobConditionReady, Status: metav1.ConditionFalse,
+		ObservedGeneration: job.Generation, Reason: string(job.Status.Phase),
+		Message: job.Status.Message,
+	})
+	if err := r.Status().Patch(ctx, job, client.MergeFrom(original)); err != nil {
+		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 }
