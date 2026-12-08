@@ -15610,31 +15610,37 @@ function W1(e) {
 	return t.$duckdbType === "number" && typeof t.value == "string" && /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(t.value);
 }
 function G1(e) {
-	return `"${e.replaceAll("\"", "\"\"")}"`;
+	if (typeof e == "number") return Number.isFinite(e) ? e : void 0;
+	if (!W1(e)) return;
+	let t = Number(e.value);
+	return Number.isFinite(t) && Math.abs(t) <= 2 ** 53 - 1 ? t : void 0;
 }
 function K1(e) {
-	return W1(e) ? G1(e.value) : G1(e === void 0 ? "null" : JSON.stringify(e));
+	return `"${e.replaceAll("\"", "\"\"")}"`;
 }
 function q1(e) {
-	return [e.columns.map(G1).join(","), ...e.rows.map((t) => e.columns.map((e) => K1(t[e])).join(","))].join("\r\n");
+	return W1(e) ? K1(e.value) : K1(e === void 0 ? "null" : JSON.stringify(e));
 }
-function J1(e, t = 0) {
+function J1(e) {
+	return [e.columns.map(K1).join(","), ...e.rows.map((t) => e.columns.map((e) => q1(t[e])).join(","))].join("\r\n");
+}
+function Y1(e, t = 0) {
 	let n = "  ".repeat(t), r = "  ".repeat(t + 1);
 	if (W1(e)) return e.value;
 	if (typeof e != "object" || !e) return JSON.stringify(e);
-	if (Array.isArray(e)) return e.length === 0 ? "[]" : `[\n${e.map((e) => `${r}${J1(e, t + 1)}`).join(",\n")}\n${n}]`;
+	if (Array.isArray(e)) return e.length === 0 ? "[]" : `[\n${e.map((e) => `${r}${Y1(e, t + 1)}`).join(",\n")}\n${n}]`;
 	let i = Object.entries(e).filter(([, e]) => e !== void 0);
-	return i.length === 0 ? "{}" : `{\n${i.map(([e, n]) => `${r}${JSON.stringify(e)}: ${J1(n, t + 1)}`).join(",\n")}\n${n}}`;
+	return i.length === 0 ? "{}" : `{\n${i.map(([e, n]) => `${r}${JSON.stringify(e)}: ${Y1(n, t + 1)}`).join(",\n")}\n${n}}`;
 }
-function Y1(e) {
-	return J1({
+function X1(e) {
+	return Y1({
 		columns: e.columns,
 		rows: e.rows,
 		rowCount: e.rowCount,
 		truncated: e.truncated
 	});
 }
-function X1(e) {
+function Z1(e) {
 	let t = "", n = 0;
 	for (; n < e.length;) {
 		if (e.startsWith("--", n)) {
@@ -15673,36 +15679,36 @@ function X1(e) {
 	}
 	return t.replace(/\s+$/g, "");
 }
-function Z1(e) {
-	return new TextEncoder().encode(J1(e.rows)).length;
-}
 function Q1(e) {
+	return new TextEncoder().encode(Y1(e.rows)).length;
+}
+function $1(e) {
 	let t = e.target?.capabilities ?? e.capabilities ?? [];
 	return e.adapter === "ducklake" && e.target?.type === "ducklake" && t.includes("read");
 }
-function $1(e) {
+function e0(e) {
 	return e === "snapshots" ? "SELECT snapshot_id, schema_version, changes\nFROM ducklake_snapshots('lake')\nORDER BY snapshot_id DESC\nLIMIT 100" : "SELECT table_name, file_count, file_size_bytes\nFROM ducklake_table_info('lake')\nORDER BY table_name\nLIMIT 100";
 }
 // src/result-explorer.tsx
-function e0(e) {
+function t0(e) {
 	return e == null ? "NULL" : W1(e) ? e.value : typeof e == "object" ? JSON.stringify(e) : String(e);
 }
-function t0(e, t) {
+function n0(e, t) {
 	return e == null ? t == null : t == null ? !1 : typeof e == "object" || typeof t == "object" ? W1(e) && W1(t) ? e.value === t.value : JSON.stringify(e) === JSON.stringify(t) : e === t;
 }
-function n0(e, t) {
-	return e == null ? 1 : t == null ? -1 : typeof e == "number" && typeof t == "number" ? e - t : e0(e).localeCompare(e0(t), void 0, {
+function r0(e, t) {
+	return e == null ? 1 : t == null ? -1 : typeof e == "number" && typeof t == "number" ? e - t : t0(e).localeCompare(t0(t), void 0, {
 		numeric: !0,
 		sensitivity: "base"
 	});
 }
-function r0({ result: e, sampleFilter: t, clearSampleFilter: n }) {
+function i0({ result: e, sampleFilter: t, clearSampleFilter: n }) {
 	let [r, i] = u(""), [a, o] = u(), s = l(() => {
 		let n = e.rows;
-		t && (n = n.filter((e) => t0(e[t.column], t.value)));
+		t && (n = n.filter((e) => n0(e[t.column], t.value)));
 		let i = r.trim().toLocaleLowerCase();
-		return i && (n = n.filter((t) => e.columns.some((e) => e0(t[e]).toLocaleLowerCase().includes(i)))), a && (n = [...n].sort((e, t) => {
-			let n = n0(e[a.column], t[a.column]);
+		return i && (n = n.filter((t) => e.columns.some((e) => t0(t[e]).toLocaleLowerCase().includes(i)))), a && (n = [...n].sort((e, t) => {
+			let n = r0(e[a.column], t[a.column]);
 			return a.direction === "asc" ? n : -n;
 		})), n;
 	}, [
@@ -15771,7 +15777,7 @@ function r0({ result: e, sampleFilter: t, clearSampleFilter: n }) {
 							whiteSpace: "pre-wrap",
 							wordBreak: "break-word"
 						},
-						children: e0(t[e])
+						children: t0(t[e])
 					})
 				}, e)) }, n)), s.length === 0 && /* @__PURE__ */ f(g_, { children: /* @__PURE__ */ f(Qg, {
 					colSpan: Math.max(e.columns.length, 1),
@@ -15801,9 +15807,12 @@ function r0({ result: e, sampleFilter: t, clearSampleFilter: n }) {
 		})
 	] });
 }
-function i0(e, t) {
+function a0(e, t) {
 	return e.columns.map((n) => {
-		let r = e.rows.map((e) => e[n]), i = r.filter((e) => e != null), a = i.map(e0), o = i.filter((e) => typeof e == "number" && Number.isFinite(e)), s = o.reduce((e, t) => ({
+		let r = e.rows.map((e) => e[n]), i = r.filter((e) => e != null), a = i.map(t0), o = i.flatMap((e) => {
+			let t = G1(e);
+			return t === void 0 ? [] : [t];
+		}), s = o.reduce((e, t) => ({
 			min: e ? Math.min(e.min, t) : t,
 			max: e ? Math.max(e.max, t) : t
 		}), void 0), c = a.reduce((e, t) => ({
@@ -15823,10 +15832,10 @@ function i0(e, t) {
 		};
 	});
 }
-function a0(e) {
+function o0(e) {
 	let t = /* @__PURE__ */ new Map();
 	for (let n of e.values) {
-		let e = e0(n), r = t.get(e);
+		let e = t0(n), r = t.get(e);
 		t.set(e, {
 			count: (r?.count ?? 0) + 1,
 			value: n
@@ -15838,7 +15847,7 @@ function a0(e) {
 		filterable: !0
 	}));
 }
-function o0(e) {
+function s0(e) {
 	if (e.numericValues.length === 0 || e.numericValues.length < 2 || new Set(e.numericValues).size <= 8) return;
 	let t = e.numericValues.reduce((e, t) => Math.min(e, t)), n = e.numericValues.reduce((e, t) => Math.max(e, t));
 	if (t === n) return;
@@ -15853,8 +15862,8 @@ function o0(e) {
 	}
 	return a;
 }
-function s0({ profile: e, onSampleFilter: t }) {
-	let n = o0(e), r = n ?? a0(e), i = Math.max(...r.map((e) => e.count), 1);
+function c0({ profile: e, onSampleFilter: t }) {
+	let n = s0(e), r = n ?? o0(e), i = Math.max(...r.map((e) => e.count), 1);
 	return /* @__PURE__ */ p(xg, {
 		spacing: 1.25,
 		children: [/* @__PURE__ */ p(xg, {
@@ -15903,29 +15912,26 @@ function s0({ profile: e, onSampleFilter: t }) {
 		}) }, n.label))]
 	});
 }
-function c0(e, t) {
-	let n = t === "csv" ? q1(e) : Y1(e), r = new Blob([n], { type: t === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8" }), i = URL.createObjectURL(r), a = document.createElement("a"), o = e.queryId.replace(/[^A-Za-z0-9_-]/g, "-") || "duckdb-result";
+function l0(e, t) {
+	let n = t === "csv" ? J1(e) : X1(e), r = new Blob([n], { type: t === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8" }), i = URL.createObjectURL(r), a = document.createElement("a"), o = e.queryId.replace(/[^A-Za-z0-9_-]/g, "-") || "duckdb-result";
 	a.href = i, a.download = `${o}.${t}`, document.body.append(a), a.click(), a.remove(), URL.revokeObjectURL(i);
 }
-function l0({ result: e }) {
+function u0({ result: e }) {
 	return /* @__PURE__ */ p(xg, {
 		direction: "row",
 		spacing: 1,
 		children: [/* @__PURE__ */ f(hf, {
 			size: "small",
 			startIcon: /* @__PURE__ */ f(B1, {}),
-			onClick: () => c0(e, "csv"),
+			onClick: () => l0(e, "csv"),
 			children: "CSV"
 		}), /* @__PURE__ */ f(hf, {
 			size: "small",
 			startIcon: /* @__PURE__ */ f(B1, {}),
-			onClick: () => c0(e, "json"),
+			onClick: () => l0(e, "json"),
 			children: "JSON"
 		})]
 	});
-}
-function u0(e) {
-	return typeof e == "number" && Number.isFinite(e);
 }
 function d0({ title: e, points: t, bars: n }) {
 	if (n) {
@@ -16035,7 +16041,7 @@ function d0({ title: e, points: t, bars: n }) {
 	})] });
 }
 function f0({ result: e, columns: t }) {
-	let n = l(() => i0(e, t), [e, t]), r = n.filter((e) => e.numericValues.length > 0), [i, a] = u(r.length >= 2 ? "line" : "bar"), [o, s] = u(r[0]?.name ?? n[0]?.name ?? ""), [d, m] = u(r[1]?.name ?? r[0]?.name ?? ""), h = n.find((e) => e.name === o), g = [
+	let n = l(() => a0(e, t), [e, t]), r = n.filter((e) => e.numericValues.length > 0), [i, a] = u(r.length >= 2 ? "line" : "bar"), [o, s] = u(r[0]?.name ?? n[0]?.name ?? ""), [d, m] = u(r[1]?.name ?? r[0]?.name ?? ""), h = n.find((e) => e.name === o), g = [
 		"bar",
 		...h?.numericValues.length ? ["histogram"] : [],
 		...r.length >= 2 ? ["line", "scatter"] : []
@@ -16052,7 +16058,7 @@ function f0({ result: e, columns: t }) {
 	}, [g, i]);
 	let _;
 	if (i === "bar" || i === "histogram") {
-		let e = (i === "histogram" && h ? o0(h) : void 0) ?? (h ? a0(h) : []);
+		let e = (i === "histogram" && h ? s0(h) : void 0) ?? (h ? o0(h) : []);
 		_ = /* @__PURE__ */ f(d0, {
 			title: `${i === "histogram" ? "Histogram" : "Bar"} of ${o}`,
 			bars: e.slice(0, 10).map((e) => ({
@@ -16062,8 +16068,8 @@ function f0({ result: e, columns: t }) {
 		});
 	} else {
 		let t = e.rows.flatMap((e, t) => {
-			let n = e[o], r = e[d];
-			return u0(n) && u0(r) ? [{
+			let n = G1(e[o]), r = G1(e[d]);
+			return n !== void 0 && r !== void 0 ? [{
 				label: `Row ${t + 1}`,
 				x: n,
 				y: r
@@ -16145,7 +16151,7 @@ function f0({ result: e, columns: t }) {
 	});
 }
 function p0({ result: e, columns: t, sampleFilter: n, onSampleFilter: r, clearSampleFilter: i, canGenerateFilter: a }) {
-	let o = l(() => i0(e, t), [e, t]), [s, d] = u(o[0]?.name);
+	let o = l(() => a0(e, t), [e, t]), [s, d] = u(o[0]?.name);
 	c(() => {
 		o.some((e) => e.name === s) || d(o[0]?.name);
 	}, [o, s]);
@@ -16288,7 +16294,7 @@ function p0({ result: e, columns: t, sampleFilter: n, onSampleFilter: r, clearSa
 						},
 						flexShrink: 0
 					},
-					children: /* @__PURE__ */ f(wf, { children: /* @__PURE__ */ f(s0, {
+					children: /* @__PURE__ */ f(wf, { children: /* @__PURE__ */ f(c0, {
 						profile: m,
 						onSampleFilter: r
 					}) })
@@ -16302,7 +16308,7 @@ var m0 = [
 		id: "data",
 		label: "Data",
 		icon: /* @__PURE__ */ f(U1, {}),
-		render: (e) => /* @__PURE__ */ f(r0, { ...e })
+		render: (e) => /* @__PURE__ */ f(i0, { ...e })
 	},
 	{
 		id: "profile",
@@ -16334,7 +16340,7 @@ function h0({ result: e, columns: t, activeView: n, onViewChange: r, onGenerateF
 				" rows returned by the endpoint are available for search, profiling, visualization, or export; it is not the full result set."
 			]
 		}),
-		!e.truncated && (e.rowCount >= 500 || Z1(e) >= 1e6) && /* @__PURE__ */ f(Hc, {
+		!e.truncated && (e.rowCount >= 500 || Q1(e) >= 1e6) && /* @__PURE__ */ f(Hc, {
 			severity: "info",
 			sx: {
 				m: 2,
@@ -16369,7 +16375,7 @@ function h0({ result: e, columns: t, activeView: n, onViewChange: r, onGenerateF
 					iconPosition: "start",
 					label: e.label
 				}, e.id))
-			}), /* @__PURE__ */ f(l0, { result: e })]
+			}), /* @__PURE__ */ f(u0, { result: e })]
 		}),
 		l.render({
 			result: e,
@@ -16379,7 +16385,7 @@ function h0({ result: e, columns: t, activeView: n, onViewChange: r, onGenerateF
 				s({
 					column: e,
 					value: t,
-					label: e0(t)
+					label: t0(t)
 				}), i?.(e, t);
 			},
 			clearSampleFilter: () => s(void 0),
@@ -16393,12 +16399,12 @@ function _0(e) {
 	return `${e.catalog}.${e.schema}.${e.name}`;
 }
 function v0({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) {
-	let [r, i] = u([]), [a, s] = u([]), [d, m] = u(e ?? ""), [h, g] = u(""), [_, v] = u([]), [y, b] = u([]), [x, S] = u(), [C, w] = u([]), [T, E] = u(g0), [D, O] = u(), [k, A] = u(""), [j, M] = u(!1), [N, P] = u(!1), [F, I] = u(!1), [ee, L] = u(""), [R, te] = u(!1), [z, ne] = u("data"), [B, re] = u(!1), [ie, ae] = u([]), [V, oe] = u(), H = l(() => a.find((e) => h1(e) === h), [a, h]), se = l(() => r.find((e) => m1(e) === d), [r, d]), ce = l(() => a.filter((e) => e.k8sCluster === se?.k8sCluster && e.namespace === se?.namespace && e.instance === se?.name), [a, se]), le = l(() => ce.find((e) => e.accessMode === "ReadWrite"), [ce]), ue = l(() => !!(se?.grantedRoles?.some((e) => e === "readWrite" || e === "admin") || ce.some((e) => e.grantedRoles?.some((e) => e === "readWrite" || e === "admin"))), [se, ce]), U = l(() => V ? y.find((e) => e.name === V.job.name) ?? V.job : void 0, [y, V]), de = !!(H && Q1(H)), W = (e, t, n) => {
+	let [r, i] = u([]), [a, s] = u([]), [d, m] = u(e ?? ""), [h, g] = u(""), [_, v] = u([]), [y, b] = u([]), [x, S] = u(), [C, w] = u([]), [T, E] = u(g0), [D, O] = u(), [k, A] = u(""), [j, M] = u(!1), [N, P] = u(!1), [F, I] = u(!1), [ee, L] = u(""), [R, te] = u(!1), [z, ne] = u("data"), [B, re] = u(!1), [ie, ae] = u([]), [V, oe] = u(), H = l(() => a.find((e) => h1(e) === h), [a, h]), se = l(() => r.find((e) => m1(e) === d), [r, d]), ce = l(() => a.filter((e) => e.k8sCluster === se?.k8sCluster && e.namespace === se?.namespace && e.instance === se?.name), [a, se]), le = l(() => ce.find((e) => e.accessMode === "ReadWrite"), [ce]), ue = l(() => !!(se?.grantedRoles?.some((e) => e === "readWrite" || e === "admin") || ce.some((e) => e.grantedRoles?.some((e) => e === "readWrite" || e === "admin"))), [se, ce]), U = l(() => V ? y.find((e) => e.name === V.job.name) ?? V.job : void 0, [y, V]), de = !!(H && $1(H)), W = (e, t, n) => {
 		B && ae((r) => [{
 			id: e,
 			at: (/* @__PURE__ */ new Date()).toLocaleTimeString(),
 			status: t,
-			sql: X1(T),
+			sql: Z1(T),
 			rowCount: n
 		}, ...r].slice(0, 12));
 	}, G = o(async () => {
@@ -16474,7 +16480,7 @@ function v0({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 		}
 	}, he = async (e) => {
 		if (!H || !de) return;
-		let t = crypto.randomUUID(), n = $1(e);
+		let t = crypto.randomUUID(), n = e0(e);
 		L(t), I(!0), A(""), E(n);
 		try {
 			let r = await E1(H, e, t);

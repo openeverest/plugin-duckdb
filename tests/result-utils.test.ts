@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   canExploreDuckLakeHistory,
   duckLakeExplorerSQL,
+  finiteNumericValue,
   redactSQL,
   resultToCSV,
   resultToJSON,
@@ -69,6 +70,22 @@ test("exports exact BIGINT, HUGEINT, and decimal wire values losslessly", () => 
   }
   assert.ok(!json.includes("$duckdbType"));
   assert.ok(!json.includes("9007199254740992"));
+});
+
+test("converts finite exact numbers for profiling and charting", () => {
+  assert.equal(
+    finiteNumericValue({ $duckdbType: "number", value: "99.25" }),
+    99.25,
+  );
+  assert.equal(finiteNumericValue(42), 42);
+  assert.equal(
+    finiteNumericValue({
+      $duckdbType: "number",
+      value: "170141183460469231731687303715884105727",
+    }),
+    undefined,
+  );
+  assert.equal(finiteNumericValue("42"), undefined);
 });
 
 test("redacts SQL literals and comments", () => {

@@ -32,6 +32,7 @@ import {
 } from "@mui/material";
 import type { ColumnRef, QueryResult } from "./api";
 import {
+  finiteNumericValue,
   isExactDuckDBNumber,
   resultEncodedBytes,
   resultToCSV,
@@ -226,9 +227,10 @@ function profileResult(result: QueryResult, schema?: ColumnRef[]): ColumnProfile
     const allValues = result.rows.map((row) => row[name]);
     const values = allValues.filter((value) => value !== null && value !== undefined);
     const strings = values.map(displayCell);
-    const numericValues = values.filter(
-      (value): value is number => typeof value === "number" && Number.isFinite(value),
-    );
+    const numericValues = values.flatMap((value) => {
+      const numeric = finiteNumericValue(value);
+      return numeric === undefined ? [] : [numeric];
+    });
     const numericRange = numericValues.reduce<{ min: number; max: number } | undefined>(
       (range, value) => ({
         min: range ? Math.min(range.min, value) : value,
@@ -393,10 +395,6 @@ interface ChartPoint {
   y: number;
 }
 
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
 function Plot({
   title,
   points,
@@ -533,9 +531,9 @@ function ResultVisualizations({ result, columns }: ResultExplorerContext) {
     );
   } else {
     const points = result.rows.flatMap((row, index) => {
-      const x = row[xColumn];
-      const y = row[yColumn];
-      return isFiniteNumber(x) && isFiniteNumber(y)
+      const x = finiteNumericValue(row[xColumn]);
+      const y = finiteNumericValue(row[yColumn]);
+      return x !== undefined && y !== undefined
         ? [{ label: `Row ${index + 1}`, x, y }]
         : [];
     });

@@ -32,11 +32,13 @@ spec:
       namespace: {{ .Release.Namespace }}
       name: {{ include "plugin-duckdb.fullname" . }}-backend
       port: {{ .Values.openeverest.service.port }}
-  permissions:
-    - verb: read
-      resource: namespaces
-    - verb: read
-      resource: instances
-    - verb: read-connection
-      resource: instances
+  access:
+    delegated:
+      permissions:
+        - verb: read
+          resource: namespaces
+        - verb: read
+          resource: instances
+        - verb: read-connection
+          resource: instances
 {{- end }}

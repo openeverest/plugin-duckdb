@@ -2,25 +2,111 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*.*.*"]
 
 permissions:
   contents: read
-  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: openeverest/plugin-duckdb
+  CHART_DIR: charts/plugin-duckdb
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      packages: write
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Resolve version
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9][a-zA-Z0-9.-]*)?$'; then
+            echo "Tag '${TAG}' is not a valid version. Use vX.Y.Z or vX.Y.Z-<suffix>."
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
       - uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
         with:
-          registry: ghcr.io
+          registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+
+      - name: Build and push image
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          platforms: linux/amd64,linux/arm64
           push: true
-          tags: ghcr.io/openeverest/plugin-duckdb:${{ github.ref_name }}
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}
+
+      - uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2 # v5.0.0
+
+      - name: Stamp and package chart
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          sed -i "s/^version:.*/version: ${VERSION}/" "$CHART_DIR/Chart.yaml"
+          sed -i "s/^appVersion:.*/appVersion: ${VERSION}/" "$CHART_DIR/Chart.yaml"
+          mkdir -p release-artifacts
+          helm package "$CHART_DIR" --destination release-artifacts/
+
+      - name: Generate install notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          cat > release-artifacts/notes.md <<EOF
+          ## plugin-duckdb v${VERSION}
+
+          ### Image
+
+          \`\`\`
+          ${REGISTRY}/${IMAGE_NAME}:${VERSION}
+          \`\`\`
+
+          Image digest: \`${DIGEST}\`
+
+          Platforms: \`linux/amd64\`, \`linux/arm64\`
+
+          ### Install with Helm
+
+          \`\`\`bash
+          helm install plugin-duckdb \\
+            oci://${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/charts/plugin-duckdb \\
+            --version ${VERSION} \\
+            -n everest-system
+          \`\`\`
+          EOF
+
+      - name: Push Helm chart
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login \
+            "$REGISTRY" --username "${{ github.actor }}" --password-stdin
+          helm push release-artifacts/plugin-duckdb-"$VERSION".tgz \
+            "oci://$REGISTRY/$GITHUB_REPOSITORY_OWNER/charts"
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@c95fe1489396fe8a9eb87c0abf8aa5b2ef267fda # v2.2.1
+        with:
+          name: "v${{ steps.version.outputs.version }}"
+          tag_name: ${{ github.ref_name }}
+          body_path: release-artifacts/notes.md
+          append_body: true
+          generate_release_notes: true
+          prerelease: ${{ contains(steps.version.outputs.version, '-') }}
+          files: release-artifacts/plugin-duckdb-*.tgz
+          fail_on_unmatched_files: true
