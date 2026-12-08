@@ -350,9 +350,11 @@ func (l *Lease) Release(ctx context.Context) error {
 			object := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{
 				Namespace: leased.namespace, Name: leased.name,
 			}}
-			err := l.manager.client.Delete(ctx, object, &client.DeleteOptions{
-				Preconditions: &metav1.Preconditions{UID: &uid},
-			})
+			options := &client.DeleteOptions{}
+			if uid != "" {
+				options.Preconditions = &metav1.Preconditions{UID: &uid}
+			}
+			err := l.manager.client.Delete(ctx, object, options)
 			if err != nil && !apierrors.IsNotFound(err) && first == nil {
 				first = err
 			}

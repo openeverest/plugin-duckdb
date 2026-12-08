@@ -95,8 +95,10 @@ func TestJobReconcilerDoesNotMutateTerminalRunAndReleasesQuota(t *testing.T) {
 	}
 
 	reconciler.DefaultJobImage = "ghcr.io/openeverest/plugin-duckdb:new"
-	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := kube.Get(t.Context(), key, run); err != nil {
 		t.Fatal(err)
@@ -167,8 +169,10 @@ func TestJobReconcilerWaitsForReadyEndpoint(t *testing.T) {
 	endpoint.Status.Conditions = nil
 	reconciler, kube := testJobReconciler(t, job, endpoint)
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)}
-	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
-		t.Fatal(err)
+	for range 2 {
+		if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	updated := &duckdbv1alpha1.DuckDBJob{}
