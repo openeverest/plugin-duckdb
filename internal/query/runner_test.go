@@ -348,6 +348,19 @@ func TestIdempotencyTableMatchesTarget(t *testing.T) {
 	}
 }
 
+func TestIdempotencyBeginSQLSupportsConstraintFreeDuckLake(t *testing.T) {
+	sql := idempotencyBeginSQL(idempotencyTable("ducklake"), "job-123")
+	for _, forbidden := range []string{"PRIMARY KEY", "ON CONFLICT"} {
+		if strings.Contains(sql, forbidden) {
+			t.Fatalf("DuckLake idempotency SQL contains unsupported %q: %q", forbidden, sql)
+		}
+	}
+	if !strings.Contains(sql, "WHERE NOT EXISTS") ||
+		!strings.Contains(sql, "RETURNING job_key") {
+		t.Fatalf("DuckLake idempotency SQL = %q", sql)
+	}
+}
+
 func TestIncrementalStatementUsesAtomicWatermarkCheckpoint(t *testing.T) {
 	script := statementScript(
 		`SELECT * FROM source ORDER BY updated_at, id LIMIT 100`,

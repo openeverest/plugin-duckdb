@@ -619,15 +619,7 @@ func (r *Runner) beginIdempotentWrite(
 	key string,
 ) (bool, error) {
 	table := idempotencyTable(r.config.TargetType)
-	script := strings.Join([]string{
-		"BEGIN TRANSACTION;",
-		"CREATE TABLE IF NOT EXISTS " + table +
-			" (job_key VARCHAR PRIMARY KEY, completed_at TIMESTAMPTZ);",
-		"INSERT INTO " + table +
-			" (job_key) VALUES (" + sqlStringLiteral(key) +
-			") ON CONFLICT DO NOTHING RETURNING job_key;",
-	}, "\n")
-	lines, err := r.run(ctx, script)
+	lines, err := r.run(ctx, idempotencyBeginSQL(table, key))
 	if err != nil {
 		return false, err
 	}
@@ -644,6 +636,18 @@ func (r *Runner) beginIdempotentWrite(
 		return true, nil
 	}
 	return false, nil
+}
+
+func idempotencyBeginSQL(table, key string) string {
+	return strings.Join([]string{
+		"BEGIN TRANSACTION;",
+		"CREATE TABLE IF NOT EXISTS " + table +
+			" (job_key VARCHAR, completed_at TIMESTAMPTZ);",
+		"INSERT INTO " + table +
+			" (job_key) SELECT " + sqlStringLiteral(key) +
+			" WHERE NOT EXISTS (SELECT 1 FROM " + table +
+			" WHERE job_key = " + sqlStringLiteral(key) + ") RETURNING job_key;",
+	}, "\n")
 }
 
 func idempotencyTable(targetType string) string {
