@@ -28,6 +28,21 @@ fmt: ## Format Go code.
 test: ## Run Go tests.
 	go test -race ./...
 
+.PHONY: test-conformance
+test-conformance: ## Run the DuckDB/DuckLake release conformance suite against a configured cluster.
+	@test -n "$(CONFORMANCE_CONFIG)" || (echo "CONFORMANCE_CONFIG is required"; exit 1)
+	go run ./test/conformance -config "$(CONFORMANCE_CONFIG)" \
+		-evidence "$${CONFORMANCE_EVIDENCE:-conformance-evidence.json}"
+
+.PHONY: conformance-validate
+conformance-validate: ## Validate the portable fixture/config contract without a cluster.
+	go run ./test/conformance -validate-only -config test/conformance/config.example.json
+
+.PHONY: conformance-gate
+conformance-gate: ## Require complete release evidence from all journeys.
+	@test -n "$(CONFORMANCE_EVIDENCE)" || (echo "CONFORMANCE_EVIDENCE is required"; exit 1)
+	go run ./test/conformance -check-evidence "$(CONFORMANCE_EVIDENCE)"
+
 .PHONY: lint
 lint: ## Run vet, generated frontend type checks, and Helm lint.
 	go vet ./...
@@ -39,6 +54,8 @@ build: generate ## Build controller and optional plugin backend.
 	go build -o bin/plugin-duckdb-controller ./cmd/controller
 	go build -o bin/plugin-duckdb-backend ./cmd/plugin-backend
 	go build -o bin/plugin-duckdb-runtime ./cmd/runtime
+	go build -o bin/plugin-duckdb-job-runner ./cmd/job-runner
+	go build -o bin/plugin-duckdb-duckdb-launcher ./cmd/duckdb-launcher
 
 .PHONY: helm-template
 helm-template: generate ## Render the chart in standalone and OpenEverest modes.

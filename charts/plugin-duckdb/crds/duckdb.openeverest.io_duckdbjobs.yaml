@@ -1,0 +1,519 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: duckdbjobs.duckdb.openeverest.io
+spec:
+  group: duckdb.openeverest.io
+  names:
+    categories:
+    - openeverest
+    - duckdb
+    kind: DuckDBJob
+    listKind: DuckDBJobList
+    plural: duckdbjobs
+    shortNames:
+    - duckjob
+    - duckjobs
+    singular: duckdbjob
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.endpointRef.name
+      name: Endpoint
+      type: string
+    - jsonPath: .spec.schedule
+      name: Schedule
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.runCount
+      name: Runs
+      type: integer
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              connector:
+                description: |-
+                  Connector creates a supported parameterized source statement. SQL and
+                  Parameters must be omitted when Connector is set.
+                properties:
+                  csv:
+                    properties:
+                      allowedHosts:
+                        description: AllowedHosts is required for HTTP(S) sources.
+                        items:
+                          type: string
+                        type: array
+                      delimiter:
+                        default: ','
+                        description: Delimiter is one character and applies to CSV.
+                        type: string
+                      header:
+                        default: true
+                        description: Header applies to CSV.
+                        type: boolean
+                      jsonFormat:
+                        default: auto
+                        description: JSONFormat selects read_json_auto format handling.
+                        enum:
+                        - auto
+                        - newline_delimited
+                        - array
+                        type: string
+                      maxBytes:
+                        default: 16777216
+                        format: int64
+                        maximum: 67108864
+                        minimum: 1
+                        type: integer
+                      maxRows:
+                        default: 100000
+                        format: int32
+                        maximum: 1000000
+                        minimum: 1
+                        type: integer
+                      uri:
+                        description: |-
+                          URI may be used for a public, non-sensitive source. URIKey reads it from
+                          the mounted Secret when SecretRef is configured.
+                        type: string
+                      uriKey:
+                        default: uri
+                        type: string
+                    type: object
+                  destination:
+                    description: |-
+                      Destination is the target table for imports and the source table for
+                      Export.
+                    properties:
+                      mode:
+                        default: Create
+                        enum:
+                        - Create
+                        - Append
+                        type: string
+                      schema:
+                        default: main
+                        type: string
+                      table:
+                        type: string
+                    required:
+                    - table
+                    type: object
+                  export:
+                    properties:
+                      format:
+                        enum:
+                        - Parquet
+                        - CSV
+                        type: string
+                      maxRows:
+                        default: 100000
+                        format: int32
+                        maximum: 1000000
+                        minimum: 1
+                        type: integer
+                      uri:
+                        description: |-
+                          URI is the exact user-declared object destination. A destination Secret
+                          is mutually exclusive with URI.
+                        type: string
+                      uriKey:
+                        default: uri
+                        type: string
+                    required:
+                    - format
+                    type: object
+                  json:
+                    properties:
+                      allowedHosts:
+                        description: AllowedHosts is required for HTTP(S) sources.
+                        items:
+                          type: string
+                        type: array
+                      delimiter:
+                        default: ','
+                        description: Delimiter is one character and applies to CSV.
+                        type: string
+                      header:
+                        default: true
+                        description: Header applies to CSV.
+                        type: boolean
+                      jsonFormat:
+                        default: auto
+                        description: JSONFormat selects read_json_auto format handling.
+                        enum:
+                        - auto
+                        - newline_delimited
+                        - array
+                        type: string
+                      maxBytes:
+                        default: 16777216
+                        format: int64
+                        maximum: 67108864
+                        minimum: 1
+                        type: integer
+                      maxRows:
+                        default: 100000
+                        format: int32
+                        maximum: 1000000
+                        minimum: 1
+                        type: integer
+                      uri:
+                        description: |-
+                          URI may be used for a public, non-sensitive source. URIKey reads it from
+                          the mounted Secret when SecretRef is configured.
+                        type: string
+                      uriKey:
+                        default: uri
+                        type: string
+                    type: object
+                  parquet:
+                    properties:
+                      allowedHosts:
+                        description: |-
+                          AllowedHosts is required for HTTP(S) sources. Exact DNS names and a
+                          single leading wildcard are accepted.
+                        items:
+                          type: string
+                        type: array
+                      maxBytes:
+                        default: 16777216
+                        description: |-
+                          MaxBytes bounds HTTP(S) downloads. Object-store sources remain bounded by
+                          MaxRows.
+                        format: int64
+                        maximum: 67108864
+                        minimum: 1
+                        type: integer
+                      maxRows:
+                        default: 100000
+                        format: int32
+                        maximum: 1000000
+                        minimum: 1
+                        type: integer
+                      uri:
+                        description: |-
+                          URI may be used for a non-secret source. URIKey reads a source URI from
+                          the mounted Secret when SecretRef is configured.
+                        type: string
+                      uriKey:
+                        default: uri
+                        type: string
+                    type: object
+                  postgres:
+                    properties:
+                      connectionKey:
+                        default: uri
+                        description: ConnectionKey names the Secret key containing
+                          a PostgreSQL URI.
+                        type: string
+                      incremental:
+                        description: |-
+                          Incremental enables watermark-based Append imports. The watermark column
+                          must be monotonically increasing.
+                        properties:
+                          checkpointKey:
+                            type: string
+                          initialTieBreakerValue:
+                            type: string
+                          initialValue:
+                            description: InitialValue is the exclusive lower bound
+                              for the first run.
+                            type: string
+                          maxRows:
+                            default: 100000
+                            format: int32
+                            maximum: 100000
+                            minimum: 1
+                            type: integer
+                          tieBreakerColumn:
+                            description: |-
+                              TieBreakerColumn provides a deterministic, unique order among rows that
+                              share a watermark. The checkpoint commits both values.
+                            type: string
+                          tieBreakerType:
+                            default: String
+                            enum:
+                            - BigInt
+                            - Timestamp
+                            - String
+                            type: string
+                          watermarkColumn:
+                            type: string
+                          watermarkType:
+                            enum:
+                            - BigInt
+                            - Timestamp
+                            - String
+                            type: string
+                        required:
+                        - checkpointKey
+                        - initialTieBreakerValue
+                        - initialValue
+                        - tieBreakerColumn
+                        - watermarkColumn
+                        - watermarkType
+                        type: object
+                      schema:
+                        type: string
+                      table:
+                        type: string
+                    required:
+                    - schema
+                    - table
+                    type: object
+                  secretRef:
+                    description: SecretRef identifies a Secret containing a source
+                      or destination URI.
+                    properties:
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  type:
+                    enum:
+                    - Postgres
+                    - Parquet
+                    - CSV
+                    - JSON
+                    - Export
+                    type: string
+                required:
+                - destination
+                - type
+                type: object
+              endpointRef:
+                description: |-
+                  LocalObjectReference contains enough information to let you locate the
+                  referenced object inside the same namespace.
+                properties:
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
+              idempotencyKey:
+                description: |-
+                  IdempotencyKey identifies the durable job operation. Scheduled runs append
+                  the Kubernetes Job name so each run checkpoints independently.
+                type: string
+              image:
+                type: string
+              parameters:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              resources:
+                description: ResourceRequirements describes the compute resource requirements.
+                properties:
+                  claims:
+                    description: |-
+                      Claims lists the names of resources, defined in spec.resourceClaims,
+                      that are used by this container.
+
+                      This field depends on the
+                      DynamicResourceAllocation feature gate.
+
+                      This field is immutable. It can only be set for containers.
+                    items:
+                      description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                      properties:
+                        name:
+                          description: |-
+                            Name must match the name of one entry in pod.spec.resourceClaims of
+                            the Pod where this field is used. It makes that resource available
+                            inside a container.
+                          type: string
+                        request:
+                          description: |-
+                            Request is the name chosen for a request in the referenced claim.
+                            If empty, everything from the claim is made available, otherwise
+                            only the result of this request.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  limits:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Limits describes the maximum amount of compute resources allowed.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                  requests:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Requests describes the minimum amount of compute resources required.
+                      If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                      otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                type: object
+              retries:
+                default: 2
+                format: int32
+                maximum: 10
+                minimum: 0
+                type: integer
+              schedule:
+                description: Schedule is a standard five-field cron expression. Omit
+                  it for one-shot.
+                type: string
+              serviceAccountName:
+                type: string
+              sql:
+                description: |-
+                  SQL is one transactional prepared statement. Required when Connector is
+                  omitted.
+                type: string
+              suspend:
+                type: boolean
+              timeout:
+                default: 30m
+                type: string
+            required:
+            - endpointRef
+            type: object
+          status:
+            properties:
+              activeRun:
+                type: string
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              failedRuns:
+                format: int32
+                type: integer
+              lastCompletionTime:
+                format: date-time
+                type: string
+              lastRun:
+                type: string
+              lastScheduleTime:
+                format: date-time
+                type: string
+              lastStartTime:
+                format: date-time
+                type: string
+              message:
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              phase:
+                type: string
+              runCount:
+                format: int32
+                type: integer
+              succeededRuns:
+                format: int32
+                type: integer
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

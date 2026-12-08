@@ -10,7 +10,7 @@ dependencies of it.
 
 1. **API** — the `DuckDBEndpoint` CRD represents desired endpoint compute.
 2. **Controller** — resolves a target contract and reconciles endpoint-owned
-   `Deployment`, `Service`, and supporting resources.
+   `Deployment`, `Service`, optional HPA, and supporting resources.
 3. **Connection adapters** — normalize a referenced Secret into one internal
    contract without leaking adapter-specific types into the controller.
 4. **Query runtime/gateway** — runs DuckDB and provides a transport-neutral query
@@ -43,6 +43,14 @@ owned, deleted, or modified by endpoint reconciliation.
 
 Endpoint-managed objects carry an owner reference to the `DuckDBEndpoint`.
 Cross-namespace target references are not supported in the initial API.
+
+External clients terminate at the OpenEverest plugin backend, not at endpoint
+workers. The backend exchanges an existing user-management DuckLake access
+grant credential for a bounded short-lived session and uses the endpoint-owned
+worker token internally. It revalidates the grant on every operation and never
+returns provider, catalog, storage, or worker credentials. An optional TLS
+Ingress targets only this backend API path; endpoint Services remain
+`ClusterIP`.
 
 ## Source of truth and GitOps
 
@@ -90,3 +98,8 @@ configuration and a Secret mount reference; status receives neither.
 - Query or target credentials are not logged.
 - Endpoint deletion cannot trigger target cleanup.
 - Unknown contract versions fail closed with a status condition.
+- ReadOnly autoscaling uses CPU HPA with explicit minimum and maximum bounds.
+- HPA API or metric failure retains the last read target instead of dropping
+  capacity; the endpoint remains one or more replicas.
+- Scale-to-zero is not represented until an activation-capable gateway exists.
+- ReadWrite remains a Lease-protected singleton and never autoscale.

@@ -7,16 +7,22 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
 )
+
+const testUserJWT = "e30.eyJzdWIiOiJhbGljZTpsb2dpbiIsInByZWZlcnJlZF91c2VybmFtZSI6ImFsaWNlIiwiZ3JvdXBzIjpbImFuYWx5c3RzIl19.sig"
 
 func TestListEndpointsUsesCallerVisibleDuckLakeInstances(t *testing.T) {
 	everest := newEverestServer(t, true)
@@ -32,7 +38,7 @@ func TestListEndpointsUsesCallerVisibleDuckLakeInstances(t *testing.T) {
 	handler, _ := testBackend(t, everest.URL, visible, hidden)
 
 	request := httptest.NewRequest(http.MethodGet, "/api/endpoints", nil)
-	request.Header.Set("X-Everest-User", "user-token")
+	request.Header.Set("X-Everest-User", testUserJWT)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 
@@ -53,7 +59,7 @@ func TestListInstancesDoesNotExposeConnectionSecretNames(t *testing.T) {
 	handler, _ := testBackend(t, everest.URL)
 
 	request := httptest.NewRequest(http.MethodGet, "/api/instances", nil)
-	request.Header.Set("Authorization", "Bearer user-token")
+	request.Header.Set("X-Everest-User", testUserJWT)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK ||
@@ -73,6 +79,236 @@ func TestCallerJWTSupportsProxyBearerToken(t *testing.T) {
 	}
 	if jwt != "user-token" {
 		t.Fatalf("jwt = %q", jwt)
+	}
+}
+
+func TestListJobsReturnsOnlyAuthorizedEndpointHistory(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
+	matching := &duckdbv1alpha1.DuckDBJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "load-events", Namespace: "team"},
+		Spec: duckdbv1alpha1.DuckDBJobSpec{
+			EndpointRef: corev1.LocalObjectReference{Name: endpoint.Name},
+			SQL:         "SELECT 'do not expose this SQL'",
+		},
+		Status: duckdbv1alpha1.DuckDBJobStatus{
+			Phase:         duckdbv1alpha1.DuckDBJobSucceeded,
+			RunCount:      2,
+			SucceededRuns: 2,
+		},
+	}
+	other := &duckdbv1alpha1.DuckDBJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "team"},
+		Spec: duckdbv1alpha1.DuckDBJobSpec{
+			EndpointRef: corev1.LocalObjectReference{Name: "other-endpoint"},
+		},
+	}
+	handler, _ := testBackend(t, everest.URL, endpoint, matching, other)
+	request := httptest.NewRequest(
+		http.MethodGet,
+		"/api/jobs?namespace=team&endpoint=analytics-duckdb",
+		nil,
+	)
+	request.Header.Set("X-Everest-User", testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), `"name":"load-events"`) ||
+		strings.Contains(response.Body.String(), `"name":"other"`) ||
+		strings.Contains(response.Body.String(), "do not expose") {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestListJobsReturnsSafeDataMovementProgress(t *testing.T) {
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/queries/import-events" {
+			t.Errorf("runtime path = %q", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{
+			"id":"import-events","state":"succeeded",
+			"result":{"rowsAffected":42,"bytesAffected":0,"bytesKnown":false,"progressKnown":true}
+		}`))
+	}))
+	defer runtime.Close()
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	endpoint := testEndpoint("analytics-writer", "analytics-conn")
+	endpoint.Spec.AccessMode = duckdbv1alpha1.AccessModeReadWrite
+	endpoint.Status.Endpoint = strings.TrimPrefix(runtime.URL, "http://")
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: endpoint.Status.QuerySecretRef.Name, Namespace: "team"},
+		Data:       map[string][]byte{"token": []byte("safe-token")},
+	}
+	job := &duckdbv1alpha1.DuckDBJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "load-events", Namespace: "team"},
+		Spec: duckdbv1alpha1.DuckDBJobSpec{
+			EndpointRef: corev1.LocalObjectReference{Name: endpoint.Name},
+			Connector: &duckdbv1alpha1.DuckDBJobConnector{
+				Type: duckdbv1alpha1.DuckDBJobConnectorCSV,
+				CSV: &duckdbv1alpha1.FileConnector{
+					URI: "https://data.example/private.csv?signature=do-not-expose",
+				},
+				Destination: duckdbv1alpha1.DuckDBJobDestination{Table: "events"},
+			},
+			IdempotencyKey: "import-events",
+		},
+		Status: duckdbv1alpha1.DuckDBJobStatus{
+			LastRun: "load-events-run-1",
+			Phase:   duckdbv1alpha1.DuckDBJobSucceeded,
+		},
+	}
+	handler, _ := testBackend(t, everest.URL, endpoint, secret, job)
+	request := httptest.NewRequest(
+		http.MethodGet, "/api/jobs?namespace=team&endpoint=analytics-writer", nil,
+	)
+	request.Header.Set("X-Everest-User", testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), `"rowsProcessed":42`) ||
+		!strings.Contains(response.Body.String(), `"progressKnown":true`) ||
+		strings.Contains(response.Body.String(), "do-not-expose") {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestCreateImportJobUsesAuthorizedWriterEndpoint(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	endpoint := testEndpoint("analytics-writer", "analytics-conn")
+	endpoint.Spec.AccessMode = duckdbv1alpha1.AccessModeReadWrite
+	handler, kube := testBackend(t, everest.URL, endpoint)
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/jobs",
+		strings.NewReader(`{
+			"namespace":"team",
+			"endpoint":"analytics-writer",
+			"name":"import-events",
+			"connector":{
+				"type":"Postgres",
+				"secretRef":{"name":"source-postgres"},
+				"postgres":{
+					"connectionKey":"uri",
+					"schema":"public",
+					"table":"events"
+				},
+				"destination":{"schema":"main","table":"events","mode":"Create"}
+			}
+		}`),
+	)
+	request.Header.Set("X-Everest-User", testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	created := &duckdbv1alpha1.DuckDBJob{}
+	key := client.ObjectKey{Namespace: "team", Name: "import-events"}
+	if err := kube.Get(t.Context(), key, created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Spec.EndpointRef.Name != endpoint.Name ||
+		created.Spec.Connector == nil ||
+		created.Spec.Connector.Type != duckdbv1alpha1.DuckDBJobConnectorPostgres ||
+		created.Spec.SQL != "" ||
+		created.Spec.IdempotencyKey != created.Name ||
+		created.Spec.Retries != 2 ||
+		created.Spec.Timeout.Duration != 30*time.Minute {
+		t.Fatalf("created job = %#v", created.Spec)
+	}
+	if strings.Contains(response.Body.String(), "source-postgres") ||
+		strings.Contains(response.Body.String(), "postgresql://") {
+		t.Fatalf("response leaked connector source details: %s", response.Body.String())
+	}
+}
+
+func TestCreateImportJobRejectsReadOnlyEndpointAndInvalidConnector(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
+	writer := testEndpoint("analytics-writer", "analytics-conn")
+	writer.Spec.AccessMode = duckdbv1alpha1.AccessModeReadWrite
+	handler, kube := testBackend(t, everest.URL, endpoint, writer)
+
+	for _, test := range []struct {
+		name     string
+		endpoint string
+		body     string
+		status   int
+	}{
+		{
+			name:     "read only",
+			endpoint: "analytics-duckdb",
+			body: `{"namespace":"team","endpoint":"analytics-duckdb","connector":{
+				"type":"Parquet","parquet":{"uri":"s3://bucket/events.parquet"},
+				"destination":{"schema":"main","table":"events","mode":"Create"}}}`,
+			status: http.StatusBadRequest,
+		},
+		{
+			name:     "invalid destination",
+			endpoint: "analytics-writer",
+			body: `{"namespace":"team","endpoint":"analytics-writer","connector":{
+				"type":"Parquet","parquet":{"uri":"s3://bucket/events.parquet"},
+				"destination":{"schema":"main","table":"events; DROP TABLE users","mode":"Create"}}}`,
+			status: http.StatusBadRequest,
+		},
+		{
+			name:     "invalid schedule",
+			endpoint: "analytics-writer",
+			body: `{"namespace":"team","endpoint":"analytics-writer","schedule":"every night","connector":{
+				"type":"Parquet","parquet":{"uri":"s3://bucket/events.parquet"},
+				"destination":{"schema":"main","table":"events","mode":"Create"}}}`,
+			status: http.StatusBadRequest,
+		},
+		{
+			name:     "unsafe export URI",
+			endpoint: "analytics-writer",
+			body: `{"namespace":"team","endpoint":"analytics-writer","connector":{
+				"type":"Export","export":{"uri":"s3://bucket/../secret.csv","format":"CSV"},
+				"destination":{"schema":"main","table":"events","mode":"Create"}}}`,
+			status: http.StatusBadRequest,
+		},
+		{
+			name:     "HTTP host allowlist",
+			endpoint: "analytics-writer",
+			body: `{"namespace":"team","endpoint":"analytics-writer","connector":{
+				"type":"CSV","csv":{"uri":"https://data.example/events.csv"},
+				"destination":{"schema":"main","table":"events","mode":"Create"}}}`,
+			status: http.StatusBadRequest,
+		},
+		{
+			name:     "incremental create",
+			endpoint: "analytics-writer",
+			body: `{"namespace":"team","endpoint":"analytics-writer","connector":{
+				"type":"Postgres","secretRef":{"name":"source"},
+				"postgres":{"schema":"public","table":"events","incremental":{
+					"watermarkColumn":"id","tieBreakerColumn":"uuid","checkpointKey":"events","watermarkType":"BigInt","initialValue":"0","initialTieBreakerValue":""}},
+				"destination":{"schema":"main","table":"events","mode":"Create"}}}`,
+			status: http.StatusBadRequest,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(test.body))
+			request.Header.Set("X-Everest-User", testUserJWT)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != test.status {
+				t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+			}
+		})
+	}
+
+	var jobs duckdbv1alpha1.DuckDBJobList
+	if err := kube.List(t.Context(), &jobs); err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs.Items) != 0 {
+		t.Fatalf("created invalid jobs: %d", len(jobs.Items))
 	}
 }
 
@@ -112,7 +348,7 @@ func TestCreateAndDeleteEndpointUseInstanceConnectionAuthorization(t *testing.T)
 
 	body := `{"namespace":"team","instance":"analytics"}`
 	createRequest := httptest.NewRequest(http.MethodPost, "/api/endpoints", strings.NewReader(body))
-	createRequest.Header.Set("X-Everest-User", "user-token")
+	createRequest.Header.Set("X-Everest-User", testUserJWT)
 	createResponse := httptest.NewRecorder()
 	handler.ServeHTTP(createResponse, createRequest)
 	if createResponse.Code != http.StatusCreated {
@@ -135,7 +371,7 @@ func TestCreateAndDeleteEndpointUseInstanceConnectionAuthorization(t *testing.T)
 		"/api/endpoints/team/analytics-duckdb",
 		nil,
 	)
-	deleteRequest.Header.Set("X-Everest-User", "user-token")
+	deleteRequest.Header.Set("X-Everest-User", testUserJWT)
 	deleteResponse := httptest.NewRecorder()
 	handler.ServeHTTP(deleteResponse, deleteRequest)
 	if deleteResponse.Code != http.StatusNoContent {
@@ -147,7 +383,7 @@ func TestCreateAndDeleteEndpointUseInstanceConnectionAuthorization(t *testing.T)
 	}
 }
 
-func TestCreateEndpointRejectsWritesAndUnknownProviderInstance(t *testing.T) {
+func TestCreateEndpointAllowsEntitledWriteAndRejectsUnknownProvider(t *testing.T) {
 	everest := newEverestServer(t, true)
 	defer everest.Close()
 	handler, kube := testBackend(t, everest.URL)
@@ -157,10 +393,10 @@ func TestCreateEndpointRejectsWritesAndUnknownProviderInstance(t *testing.T) {
 		"/api/endpoints",
 		strings.NewReader(`{"namespace":"team","instance":"analytics","accessMode":"ReadWrite"}`),
 	)
-	writeRequest.Header.Set("X-Everest-User", "user-token")
+	writeRequest.Header.Set("X-Everest-User", testUserJWT)
 	writeResponse := httptest.NewRecorder()
 	handler.ServeHTTP(writeResponse, writeRequest)
-	if writeResponse.Code != http.StatusForbidden {
+	if writeResponse.Code != http.StatusCreated {
 		t.Fatalf("write status = %d, body = %s", writeResponse.Code, writeResponse.Body.String())
 	}
 
@@ -169,18 +405,66 @@ func TestCreateEndpointRejectsWritesAndUnknownProviderInstance(t *testing.T) {
 		"/api/endpoints",
 		strings.NewReader(`{"namespace":"team","instance":"unknown"}`),
 	)
-	unknownRequest.Header.Set("X-Everest-User", "user-token")
+	unknownRequest.Header.Set("X-Everest-User", testUserJWT)
 	unknownResponse := httptest.NewRecorder()
 	handler.ServeHTTP(unknownResponse, unknownRequest)
 	if unknownResponse.Code != http.StatusNotFound {
 		t.Fatalf("unknown status = %d, body = %s", unknownResponse.Code, unknownResponse.Body.String())
 	}
-	if len(testEndpointList(t, kube)) != 0 {
-		t.Fatal("rejected create persisted an endpoint")
+	if len(testEndpointList(t, kube)) != 1 {
+		t.Fatal("expected only the entitled writer endpoint to be persisted")
 	}
 }
 
-func TestQueryProxyUsesEndpointTokenAndCallerAuthorization(t *testing.T) {
+func TestCreateAutoscaledEndpointKeepsReadAuthorization(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	handler, kube := testBackend(t, everest.URL)
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/endpoints",
+		strings.NewReader(`{"namespace":"team","instance":"analytics","autoscaling":{"minReplicas":2,"maxReplicas":6},"cpuRequest":"300m"}`),
+	)
+	request.Header.Set("X-Everest-User", testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, body = %s", response.Code, response.Body.String())
+	}
+	created := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kube.Get(t.Context(), client.ObjectKey{
+		Namespace: "team",
+		Name:      "analytics-duckdb",
+	}, created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Spec.AccessMode != duckdbv1alpha1.AccessModeReadOnly ||
+		created.Spec.Autoscaling == nil ||
+		created.Spec.Autoscaling.MinReplicas != 2 ||
+		created.Spec.Autoscaling.MaxReplicas != 6 {
+		t.Fatalf("autoscaled endpoint = %#v", created.Spec)
+	}
+	cpu := created.Spec.PodTemplate.Resources.Requests.Cpu()
+	if cpu == nil || cpu.MilliValue() != 300 {
+		t.Fatalf("CPU request = %v", cpu)
+	}
+
+	writer := httptest.NewRequest(
+		http.MethodPost,
+		"/api/endpoints",
+		strings.NewReader(`{"namespace":"team","instance":"analytics","name":"writer","accessMode":"ReadWrite","autoscaling":{"minReplicas":1,"maxReplicas":2}}`),
+	)
+	writer.Header.Set("X-Everest-User", testUserJWT)
+	writerResponse := httptest.NewRecorder()
+	handler.ServeHTTP(writerResponse, writer)
+	if writerResponse.Code != http.StatusBadRequest {
+		t.Fatalf("writer scale status = %d, body = %s",
+			writerResponse.Code, writerResponse.Body.String())
+	}
+}
+
+func TestQueryProxyAuthorizesAutoscaledEndpointAndUsesEndpointToken(t *testing.T) {
 	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer endpoint-token" {
 			t.Errorf("runtime authorization = %q", r.Header.Get("Authorization"))
@@ -207,7 +491,60 @@ func TestQueryProxyUsesEndpointTokenAndCallerAuthorization(t *testing.T) {
 	defer everest.Close()
 
 	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
+	endpoint.Spec.Autoscaling = &duckdbv1alpha1.AutoscalingSpec{
+		MinReplicas: 2,
+		MaxReplicas: 4,
+	}
 	endpoint.Status.Endpoint = strings.TrimPrefix(runtime.URL, "http://")
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "analytics-duckdb-auth",
+			Namespace: "team",
+		},
+		Data: map[string][]byte{"token": []byte("endpoint-token")},
+	}
+	handler, kube := testBackend(t, everest.URL, endpoint, secret)
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/query",
+		strings.NewReader(`{"namespace":"team","endpoint":"analytics-duckdb","id":"query-1","sql":"SELECT 1"}`),
+	)
+	request.Header.Set("X-Everest-User", testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK ||
+		!strings.Contains(response.Body.String(), `"queryId":"query-1"`) {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), "endpoint-token") {
+		t.Fatal("endpoint token leaked to browser")
+	}
+	events := &eventsv1.EventList{}
+	if err := kube.List(t.Context(), events, client.InNamespace("team")); err != nil {
+		t.Fatal(err)
+	}
+	if len(events.Items) != 2 {
+		t.Fatalf("audit events = %d", len(events.Items))
+	}
+	for _, event := range events.Items {
+		if event.Annotations["openeverest.io/actor-id"] != "sha256:e89b3ae6494d2eef" {
+			t.Fatalf("audit actor = %q", event.Annotations["openeverest.io/actor-id"])
+		}
+		if strings.Contains(event.Note, "SELECT 1") {
+			t.Fatalf("audit event leaked SQL: %q", event.Note)
+		}
+		if !strings.Contains(event.Note, "fingerprint=") {
+			t.Fatalf("audit event lacks fingerprint: %q", event.Note)
+		}
+	}
+}
+
+func TestQueryProxyReportsConnectionLossAsRetryable(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
+	endpoint.Status.Endpoint = "127.0.0.1:1"
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "analytics-duckdb-auth",
@@ -220,17 +557,104 @@ func TestQueryProxyUsesEndpointTokenAndCallerAuthorization(t *testing.T) {
 	request := httptest.NewRequest(
 		http.MethodPost,
 		"/api/query",
-		strings.NewReader(`{"namespace":"team","endpoint":"analytics-duckdb","id":"query-1","sql":"SELECT 1"}`),
+		strings.NewReader(`{"namespace":"team","endpoint":"analytics-duckdb","sql":"SELECT 1"}`),
 	)
-	request.Header.Set("X-Everest-User", "user-token")
+	request.Header.Set("X-Everest-User", testUserJWT)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK ||
-		!strings.Contains(response.Body.String(), `"queryId":"query-1"`) {
+	if response.Code != http.StatusServiceUnavailable ||
+		response.Header().Get("Retry-After") != "1" ||
+		!strings.Contains(response.Body.String(), `"code":"endpoint_unavailable"`) ||
+		!strings.Contains(response.Body.String(), `"retryable":true`) {
+		t.Fatalf("connection loss status = %d, headers = %v, body = %s",
+			response.Code, response.Header(), response.Body.String())
+	}
+}
+
+func TestDuckLakeExplorerUsesOnlyReviewedBoundedSQL(t *testing.T) {
+	var runtimeSQL string
+	runtime := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request proxyQueryRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		runtimeSQL = request.SQL
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"queryId":"history-1","columns":["snapshot_id"],"rows":[{"snapshot_id":1}],"rowCount":1,"truncated":false}`))
+	}))
+	defer runtime.Close()
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+
+	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
+	endpoint.Status.Endpoint = strings.TrimPrefix(runtime.URL, "http://")
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "analytics-duckdb-auth",
+			Namespace: "team",
+		},
+		Data: map[string][]byte{"token": []byte("endpoint-token")},
+	}
+	handler, _ := testBackend(t, everest.URL, endpoint, secret)
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/ducklake/explorer",
+		strings.NewReader(`{
+			"namespace":"team",
+			"endpoint":"analytics-duckdb",
+			"id":"history-1",
+			"view":"snapshots"
+		}`),
+	)
+	request.Header.Set("X-Everest-User", testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	expected, ok := reviewedDuckLakeExplorerSQL("snapshots")
+	if !ok || response.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 	}
-	if strings.Contains(response.Body.String(), "endpoint-token") {
-		t.Fatal("endpoint token leaked to browser")
+	if runtimeSQL != expected || strings.Contains(runtimeSQL, "DROP TABLE") || !strings.Contains(runtimeSQL, "LIMIT 100") {
+		t.Fatalf("runtime SQL = %q", runtimeSQL)
+	}
+}
+
+func TestDuckLakeExplorerRequiresCapabilitiesAndKnownView(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
+	endpoint.Status.ResolvedTarget.Capabilities = []string{"write"}
+	handler, _ := testBackend(t, everest.URL, endpoint)
+
+	for _, test := range []struct {
+		name string
+		body string
+	}{
+		{
+			name: "missing read capability",
+			body: `{"namespace":"team","endpoint":"analytics-duckdb","view":"tables"}`,
+		},
+		{
+			name: "unknown view",
+			body: `{"namespace":"team","endpoint":"analytics-duckdb","view":"mutations"}`,
+		},
+		{
+			name: "caller supplied sql",
+			body: `{"namespace":"team","endpoint":"analytics-duckdb","view":"tables","sql":"DROP TABLE events"}`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/api/ducklake/explorer", strings.NewReader(test.body))
+			request.Header.Set("X-Everest-User", testUserJWT)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			expected := http.StatusForbidden
+			if test.name != "missing read capability" {
+				expected = http.StatusBadRequest
+			}
+			if response.Code != expected {
+				t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+			}
+		})
 	}
 }
 
@@ -261,7 +685,7 @@ func TestQueryLifecycleProxyPreservesStatusAndCancellation(t *testing.T) {
 		{method: http.MethodDelete, path: "/api/queries/team/analytics-duckdb/query-1"},
 	} {
 		request := httptest.NewRequest(test.method, test.path, nil)
-		request.Header.Set("X-Everest-User", "user-token")
+		request.Header.Set("X-Everest-User", testUserJWT)
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		if response.Code != http.StatusOK ||
@@ -282,7 +706,26 @@ func TestQueryProxyRejectsCallerWithoutConnectionAccess(t *testing.T) {
 		"/api/query",
 		strings.NewReader(`{"namespace":"team","endpoint":"analytics-duckdb","sql":"SELECT 1"}`),
 	)
-	request.Header.Set("X-Everest-User", "user-token")
+	request.Header.Set("X-Everest-User", testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestQueryProxyRejectsCallerWithoutDuckDBGrant(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
+	handler, _ := testBackend(t, everest.URL, endpoint)
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/query",
+		strings.NewReader(`{"namespace":"team","endpoint":"analytics-duckdb","sql":"SELECT 1"}`),
+	)
+	request.Header.Set("X-Everest-User", "e30.eyJzdWIiOiJib2I6bG9naW4ifQ.sig")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusForbidden {
@@ -303,12 +746,72 @@ func testBackend(
 	if err := duckdbv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	runtimeObjects := make([]client.Object, 0, len(objects))
+	if err := eventsv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := coordinationv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	runtimeObjects := make([]client.Object, 0, len(objects)+1)
 	for _, object := range objects {
 		if object != nil {
 			runtimeObjects = append(runtimeObjects, object)
 		}
 	}
+	runtimeObjects = append(runtimeObjects, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      accessGrantName("analytics", "alice"),
+			Namespace: "team",
+			Labels: map[string]string{
+				grantLabel:          "true",
+				grantManagedByLabel: grantManagedBy,
+				instanceLabel:       "analytics",
+			},
+		},
+		Data: map[string][]byte{
+			grantSubjectKey:     []byte("alice"),
+			grantRolesKey:       []byte(`["admin"]`),
+			grantCredentialsKey: []byte("alice-credentials"),
+			grantCredentialRef:  []byte("password"),
+		},
+	})
+	hasConnection := false
+	for _, object := range runtimeObjects {
+		if object.GetName() == "analytics-conn" && object.GetNamespace() == "team" {
+			hasConnection = true
+		}
+	}
+	if !hasConnection {
+		runtimeObjects = append(runtimeObjects, &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "analytics-conn",
+				Namespace: "team",
+				Labels: map[string]string{
+					"app.kubernetes.io/managed-by": "everest",
+					"app.kubernetes.io/instance":   "analytics",
+				},
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: "core.openeverest.io/v1alpha1",
+					Kind:       "Instance",
+					Name:       "analytics",
+					Controller: ptr.To(true),
+				}},
+			},
+			Data: map[string][]byte{
+				"targetType": []byte("ducklake"),
+				"provider":   []byte("ducklake"),
+			},
+		})
+	}
+	runtimeObjects = append(runtimeObjects, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "alice-credentials",
+			Namespace: "team",
+		},
+		Data: map[string][]byte{
+			"password": []byte("oe_duckdb_0123456789012345678901234567890123456789"),
+		},
+	})
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runtimeObjects...).Build()
 	return requestLog(newBackendMux(kube, everestURL, "main")), kube
 }
@@ -318,6 +821,9 @@ func testEndpoint(name, connectionSecret string) *duckdbv1alpha1.DuckDBEndpoint 
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: "team",
+			Labels: map[string]string{
+				"plugin-duckdb.openeverest.io/lakehouse-instance": "analytics",
+			},
 		},
 		Spec: duckdbv1alpha1.DuckDBEndpointSpec{
 			Target: duckdbv1alpha1.TargetReference{
@@ -351,7 +857,7 @@ func testEndpointList(t *testing.T, kube client.Client) []duckdbv1alpha1.DuckDBE
 func newEverestServer(t *testing.T, allowConnection bool) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer user-token" {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 			t.Errorf("OpenEverest authorization = %q", r.Header.Get("Authorization"))
 		}
 		w.Header().Set("Content-Type", "application/json")

@@ -9,10 +9,14 @@ import (
 	"strconv"
 
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -30,6 +34,7 @@ const (
 	endpointLabel        = "duckdb.openeverest.io/endpoint"
 	managedByLabel       = "app.kubernetes.io/managed-by"
 	managedByValue       = "plugin-duckdb"
+	peerServiceSuffix    = "-peers"
 )
 
 func (r *EndpointReconciler) reconcileWorkloads(
@@ -67,6 +72,27 @@ func (r *EndpointReconciler) reconcileWorkloads(
 	if replicas == 0 {
 		replicas = 1
 	}
+	autoscalerControlsScale := false
+	if endpoint.Spec.Autoscaling != nil {
+		hpa := &autoscalingv2.HorizontalPodAutoscaler{}
+		err := r.Get(ctx, types.NamespacedName{
+			Namespace: endpoint.Namespace,
+			Name:      autoscalerName(endpoint.Name),
+		}, hpa)
+		switch {
+		case err == nil:
+			if !metav1.IsControlledBy(hpa, endpoint) {
+				return nil, fmt.Errorf(
+					"autoscaler %q already exists and is not owned by endpoint %q",
+					hpa.Name, endpoint.Name,
+				)
+			}
+			autoscalerControlsScale = true
+		case apierrors.IsNotFound(err), isAutoscalerUnavailable(err):
+		default:
+			return nil, fmt.Errorf("get endpoint autoscaler: %w", err)
+		}
+	}
 	port := endpoint.Spec.Exposure.Port
 	if port == 0 {
 		port = 8080
@@ -78,8 +104,27 @@ func (r *EndpointReconciler) reconcileWorkloads(
 			return err
 		}
 		deployment.Labels = labels
-		deployment.Spec.Replicas = &replicas
-		deployment.Spec.Strategy.Type = appsv1.RollingUpdateDeploymentStrategyType
+		if endpoint.Spec.Autoscaling == nil {
+			deployment.Spec.Replicas = &replicas
+		} else if deployment.Spec.Replicas == nil ||
+			(!autoscalerControlsScale && endpoint.Status.Autoscaling == nil) {
+			policy, err := resolveScalingPolicy(endpoint)
+			if err != nil {
+				return err
+			}
+			deployment.Spec.Replicas = int32Ptr(policy.MinReplicas)
+		}
+		if endpoint.Spec.AccessMode == duckdbv1alpha1.AccessModeReadWrite {
+			deployment.Spec.Strategy.Type = appsv1.RecreateDeploymentStrategyType
+			deployment.Spec.Strategy.RollingUpdate = nil
+		} else {
+			deployment.Spec.Strategy.Type = appsv1.RollingUpdateDeploymentStrategyType
+			deployment.Spec.Strategy.RollingUpdate = &appsv1.RollingUpdateDeployment{
+				MaxUnavailable: &intstr.IntOrString{Type: intstr.Int, IntVal: 0},
+				MaxSurge:       &intstr.IntOrString{Type: intstr.Int, IntVal: 1},
+			}
+		}
+		deployment.Spec.MinReadySeconds = 5
 		deployment.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
 		deployment.Spec.Template.ObjectMeta.Labels = labels
 		deployment.Spec.Template.Annotations = mergeStringMap(
@@ -87,6 +132,8 @@ func (r *EndpointReconciler) reconcileWorkloads(
 			map[string]string{"duckdb.openeverest.io/connection-revision": runtime.SecretRevision},
 		)
 		deployment.Spec.Template.Spec.ServiceAccountName = endpoint.Spec.PodTemplate.ServiceAccountName
+		deployment.Spec.Template.Spec.Subdomain = peerServiceName(endpoint.Name)
+		deployment.Spec.Template.Spec.TerminationGracePeriodSeconds = int64Ptr(30)
 		deployment.Spec.Template.Spec.NodeSelector = endpoint.Spec.PodTemplate.NodeSelector
 		deployment.Spec.Template.Spec.Tolerations = endpoint.Spec.PodTemplate.Tolerations
 		deployment.Spec.Template.Spec.SecurityContext = &corev1.PodSecurityContext{
@@ -104,7 +151,15 @@ func (r *EndpointReconciler) reconcileWorkloads(
 				"--duckdb-path=/duckdb",
 			},
 			Env: []corev1.EnvVar{
+				{
+					Name: "DUCKDB_POD_NAME",
+					ValueFrom: &corev1.EnvVarSource{
+						FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
+					},
+				},
+				{Name: "DUCKDB_PEER_SERVICE", Value: peerServiceName(endpoint.Name)},
 				{Name: "DUCKDB_VERSION", Value: runtime.Version},
+				{Name: "DUCKDB_TARGET_TYPE", Value: runtime.TargetType},
 				{Name: "DUCKDB_ENDPOINT_NAME", Value: endpoint.Name},
 				{Name: "DUCKDB_ACCESS_MODE", Value: string(runtime.Access)},
 				{Name: "DUCKDB_QUERY_TIMEOUT", Value: runtime.Timeout},
@@ -113,8 +168,10 @@ func (r *EndpointReconciler) reconcileWorkloads(
 				{Name: "DUCKDB_MAX_MEMORY_BYTES", Value: strconv.FormatInt(runtime.MaxMemoryBytes, 10)},
 				{Name: "DUCKDB_MAX_SPILL_BYTES", Value: strconv.FormatInt(runtime.MaxSpillBytes, 10)},
 				{Name: "DUCKDB_MAX_CONCURRENT", Value: strconv.FormatInt(int64(runtime.MaxQueries), 10)},
+				{Name: "DUCKDB_MAX_CONCURRENT_JOBS", Value: strconv.FormatInt(int64(runtime.MaxJobs), 10)},
 				{Name: "DUCKDB_STARTUP_SQL", Value: runtime.StartupSQL},
 				{Name: "DUCKDB_CONNECTION_PATH", Value: connectionMountPath},
+				{Name: "DUCKDB_LAUNCHER_PATH", Value: "/duckdb-launcher"},
 				{Name: "DUCKDB_AUTH_TOKEN_FILE", Value: authMountPath + "/" + authTokenKey},
 				{Name: "TMPDIR", Value: "/tmp"},
 			},
@@ -188,8 +245,74 @@ func (r *EndpointReconciler) reconcileWorkloads(
 	if err != nil {
 		return nil, fmt.Errorf("reconcile endpoint Service %q: %w", name, err)
 	}
+	peerService := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+		Name: peerServiceName(endpoint.Name), Namespace: endpoint.Namespace,
+	}}
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, peerService, func() error {
+		if err := r.claimOwnedObject(endpoint, peerService); err != nil {
+			return err
+		}
+		peerService.Labels = labels
+		peerService.Spec.ClusterIP = corev1.ClusterIPNone
+		peerService.Spec.PublishNotReadyAddresses = true
+		peerService.Spec.Selector = labels
+		peerService.Spec.Ports = []corev1.ServicePort{{
+			Name:       "http",
+			Port:       port,
+			TargetPort: intstr.FromString("http"),
+		}}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reconcile endpoint peer Service %q: %w", peerService.Name, err)
+	}
+	if err := r.reconcilePodMonitor(ctx, endpoint); err != nil {
+		return nil, err
+	}
 
 	return deployment, nil
+}
+
+func (r *EndpointReconciler) reconcilePodMonitor(
+	ctx context.Context,
+	endpoint *duckdbv1alpha1.DuckDBEndpoint,
+) error {
+	instance := endpoint.Labels["plugin-duckdb.openeverest.io/lakehouse-instance"]
+	if instance == "" {
+		return nil
+	}
+	monitor := &unstructured.Unstructured{}
+	monitor.SetGroupVersionKind(schema.GroupVersionKind{
+		Group: "monitoring.coreos.com", Version: "v1", Kind: "PodMonitor",
+	})
+	monitor.SetName(workloadName(endpoint.Name) + "-metrics")
+	monitor.SetNamespace(endpoint.Namespace)
+	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, monitor, func() error {
+		if err := r.claimOwnedObject(endpoint, monitor); err != nil {
+			return err
+		}
+		monitor.SetLabels(mergeStringMap(monitor.GetLabels(), map[string]string{
+			"core.openeverest.io/instance": instance,
+			"app.kubernetes.io/managed-by": "everest",
+		}))
+		return unstructured.SetNestedMap(monitor.Object, map[string]any{
+			"selector": map[string]any{
+				"matchLabels": map[string]any{
+					endpointLabel: workloadName(endpoint.Name),
+				},
+			},
+			"podMetricsEndpoints": []any{
+				map[string]any{"path": "/metrics", "port": "http"},
+			},
+		}, "spec")
+	})
+	if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reconcile endpoint PodMonitor %q: %w", monitor.GetName(), err)
+	}
+	return nil
 }
 
 func (r *EndpointReconciler) deleteManagedWorkloads(
@@ -199,7 +322,13 @@ func (r *EndpointReconciler) deleteManagedWorkloads(
 	name := workloadName(endpoint.Name)
 	objects := []client.Object{
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: endpoint.Namespace}},
+		&autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: metav1.ObjectMeta{
+			Name: autoscalerName(endpoint.Name), Namespace: endpoint.Namespace,
+		}},
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: endpoint.Namespace}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{
+			Name: peerServiceName(endpoint.Name), Namespace: endpoint.Namespace,
+		}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 			Name:      queryAuthSecretName(endpoint.Name),
 			Namespace: endpoint.Namespace,
@@ -211,6 +340,9 @@ func (r *EndpointReconciler) deleteManagedWorkloads(
 		case apierrors.IsNotFound(err):
 			continue
 		case err != nil:
+			if isAutoscalerUnavailable(err) {
+				continue
+			}
 			return fmt.Errorf("get managed workload %T %q: %w", object, name, err)
 		case !metav1.IsControlledBy(object, endpoint):
 			return fmt.Errorf("refusing to delete %T %q not owned by endpoint %q", object, name, endpoint.Name)
@@ -260,6 +392,16 @@ func exposurePort(endpoint *duckdbv1alpha1.DuckDBEndpoint) int32 {
 		return 8080
 	}
 	return endpoint.Spec.Exposure.Port
+}
+
+func peerServiceName(endpointName string) string {
+	name := workloadName(endpointName)
+	if len(name)+len(peerServiceSuffix) <= 63 {
+		return name + peerServiceSuffix
+	}
+	sum := sha256.Sum256([]byte(name))
+	hash := hex.EncodeToString(sum[:])[:8]
+	return name[:63-len(peerServiceSuffix)-1-len(hash)] + "-" + hash + peerServiceSuffix
 }
 
 func desiredReplicas(endpoint *duckdbv1alpha1.DuckDBEndpoint) int32 {

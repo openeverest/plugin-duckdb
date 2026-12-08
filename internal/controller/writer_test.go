@@ -48,6 +48,10 @@ func TestReconcileReadWriteEndpointOwnsTargetLeaseAndOneReplica(t *testing.T) {
 	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 1 {
 		t.Fatalf("writer replicas = %v", deployment.Spec.Replicas)
 	}
+	if deployment.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType ||
+		deployment.Spec.Strategy.RollingUpdate != nil {
+		t.Fatalf("writer rollout strategy = %#v", deployment.Spec.Strategy)
+	}
 	updated := &duckdbv1alpha1.DuckDBEndpoint{}
 	if err := kubeClient.Get(context.Background(), request.NamespacedName, updated); err != nil {
 		t.Fatal(err)
@@ -117,6 +121,32 @@ func TestReconcileRejectsMultiReplicaWriter(t *testing.T) {
 		Name:      writerLeaseName(endpoint.Spec.Target.ConnectionSecretRef.Name),
 	}, lease); err == nil {
 		t.Fatal("multi-replica writer acquired a Lease")
+	}
+}
+
+func TestReconcileRejectsAutoscaledWriter(t *testing.T) {
+	endpoint, secret := testObjects()
+	endpoint.Spec.AccessMode = duckdbv1alpha1.AccessModeReadWrite
+	secret.Data["capabilities"] = []byte("read,write")
+	enableAutoscaling(endpoint, 1, 4)
+	reconciler, kubeClient := testReconciler(t, endpoint, secret)
+
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+		NamespacedName: client.ObjectKeyFromObject(endpoint),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	updated := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kubeClient.Get(t.Context(), client.ObjectKeyFromObject(endpoint), updated); err != nil {
+		t.Fatal(err)
+	}
+	condition := meta.FindStatusCondition(updated.Status.Conditions, conditionTargetResolved)
+	if condition == nil || condition.Reason != reasonInvalidScalingPolicy ||
+		!strings.Contains(condition.Message, "cannot autoscale") {
+		t.Fatalf("writer scaling condition = %#v", condition)
+	}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), &appsv1.Deployment{}); err == nil {
+		t.Fatal("autoscaled writer unexpectedly created a Deployment")
 	}
 }
 

@@ -1,0 +1,104 @@
+package main
+
+import (
+	"encoding/json"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+func TestAccessGrantNameMatchesBackendContract(t *testing.T) {
+	if got, want := accessGrantName("analytics", "analyst@example.test"), "duckdb-access-5e871fd6d9b99db0"; got != want {
+		t.Fatalf("accessGrantName() = %q, want %q", got, want)
+	}
+}
+
+func TestEndpointReadyRequiresCurrentConditionAndGeneration(t *testing.T) {
+	endpoint := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"generation": int64(4)},
+		"spec":     map[string]any{"replicas": int64(2)},
+		"status": map[string]any{
+			"observedGeneration": int64(4), "readyReplicas": int64(2),
+			"conditions": []any{map[string]any{
+				"type": "Ready", "status": "True", "observedGeneration": int64(4),
+			}},
+		},
+	}}
+	if !endpointReady(endpoint) {
+		t.Fatal("current ready endpoint should pass")
+	}
+	_ = unstructured.SetNestedField(endpoint.Object, int64(3), "status", "observedGeneration")
+	if endpointReady(endpoint) {
+		t.Fatal("stale status observed generation must fail")
+	}
+	_ = unstructured.SetNestedField(endpoint.Object, int64(4), "status", "observedGeneration")
+	conditions := []any{map[string]any{"type": "Ready", "status": "False", "observedGeneration": int64(4)}}
+	_ = unstructured.SetNestedSlice(endpoint.Object, conditions, "status", "conditions")
+	if endpointReady(endpoint) {
+		t.Fatal("false Ready condition must fail")
+	}
+}
+
+func TestEndpointServicePreservesNamespaceAndPort(t *testing.T) {
+	name, port := endpointService("lakehouse-read.analytics.svc:8080")
+	if name != "lakehouse-read" || port != "8080" {
+		t.Fatalf("endpointService() = %q:%q", name, port)
+	}
+}
+
+func TestFreshPodsRejectReusedUIDs(t *testing.T) {
+	old := map[string]struct{}{"old-a": {}, "old-b": {}}
+	if freshPodSet(old, map[string]struct{}{"old-a": {}, "new-b": {}}) {
+		t.Fatal("a retained Pod UID cannot prove rollout freshness")
+	}
+	if !freshPodSet(old, map[string]struct{}{"new-a": {}, "new-b": {}}) {
+		t.Fatal("all-new Pod UIDs should prove rollout freshness")
+	}
+}
+
+func TestSafeEvidenceRedactsIdentifiersAndPayloads(t *testing.T) {
+	got := safeEvidence(map[string]any{
+		"token": "credential-value", "responseBody": "secret-data",
+		"instance": "private-name", "readyReplicas": int64(3),
+	})
+	for _, key := range []string{"token", "responseBody", "instance"} {
+		value, ok := got[key].(string)
+		if !ok || len(value) < len("sha256:") || value[:7] != "sha256:" {
+			t.Fatalf("%s was not redacted: %#v", key, got[key])
+		}
+		if got["readyReplicas"] != int64(3) {
+			t.Fatalf("safe count changed: %#v", got)
+		}
+	}
+}
+
+func TestJSONAssertionsInspectBehavioralPayload(t *testing.T) {
+	payload := []byte(`{"items":[{"metadata":{"name":"lake"},"status":{"phase":"Provisioned"}}]}`)
+	if !jsonContainsValue(payload, "name", "lake") {
+		t.Fatal("expected nested instance name")
+	}
+	if jsonContainsValue(payload, "phase", "Failed") {
+		t.Fatal("unexpected terminal state match")
+	}
+	single := []byte(`{"status":{"phase":"Provisioned"}}`)
+	if !jsonHasFields(single, map[string]any{"status": map[string]any{"phase": "Provisioned"}}) {
+		t.Fatal("expected nested behavioral state to match")
+	}
+	if jsonHasFields(single, map[string]any{"status": map[string]any{"phase": "Failed"}}) {
+		t.Fatal("different behavioral state must fail")
+	}
+}
+
+func TestSameRowsDetectsDataDrift(t *testing.T) {
+	expected := []map[string]any{{"answer": float64(42)}}
+	matching, _ := json.Marshal(expected)
+	var got []map[string]any
+	_ = json.Unmarshal(matching, &got)
+	if !sameRows(got, expected) {
+		t.Fatal("equivalent query rows should match")
+	}
+	expected[0]["answer"] = float64(41)
+	if sameRows(got, expected) {
+		t.Fatal("changed query result must fail conformance")
+	}
+}

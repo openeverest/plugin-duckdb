@@ -1,0 +1,7 @@
+{
+  "spec": {
+    "maintenance": {
+      "autoApproveUpTo": "NonDisruptive"
+    }
+  }
+}

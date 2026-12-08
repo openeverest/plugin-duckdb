@@ -14,10 +14,16 @@
   single writer: it requires one replica and the controller acquires a
   target-scoped Lease.
 - `spec.replicas` is a fixed endpoint worker count, defaulting to `1`.
+- `spec.autoscaling` optionally replaces the fixed count for `ReadOnly`
+  endpoints with a controller-owned CPU HPA. It defaults to `minReplicas: 1`,
+  `maxReplicas: 10`, 70% CPU utilization, and a 300-second scale-down
+  stabilization window. A positive container CPU request is required.
 - `spec.runtime.version` may pin the expected DuckDB version.
 - `spec.runtime.image` may override the endpoint runtime image.
 - `spec.query` declares transport-neutral timeout, row/byte, memory, spill, and
   concurrency bounds.
+- `spec.quotas` bounds each authenticated identity and group and the endpoint's
+  active jobs. See [Quotas and usage accounting](quotas.md).
 - `spec.exposure` declares an internal query endpoint; public exposure is
   intentionally deferred.
 
@@ -53,9 +59,27 @@ Successful responses contain ordered column names and JSON rows:
 }
 ```
 
+Numbers outside JavaScript's exact integer range and decimal/exponent values
+are emitted as tagged wire values:
+
+```json
+{"$duckdbType":"number","value":"9007199254740993"}
+```
+
+The `value` is the exact DuckDB JSON numeric token. Browser result tools decode
+the tag without converting it to a JavaScript number and strip the transport
+tag only while serializing lossless CSV/JSON exports. Safe integer tokens retain
+the ordinary JSON number representation.
+
 `id` is optional, but clients that need to observe or cancel a running request
 should generate a stable value containing only letters, numbers, hyphens, or
-underscores. The server generates one when omitted.
+underscores. The server generates one when omitted. A scaled runtime returns an
+opaque `queryId` whose ownership token is encrypted with the endpoint's shared
+query credential. Status and cancellation requests carrying that returned ID
+are routed directly to the replica that owns the query record. A caller that
+knows only its submitted logical ID can still inspect or cancel an active query;
+the receiving replica relays the request across the endpoint's private
+headless-Service peers. Replica addresses are never returned to clients.
 
 The server caps request size, wraps row-producing queries in prepared
 statements, applies the CRD row limit plus one-row truncation detection, and
@@ -90,7 +114,9 @@ Authorization: Bearer <token>
 ```
 
 Cancellation is accepted while active. The original POST completes with a
-`query_canceled` error when the endpoint observes the cancellation.
+`query_canceled` error when the endpoint observes the cancellation. During a
+rolling replacement, terminating replicas remain discoverable until their pod
+is removed so cancellation can be relayed before graceful shutdown completes.
 
 Stable statuses are:
 
@@ -101,11 +127,36 @@ Stable statuses are:
 | `401` | Missing or invalid bearer token |
 | `413` | Request exceeds 1 MiB |
 | `422` | DuckDB rejected the SQL/parameter or the result byte limit was exceeded |
-| `429` | Endpoint concurrency bound reached |
+| `429` | Endpoint, namespace, Instance, identity, group, or job quota reached; retry |
 | `404` | Query status record is unknown or expired |
 | `409` | Query ID conflict, completed-query cancel, or explicit cancellation |
 | `504` | Query timeout |
 | `503` | DuckDB process unavailable |
+
+## Reviewed DuckLake explorer query
+
+The OpenEverest backend additionally exposes `POST /api/ducklake/explorer`.
+The request contains only:
+
+```json
+{
+  "namespace": "team",
+  "endpoint": "analytics-duckdb",
+  "id": "history-42",
+  "view": "snapshots"
+}
+```
+
+`view` is `snapshots` or `tables`. The backend rejects caller-supplied SQL and
+unknown views, requires the endpoint's existing read authorization and a
+resolved DuckLake read capability, and proxies one reviewed metadata query:
+
+- snapshots: `ducklake_snapshots('lake')`, newest snapshot first;
+- tables: `ducklake_table_info('lake')`, ordered by table name.
+
+Both are bounded with `LIMIT 100` and return the normal query response. The
+route is read-only and does not expire snapshots, restore tables, or mutate
+provider-owned storage or lifecycle state.
 
 ### Status
 
@@ -114,13 +165,26 @@ Status contains:
 - `observedGeneration`;
 - `resolvedTarget` (`type`, DuckDB version, revision, and capabilities only);
 - endpoint address and ready replica information when available;
+- desired replica and HPA current/desired/last-scale state when available;
 - the endpoint-owned query Secret reference, without its value;
 - standard Kubernetes conditions.
+- effective identity, group, and job quota policy.
 
 The `Ready` condition reflects the endpoint Deployment rollout. A resolved
 target whose workers are unavailable is reported as `WorkloadProgressing`.
+For an autoscaled endpoint, `Ready` requires the configured minimum rather than
+requiring an in-progress scale-up target. `ScalingActive` reports whether the
+HPA is active, waiting for metrics, or unavailable.
 
 Credentials and complete target Secrets are never published in status.
+
+Applications must use the OpenEverest plugin backend's `/client/v1` API rather
+than connecting to this worker-Service API. The backend exchanges an existing
+DuckLake access grant for an endpoint-scoped, short-lived session, paginates
+bounded results, and rechecks revocation for every request. The worker token
+shown in this section is an implementation detail read only by the backend.
+See [the external client API](client-api.md) for its typed contract and TLS
+ingress configuration.
 
 ## Validation
 
@@ -148,3 +212,45 @@ Writer-capable endpoints commit a single prepared SQL statement per transaction.
 Read-only endpoints execute bounded `SELECT` wrappers in read-only transactions
 and roll them back. Externally coordinated and uncoordinated multi-writer modes
 are not supported by the CRD; users must not represent them with `ReadWrite`.
+
+## Read autoscaling
+
+Autoscaling is deliberately limited to read-only workers:
+
+```yaml
+spec:
+  accessMode: ReadOnly
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 12
+    targetCPUUtilizationPercentage: 70
+    scaleDownStabilizationSeconds: 300
+  podTemplate:
+    resources:
+      requests:
+        cpu: 250m
+```
+
+The controller validates that bounds are positive, `minReplicas` does not
+exceed `maxReplicas`, and the CPU target is valid. Bounds default to 1 and 10
+and are capped at 100. Kubernetes HPA CPU utilization requires resource
+requests. `ReadWrite` never honors this policy: it remains exactly one replica
+and keeps the target-scoped Lease.
+
+The HPA owns the Deployment scale subresource only while the policy exists.
+Metric absence leaves the last Deployment target intact and is reported as
+`MetricsUnavailable`. If the HPA API is unavailable, the controller continues
+at the last target (or the configured minimum for a new policy) and reports
+`AutoscalerUnavailable`.
+
+Rolling replacements use `maxUnavailable: 0`, `maxSurge: 1`, a five-second
+minimum-ready period, and graceful runtime draining. During termination, the
+runtime immediately reports not-ready and rejects new queries with
+`503 endpoint_draining` plus `Retry-After: 1`. A transport failure through the
+plugin backend uses `503 endpoint_unavailable` and the same retry signal.
+Queries are read-only, so clients can retry these transient failures.
+
+Scale-to-zero is intentionally unsupported. An ordinary Service with no
+endpoints is not an activation gateway: there is no component that can queue,
+admit, or wake a workload. A future activation gateway must provide those
+semantics before any zero minimum is accepted.

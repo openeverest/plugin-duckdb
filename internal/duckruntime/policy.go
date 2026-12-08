@@ -15,6 +15,7 @@ const (
 type Config struct {
 	Image           string
 	Version         string
+	TargetType      string
 	Access          duckdbv1alpha1.AccessMode
 	Timeout         string
 	MaxRows         int64
@@ -22,6 +23,7 @@ type Config struct {
 	MaxMemoryBytes  int64
 	MaxSpillBytes   int64
 	MaxQueries      int32
+	MaxJobs         int32
 	StartupSQL      string
 	SecretMountName string
 	SecretRevision  string
@@ -88,6 +90,10 @@ func Resolve(
 	if maxQueries == 0 {
 		maxQueries = 4
 	}
+	maxJobs := endpoint.Spec.Quotas.MaxConcurrentJobs
+	if maxJobs == 0 {
+		maxJobs = 2
+	}
 	secretRevision := resolved.SecretResourceVersion
 	if resolved.Revision != "" {
 		secretRevision = resolved.Revision + "@" + secretRevision
@@ -96,6 +102,7 @@ func Resolve(
 	return Config{
 		Image:           image,
 		Version:         resolved.DuckDBVersion,
+		TargetType:      resolved.TargetType,
 		Access:          access,
 		Timeout:         timeout,
 		MaxRows:         maxRows,
@@ -103,6 +110,7 @@ func Resolve(
 		MaxMemoryBytes:  maxMemoryBytes,
 		MaxSpillBytes:   maxSpillBytes,
 		MaxQueries:      maxQueries,
+		MaxJobs:         maxJobs,
 		StartupSQL:      resolved.Startup.SQL,
 		SecretMountName: resolved.SecretMount.Name,
 		SecretRevision:  secretRevision,

@@ -1,8 +1,27 @@
 # DuckDB plugin
 
+Release/user-journey validation is documented in
+[`test/conformance/README.md`](test/conformance/README.md). It includes the
+portable cross-component runner, expected evidence, and failure gates. See the
+[compatibility matrix](docs/conformance-compatibility.md) and
+[release checklist](docs/conformance-release-checklist.md) before signing a
+DuckDB/DuckLake release.
+
 A Kubernetes-native DuckDB compute plugin for managed query endpoints. The
 portable controller and query runtime do not require OpenEverest or DuckLake.
 OpenEverest management and DuckLake target discovery are optional adapters.
+
+## External clients
+
+The optional OpenEverest backend exposes a TLS-ingress-wired, versioned
+`/client/v1` API. It exchanges existing DuckLake `InstanceUser` access keys for
+endpoint-scoped 15-minute sessions, revalidates grants for every operation,
+supports bounded paged results and cancellation, and never discloses provider,
+catalog, or object-storage credentials. See
+[the client API guide](docs/client-api.md) and
+[`examples/client.py`](examples/client.py).
+
+This is an HTTP/JSON API, not PostgreSQL wire, JDBC, or ODBC.
 
 ## Project boundary
 
@@ -35,9 +54,17 @@ long-lived DuckDB process per replica. Queries use prepared statements,
 server-enforced timeouts, row limits, read-only transactions, and concurrency
 admission.
 
+Read-only endpoints can optionally use a CPU HPA with explicit 1+ minimum and
+maximum bounds. The controller retains capacity when metrics or the HPA API
+are unavailable, drains rolling replacements without admitting new work, and
+never applies autoscaling to the Lease-protected ReadWrite replica. This MVP
+does not claim scale-to-zero.
+
 See [the architecture](docs/architecture.md) and the
 [connection contract](docs/connection-contract.md). See
 [the runtime policy](docs/runtime.md) for image, version, and extension rules.
+See [quotas and usage accounting](docs/quotas.md) for hard admission controls,
+redacted accounting, and defaults.
 
 ## Development
 
@@ -65,6 +92,20 @@ spec:
   replicas: 1
 ```
 
+CPU autoscaling requires a positive runtime CPU request:
+
+```yaml
+spec:
+  accessMode: ReadOnly
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 12
+  podTemplate:
+    resources:
+      requests:
+        cpu: 250m
+```
+
 The referenced Secret is described in
 [docs/connection-contract.md](docs/connection-contract.md). The `ducklake`
 adapter consumes the provider's published OpenEverest connection Secret and
@@ -74,8 +115,26 @@ authorization, and query proxy behavior.
 
 The OpenEverest UI includes a DuckDB Explorer route and a tab on DuckLake
 Instances. It can create a read-only endpoint, run/cancel SQL, browse schemas,
-tables, columns, and preview bounded rows. Query and table-management writes
-remain disabled.
+tables, columns, and preview bounded rows. Returned rows can be searched,
+profiled, charted, and downloaded as CSV or JSON. Truncated and large bounded
+results are labeled as samples. CSV data cells use JSON scalar encoding so
+strings, numbers, booleans, objects, empty strings, and `null` remain
+distinguishable; JSON downloads retain the original decoded values.
+
+Query history is disabled by default. When explicitly enabled, redacted
+worksheets are held only in React state for the current browser session; there
+is no storage, credential, result, or server-side history persistence. History
+entries are review aids rather than authoritative audit records. The DuckLake
+metadata explorer is available only to read-capable DuckLake endpoints and
+submits fixed, reviewed snapshot/table queries when the user selects a view.
+Profiling and visualization operate over rows already returned and never issue
+hidden aggregate queries. Query and table-management writes remain disabled.
+
+`DuckDBJob` resources provide one-shot and scheduled SQL, bounded CSV/JSON and
+PostgreSQL/Parquet imports, exact-object Parquet/CSV exports, and incremental
+PostgreSQL watermark movement on a write-capable endpoint. Runs use
+Secret-mounted credentials and transactional idempotency checkpoints so a
+retried import does not repeat committed work. See [job examples and limits](docs/jobs.md).
 
 The endpoint query token is stored in the endpoint-owned Secret
 `<endpoint>-duckdb-auth` under key `token`. Retrieve it only through a

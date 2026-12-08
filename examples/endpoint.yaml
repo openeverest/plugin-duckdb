@@ -9,13 +9,32 @@ spec:
     connectionSecretRef:
       name: analytics-connection
   accessMode: ReadOnly
-  replicas: 1
+  autoscaling:
+    minReplicas: 1
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+  podTemplate:
+    resources:
+      requests:
+        cpu: 250m
   runtime:
     version: "1.5.6"
   query:
     timeout: 30s
     maxResultRows: 1000
     maxConcurrent: 4
+  quotas:
+    identity:
+      maxConcurrent: 2
+      timeout: 30s
+      maxResultRows: 1000
+      maxResultBytes: 4194304
+    group:
+      maxConcurrent: 8
+      timeout: 1m
+      maxResultRows: 10000
+      maxResultBytes: 8388608
+    maxConcurrentJobs: 2
 ---
 apiVersion: v1
 kind: Secret

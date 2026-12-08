@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -74,6 +75,7 @@ func TestQueryHandlerRejectsInvalidBodies(t *testing.T) {
 		if response.Code != http.StatusBadRequest {
 			t.Fatalf("body %q status = %d, response = %s", body, response.Code, response.Body.String())
 		}
+
 	}
 
 	tooLarge := `{"sql":"` + strings.Repeat("x", maxRequestBody) + `"}`
@@ -83,17 +85,40 @@ func TestQueryHandlerRejectsInvalidBodies(t *testing.T) {
 	}
 }
 
+func TestQueryHandlerAllowsRetryOfTerminalQueryID(t *testing.T) {
+	attempts := 0
+	handler := testHandler(t, executorFunc(func(context.Context, Request) (Result, error) {
+		attempts++
+		if attempts == 1 {
+			return Result{}, &ExecutionError{Message: "transient failure"}
+		}
+		return Result{RowsAffected: 1, ProgressKnown: true}, nil
+	}))
+	body := `{"id":"retryable-run","sql":"INSERT INTO events VALUES (1)","statement":true}`
+	first := performRequest(handler, "secret", body)
+	if first.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("first status = %d, body = %s", first.Code, first.Body.String())
+	}
+	second := performRequest(handler, "secret", body)
+	if second.Code != http.StatusOK || attempts != 2 ||
+		!strings.Contains(second.Body.String(), `"progressKnown":true`) {
+		t.Fatalf("second status = %d, attempts = %d, body = %s",
+			second.Code, attempts, second.Body.String())
+	}
+}
+
 func TestQueryHandlerEnforcesTimeoutAndCancellation(t *testing.T) {
 	handler, err := NewHandler(ServerConfig{
 		Executor: executorFunc(func(ctx context.Context, _ Request) (Result, error) {
 			<-ctx.Done()
 			return Result{}, ErrCanceled
 		}),
-		Token:          "secret",
-		Timeout:        10 * time.Millisecond,
-		MaxRows:        10,
-		MaxResultBytes: 1024,
-		MaxConcurrent:  1,
+		Token:             "secret",
+		Timeout:           10 * time.Millisecond,
+		MaxRows:           10,
+		MaxResultBytes:    1024,
+		MaxConcurrent:     1,
+		MaxConcurrentJobs: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +126,29 @@ func TestQueryHandlerEnforcesTimeoutAndCancellation(t *testing.T) {
 	response := performRequest(handler, "secret", `{"sql":"SELECT 1"}`)
 	if response.Code != http.StatusGatewayTimeout {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestQueryHandlerReturnsDeterministicRetrySignalWhileDraining(t *testing.T) {
+	handler := testHandler(t, executorFunc(func(context.Context, Request) (Result, error) {
+		t.Fatal("draining endpoint admitted a query")
+		return Result{}, nil
+	}))
+	lifecycle, ok := handler.(Lifecycle)
+	if !ok {
+		t.Fatal("query handler does not expose lifecycle controls")
+	}
+	lifecycle.Drain()
+
+	response := performRequest(handler, "secret", `{"sql":"SELECT 1"}`)
+	if response.Code != http.StatusServiceUnavailable ||
+		response.Header().Get("Retry-After") != "1" ||
+		!strings.Contains(response.Body.String(), `"code":"endpoint_draining"`) {
+		t.Fatalf("drain status = %d, headers = %v, body = %s",
+			response.Code, response.Header(), response.Body.String())
+	}
+	if lifecycle.Ready() {
+		t.Fatal("drained endpoint reported ready")
 	}
 }
 
@@ -114,11 +162,12 @@ func TestQueryHandlerBoundsRowsAndConcurrency(t *testing.T) {
 			<-releaseQuery
 			return Result{Rows: []map[string]any{{"n": 1}, {"n": 2}}, RowCount: 2}, nil
 		}),
-		Token:          "secret",
-		Timeout:        time.Second,
-		MaxRows:        1,
-		MaxResultBytes: 1024,
-		MaxConcurrent:  1,
+		Token:             "secret",
+		Timeout:           time.Second,
+		MaxRows:           1,
+		MaxResultBytes:    1024,
+		MaxConcurrent:     1,
+		MaxConcurrentJobs: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -155,11 +204,12 @@ func TestQueryHandlerReportsAndCancelsActiveQuery(t *testing.T) {
 			<-ctx.Done()
 			return Result{}, ErrCanceled
 		}),
-		Token:          "secret",
-		Timeout:        time.Second,
-		MaxRows:        10,
-		MaxResultBytes: 1024,
-		MaxConcurrent:  1,
+		Token:             "secret",
+		Timeout:           time.Second,
+		MaxRows:           10,
+		MaxResultBytes:    1024,
+		MaxConcurrent:     1,
+		MaxConcurrentJobs: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -193,6 +243,134 @@ func TestQueryHandlerReportsAndCancelsActiveQuery(t *testing.T) {
 	}
 }
 
+func TestMultiReplicaCancellationSurvivesOwnerDrainAndRoutesOpaqueQueryID(t *testing.T) {
+	started := make(chan struct{})
+	var serverAURL, serverBURL string
+	newRoutedHandler := func(owner string) http.Handler {
+		t.Helper()
+		handler, err := NewHandler(ServerConfig{
+			Executor: executorFunc(func(ctx context.Context, _ Request) (Result, error) {
+				if owner != "pod-a" {
+					t.Fatalf("query executed on non-owner %q", owner)
+				}
+				close(started)
+				<-ctx.Done()
+				return Result{}, ErrCanceled
+			}),
+			Token:          "secret",
+			Timeout:        5 * time.Second,
+			MaxRows:        10,
+			MaxResultBytes: 1024,
+			MaxConcurrent:  1,
+			Routing: &RoutingConfig{
+				Owner:       owner,
+				PeerService: "endpoint-peers",
+				Port:        8080,
+				Token:       "secret",
+				OwnerURL: func(owner string) string {
+					if owner == "pod-a" {
+						return serverAURL
+					}
+					return serverBURL
+				},
+				PeerURLs: func(context.Context) ([]string, error) {
+					if owner == "pod-a" {
+						return []string{serverBURL}, nil
+					}
+					return []string{serverAURL}, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return handler
+	}
+
+	handlerA := newRoutedHandler("pod-a")
+	handlerB := newRoutedHandler("pod-b")
+	serverA := httptest.NewServer(handlerA)
+	defer serverA.Close()
+	serverB := httptest.NewServer(handlerB)
+	defer serverB.Close()
+	serverAURL, serverBURL = serverA.URL, serverB.URL
+
+	queryDone := make(chan *http.Response, 1)
+	go func() {
+		request, _ := http.NewRequest(
+			http.MethodPost,
+			serverAURL+"/api/v1/query",
+			strings.NewReader(`{"id":"rollout-query","sql":"SELECT sleep(5)"}`),
+		)
+		request.Header.Set("Authorization", "Bearer secret")
+		response, err := serverA.Client().Do(request)
+		if err != nil {
+			t.Errorf("submit query: %v", err)
+			return
+		}
+		queryDone <- response
+	}()
+	<-started
+
+	lifecycle := handlerA.(Lifecycle)
+	lifecycle.Drain()
+	cancelRequest, _ := http.NewRequest(
+		http.MethodDelete,
+		serverBURL+"/api/v1/queries/rollout-query",
+		nil,
+	)
+	cancelRequest.Header.Set("Authorization", "Bearer secret")
+	cancelResponse, err := serverB.Client().Do(cancelRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancelResponse.Body.Close()
+	if cancelResponse.StatusCode != http.StatusAccepted {
+		body, _ := io.ReadAll(cancelResponse.Body)
+		t.Fatalf("relay cancel status = %d, body = %s", cancelResponse.StatusCode, body)
+	}
+
+	response := <-queryDone
+	responseBody, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusConflict ||
+		!strings.Contains(string(responseBody), `"code":"query_canceled"`) {
+		t.Fatalf("owner query status = %d, body = %s", response.StatusCode, responseBody)
+	}
+	var failure struct {
+		QueryID string `json:"queryId"`
+	}
+	if err := json.Unmarshal(responseBody, &failure); err != nil {
+		t.Fatal(err)
+	}
+	if failure.QueryID == "rollout-query" || !strings.HasPrefix(failure.QueryID, "q1_") {
+		t.Fatalf("query ID did not encode opaque ownership: %q", failure.QueryID)
+	}
+	if strings.Contains(failure.QueryID, "pod-a") {
+		t.Fatalf("query ID exposed replica identity: %q", failure.QueryID)
+	}
+
+	statusRequest, _ := http.NewRequest(
+		http.MethodGet,
+		serverBURL+"/api/v1/queries/"+failure.QueryID,
+		nil,
+	)
+	statusRequest.Header.Set("Authorization", "Bearer secret")
+	statusResponse, err := serverB.Client().Do(statusRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer statusResponse.Body.Close()
+	statusBody, _ := io.ReadAll(statusResponse.Body)
+	if statusResponse.StatusCode != http.StatusOK ||
+		!strings.Contains(string(statusBody), `"state":"canceled"`) {
+		t.Fatalf("relay status = %d, body = %s", statusResponse.StatusCode, statusBody)
+	}
+}
+
 func TestQueryHandlerRejectsDuplicateAndInvalidQueryIDs(t *testing.T) {
 	started := make(chan struct{})
 	releaseQuery := make(chan struct{})
@@ -202,11 +380,12 @@ func TestQueryHandlerRejectsDuplicateAndInvalidQueryIDs(t *testing.T) {
 			<-releaseQuery
 			return Result{}, nil
 		}),
-		Token:          "secret",
-		Timeout:        time.Second,
-		MaxRows:        10,
-		MaxResultBytes: 1024,
-		MaxConcurrent:  2,
+		Token:             "secret",
+		Timeout:           time.Second,
+		MaxRows:           10,
+		MaxResultBytes:    1024,
+		MaxConcurrent:     2,
+		MaxConcurrentJobs: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -236,11 +415,12 @@ func TestQueryHandlerEnforcesResultByteLimit(t *testing.T) {
 				Rows:    []map[string]any{{"value": strings.Repeat("x", 256)}},
 			}, nil
 		}),
-		Token:          "secret",
-		Timeout:        time.Second,
-		MaxRows:        10,
-		MaxResultBytes: 128,
-		MaxConcurrent:  1,
+		Token:             "secret",
+		Timeout:           time.Second,
+		MaxRows:           10,
+		MaxResultBytes:    128,
+		MaxConcurrent:     1,
+		MaxConcurrentJobs: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -256,15 +436,72 @@ func TestQueryHandlerEnforcesResultByteLimit(t *testing.T) {
 	}
 }
 
+func TestQueryHandlerEnforcesJobAndPrincipalLimits(t *testing.T) {
+	started := make(chan struct{})
+	releaseQuery := make(chan struct{})
+	handler, err := NewHandler(ServerConfig{
+		Executor: executorFunc(func(ctx context.Context, _ Request) (Result, error) {
+			select {
+			case <-started:
+			default:
+				close(started)
+			}
+			select {
+			case <-releaseQuery:
+				return Result{Rows: []map[string]any{{"n": 1}, {"n": 2}}}, nil
+			case <-ctx.Done():
+				return Result{}, ErrCanceled
+			}
+		}),
+		Token: "secret", Timeout: time.Second, MaxRows: 10,
+		MaxResultBytes: 1024, MaxConcurrent: 2, MaxConcurrentJobs: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/query", strings.NewReader(`{"sql":"SELECT 1"}`))
+		request.Header.Set("Authorization", "Bearer secret")
+		request.Header.Set("X-DuckDB-Workload", "job")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		firstDone <- response
+	}()
+	<-started
+	secondRequest := httptest.NewRequest(http.MethodPost, "/api/v1/query", strings.NewReader(`{"sql":"SELECT 2"}`))
+	secondRequest.Header.Set("Authorization", "Bearer secret")
+	secondRequest.Header.Set("X-DuckDB-Workload", "job")
+	second := httptest.NewRecorder()
+	handler.ServeHTTP(second, secondRequest)
+	if second.Code != http.StatusTooManyRequests ||
+		second.Header().Get("Retry-After") != "1" ||
+		!strings.Contains(second.Body.String(), `"job_quota_exceeded"`) {
+		t.Fatalf("job quota response = %d %q", second.Code, second.Body.String())
+	}
+	close(releaseQuery)
+	<-firstDone
+
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/query", strings.NewReader(`{"sql":"SELECT 1"}`))
+	request.Header.Set("Authorization", "Bearer secret")
+	request.Header.Set("X-DuckDB-Quota-Max-Rows", "1")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"truncated":true`) {
+		t.Fatalf("principal row quota response = %d %q", response.Code, response.Body.String())
+	}
+}
+
 func testHandler(t *testing.T, executor Executor) http.Handler {
 	t.Helper()
 	handler, err := NewHandler(ServerConfig{
-		Executor:       executor,
-		Token:          "secret",
-		Timeout:        time.Second,
-		MaxRows:        100,
-		MaxResultBytes: 1024 * 1024,
-		MaxConcurrent:  2,
+		Executor:          executor,
+		Token:             "secret",
+		Timeout:           time.Second,
+		MaxRows:           100,
+		MaxResultBytes:    1024 * 1024,
+		MaxConcurrent:     2,
+		MaxConcurrentJobs: 1,
 	})
 	if err != nil {
 		t.Fatal(err)

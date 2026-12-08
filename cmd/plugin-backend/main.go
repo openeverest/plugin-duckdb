@@ -10,7 +10,9 @@ import (
 	"strings"
 	"time"
 
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	eventsv1 "k8s.io/api/events/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -57,6 +59,12 @@ func inClusterClient() (client.Client, error) {
 		return nil, err
 	}
 	if err := duckdbv1alpha1.AddToScheme(scheme); err != nil {
+		return nil, err
+	}
+	if err := eventsv1.AddToScheme(scheme); err != nil {
+		return nil, err
+	}
+	if err := coordinationv1.AddToScheme(scheme); err != nil {
 		return nil, err
 	}
 	kube, err := client.New(config, client.Options{Scheme: scheme})

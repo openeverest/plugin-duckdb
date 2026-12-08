@@ -1,0 +1,41 @@
+name: DuckDB release conformance
+
+on:
+  workflow_dispatch:
+    inputs:
+      config:
+        description: Repository-relative release configuration
+        required: true
+        default: test/conformance/config.example.json
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    runs-on: self-hosted
+    environment: duckdb-release
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run release journeys
+        env:
+          DUCKDB_CONFORMANCE_TOKEN: ${{ secrets.DUCKDB_CONFORMANCE_TOKEN }}
+          DUCKDB_CONFORMANCE_ROTATED_CREDENTIAL: ${{ secrets.DUCKDB_CONFORMANCE_ROTATED_CREDENTIAL }}
+          CONFORMANCE_CONFIG: ${{ inputs.config }}
+          CONFORMANCE_EVIDENCE: conformance-evidence.json
+        run: make test-conformance
+      - name: Enforce complete release evidence
+        if: always()
+        run: make conformance-gate CONFORMANCE_EVIDENCE=conformance-evidence.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: duckdb-conformance-evidence
+          path: conformance-evidence.json
+          if-no-files-found: error
+          retention-days: 14

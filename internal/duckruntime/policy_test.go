@@ -27,7 +27,8 @@ func TestResolveDefaults(t *testing.T) {
 		config.MaxResultBytes != 4*1024*1024 ||
 		config.MaxMemoryBytes != 512*1024*1024 ||
 		config.MaxSpillBytes != 4*1024*1024*1024 ||
-		config.MaxQueries != 4 {
+		config.MaxQueries != 4 ||
+		config.MaxJobs != 2 {
 		t.Fatalf("query defaults = %#v", config)
 	}
 }

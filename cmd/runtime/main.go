@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -18,6 +20,9 @@ import (
 	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
 	"github.com/openeverest/plugin-duckdb/internal/duckruntime"
 	"github.com/openeverest/plugin-duckdb/internal/query"
+	"github.com/openeverest/plugin-duckdb/internal/s3publish"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 type infoResponse struct {
@@ -76,6 +81,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	maxConcurrentJobs, err := parsePositiveInt("DUCKDB_MAX_CONCURRENT_JOBS")
+	if err != nil {
+		log.Fatal(err)
+	}
 	authToken, err := os.ReadFile(requiredEnv("DUCKDB_AUTH_TOKEN_FILE"))
 	if err != nil {
 		log.Fatalf("read query authentication token: %v", err)
@@ -84,14 +93,33 @@ func main() {
 	if token == "" {
 		log.Fatal("query authentication token is empty")
 	}
+	podName := requiredEnv("DUCKDB_POD_NAME")
+	peerService := requiredEnv("DUCKDB_PEER_SERVICE")
+	_, portText, err := net.SplitHostPort(listenAddress)
+	if err != nil {
+		log.Fatalf("parse query listen address %q: %v", listenAddress, err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port <= 0 {
+		// Runtime listens on address forms used by this controller (":8080").
+		log.Fatalf("derive query peer port from listen address %q: %v", listenAddress, err)
+	}
 
+	s3Config, s3Err := s3publish.Load(requiredEnv("DUCKDB_CONNECTION_PATH"))
+	if s3Err != nil && !errors.Is(s3Err, os.ErrNotExist) {
+		log.Fatalf("configure S3 export client: %v", s3Err)
+	}
 	runner, err := query.NewRunner(query.RunnerConfig{
 		DuckDBPath:     duckdbPath,
+		LauncherPath:   os.Getenv("DUCKDB_LAUNCHER_PATH"),
+		ConnectionPath: os.Getenv("DUCKDB_CONNECTION_PATH"),
 		StartupSQL:     os.Getenv("DUCKDB_STARTUP_SQL"),
+		TargetType:     requiredEnv("DUCKDB_TARGET_TYPE"),
 		ReadOnly:       access == string(duckdbv1alpha1.AccessModeReadOnly),
 		MaxResultRows:  maxRows,
 		MaxMemoryBytes: maxMemoryBytes,
 		MaxSpillBytes:  maxSpillBytes,
+		S3:             s3Config,
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -101,13 +129,22 @@ func main() {
 			log.Printf("close DuckDB session: %v", err)
 		}
 	}()
+	queryMetrics := query.NewMetrics(prometheus.DefaultRegisterer)
 	queryHandler, err := query.NewHandler(query.ServerConfig{
-		Executor:       runner,
-		Token:          token,
-		Timeout:        timeout,
-		MaxRows:        maxRows,
-		MaxResultBytes: maxResultBytes,
-		MaxConcurrent:  maxConcurrent,
+		Executor:          runner,
+		Token:             token,
+		Timeout:           timeout,
+		MaxRows:           maxRows,
+		MaxResultBytes:    maxResultBytes,
+		MaxConcurrent:     maxConcurrent,
+		MaxConcurrentJobs: maxConcurrentJobs,
+		Metrics:           queryMetrics,
+		Routing: &query.RoutingConfig{
+			Owner:       podName,
+			PeerService: peerService,
+			Port:        port,
+			Token:       token,
+		},
 	})
 	if err != nil {
 		log.Fatalf("configure query handler: %v", err)
@@ -139,6 +176,10 @@ func main() {
 			log.Fatal(err)
 		}
 	case <-ctx.Done():
+		if lifecycle, ok := queryHandler.(query.Lifecycle); ok {
+			lifecycle.Drain()
+		}
+		time.Sleep(2 * time.Second)
 		shutdownContext, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdownContext); err != nil {
@@ -150,7 +191,16 @@ func main() {
 func newRuntimeMux(queryHandler http.Handler, expectedVersion, access string) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
-	mux.HandleFunc("GET /readyz", healthz)
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if lifecycle, ok := queryHandler.(query.Lifecycle); ok && !lifecycle.Ready() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "draining"})
+			return
+		}
+		healthz(w, nil)
+	})
+	mux.Handle("GET /metrics", promhttp.Handler())
 	mux.Handle("/api/v1/", queryHandler)
 	mux.HandleFunc("GET /api/v1/info", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, infoResponse{

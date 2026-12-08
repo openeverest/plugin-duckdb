@@ -1,0 +1,17 @@
+{
+  "apiVersion": "duckdb.openeverest.io/v1alpha1",
+  "kind": "DuckDBEndpoint",
+  "metadata": {
+    "name": "lakehouse-legacy"
+  },
+  "spec": {
+    "target": {
+      "adapter": "ducklake",
+      "connectionSecretRef": {
+        "name": "__CONNECTION_SECRET__"
+      }
+    },
+    "accessMode": "ReadOnly",
+    "replicas": 1
+  }
+}

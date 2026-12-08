@@ -1,0 +1,41 @@
+{{- if and .Values.openeverest.enabled .Values.openeverest.externalClient.ingress.enabled }}
+{{- if not .Values.openeverest.externalClient.trustedProxyCIDRs }}
+{{- fail "openeverest.externalClient.trustedProxyCIDRs must identify only trusted TLS ingress proxies" }}
+{{- end }}
+{{- $host := required "openeverest.externalClient.ingress.host is required" .Values.openeverest.externalClient.ingress.host }}
+{{- $tlsSecret := required "openeverest.externalClient.ingress.tlsSecretName is required" .Values.openeverest.externalClient.ingress.tlsSecretName }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "plugin-duckdb.fullname" . }}-client
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "plugin-duckdb.labels" . | nindent 4 }}
+  annotations:
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/hsts: "true"
+    nginx.ingress.kubernetes.io/hsts-max-age: "31536000"
+    {{- with (omit .Values.openeverest.externalClient.ingress.annotations "nginx.ingress.kubernetes.io/force-ssl-redirect" "nginx.ingress.kubernetes.io/ssl-redirect" "nginx.ingress.kubernetes.io/hsts" "nginx.ingress.kubernetes.io/hsts-max-age") }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- with .Values.openeverest.externalClient.ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  tls:
+    - hosts:
+        - {{ $host | quote }}
+      secretName: {{ $tlsSecret | quote }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /client/v1
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "plugin-duckdb.fullname" . }}-backend
+                port:
+                  number: {{ .Values.openeverest.service.port }}
+{{- end }}
