@@ -2,11 +2,53 @@ package s3publish
 
 import (
 	"context"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestLoadTrustsTargetStorageCA(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	directory := t.TempDir()
+	files := map[string]string{
+		"storageAccessKeyId":  "key",
+		"storageSecretAccess": "secret",
+		"storageEndpoint":     server.Listener.Addr().String(),
+		"storageUseSSL":       "true",
+		"storagePathStyle":    "true",
+		"storageBucket":       "exports",
+		"storageCABundle":     string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})),
+	}
+	for name, value := range files {
+		if err := os.WriteFile(filepath.Join(directory, name), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	config, err := Load(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Client == nil {
+		t.Fatal("custom CA did not configure an HTTP client")
+	}
+	response, err := config.Client.Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("TLS probe status = %d", response.StatusCode)
+	}
+}
 
 func TestPublishUsesStableConditionalCopyAndCleansStaging(t *testing.T) {
 	var methods []string

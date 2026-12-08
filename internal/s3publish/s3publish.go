@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -52,11 +54,33 @@ func Load(directory string) (Config, error) {
 	ssl, _ := read("storageUseSSL")
 	style, _ := read("storagePathStyle")
 	bucket, _ := read("storageBucket")
-	return Config{
+	config := Config{
 		Endpoint: endpoint, Region: "us-east-1",
 		AccessKeyID: access, SecretAccessKey: secret,
 		UseSSL: ssl == "true", PathStyle: style == "true", Bucket: bucket,
-	}, nil
+	}
+	ca, err := os.ReadFile(path.Join(directory, "storageCABundle"))
+	if err == nil {
+		roots, err := x509.SystemCertPool()
+		if err != nil || roots == nil {
+			roots = x509.NewCertPool()
+		}
+		if !roots.AppendCertsFromPEM(ca) {
+			return Config{}, fmt.Errorf("storage CA bundle is invalid")
+		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		tlsConfig := &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			RootCAs:    roots,
+		}
+		transport.TLSClientConfig = tlsConfig
+		config.Client = &http.Client{
+			Timeout: 30 * time.Second, Transport: transport,
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Config{}, err
+	}
+	return config, nil
 }
 
 func (c Config) Available() bool {

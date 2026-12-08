@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -104,7 +105,10 @@ func main() {
 		log.Fatalf("derive query peer port from listen address %q: %v", listenAddress, err)
 	}
 
-	s3Config, _ := s3publish.Load(requiredEnv("DUCKDB_CONNECTION_PATH"))
+	s3Config, s3Err := s3publish.Load(requiredEnv("DUCKDB_CONNECTION_PATH"))
+	if s3Err != nil && !errors.Is(s3Err, os.ErrNotExist) {
+		log.Fatalf("configure S3 export client: %v", s3Err)
+	}
 	runner, err := query.NewRunner(query.RunnerConfig{
 		DuckDBPath:     duckdbPath,
 		LauncherPath:   os.Getenv("DUCKDB_LAUNCHER_PATH"),
