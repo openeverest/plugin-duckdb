@@ -267,7 +267,9 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if scaling != nil {
 		readyTarget = scaling.MinReplicas
 	}
-	ready := rolloutObserved && deployment.Status.ReadyReplicas >= readyTarget
+	ready := rolloutObserved &&
+		deployment.Status.UpdatedReplicas >= readyTarget &&
+		deployment.Status.ReadyReplicas >= readyTarget
 	conditionStatus := metav1.ConditionFalse
 	reason := reasonWorkloadProgressing
 	message := fmt.Sprintf("%d/%d endpoint replicas are ready",

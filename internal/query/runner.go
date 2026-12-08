@@ -31,8 +31,7 @@ const (
 	markerColumn             = "__plugin_duckdb_marker__"
 	runtimeSecretLockdownSQL = "SET allow_persistent_secrets = false;\n" +
 		"SET allow_unredacted_secrets = false;"
-	runtimeFilesystemLockdownSQL = "SET autoinstall_known_extensions = false;\n" +
-		"SET disabled_filesystems = 'LocalFileSystem';"
+	runtimeFilesystemLockdownSQL  = "SET autoinstall_known_extensions = false;"
 	runtimeConnectorExtensionsSQL = "LOAD postgres;\nLOAD httpfs;"
 )
 

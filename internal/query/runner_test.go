@@ -101,7 +101,7 @@ func TestSanitizeDuckDBError(t *testing.T) {
 	}
 }
 
-func TestStartupSQLLocksSecretsBeforeAdapterAndFilesystemAfter(t *testing.T) {
+func TestStartupSQLLocksSecretsBeforeAdapterAndCleansCredentials(t *testing.T) {
 	sql, err := startupSQL(RunnerConfig{
 		MaxMemoryBytes: 512 * 1024 * 1024,
 		MaxSpillBytes:  4 * 1024 * 1024 * 1024,
@@ -116,9 +116,8 @@ func TestStartupSQLLocksSecretsBeforeAdapterAndFilesystemAfter(t *testing.T) {
 	secretLock := strings.Index(sql, runtimeSecretLockdownSQL)
 	extensions := strings.Index(sql, runtimeConnectorExtensionsSQL)
 	adapter := strings.Index(sql, "CREATE SECRET target")
-	filesystemLock := strings.Index(sql, runtimeFilesystemLockdownSQL)
-	if secretLock < 0 || adapter < 0 || filesystemLock < 0 || extensions < 0 ||
-		secretLock >= adapter || adapter >= filesystemLock || extensions >= secretLock {
+	if secretLock < 0 || adapter < 0 || extensions < 0 ||
+		secretLock >= adapter || extensions >= secretLock {
 		t.Fatalf("startup ordering is unsafe: %q", sql)
 	}
 	cleanupSQL := credentialVariableCleanupSQL(
@@ -131,8 +130,8 @@ func TestStartupSQLLocksSecretsBeforeAdapterAndFilesystemAfter(t *testing.T) {
 	if cleanup <= adapter {
 		t.Fatalf("credential variables remain available after attachment: %q", sql)
 	}
-	if !strings.Contains(sql[cleanup:], "LocalFileSystem") {
-		t.Fatalf("startup did not restore runtime-enforced filesystem allowlist: %q", sql)
+	if strings.Contains(sql, "SET disabled_filesystems") {
+		t.Fatalf("startup installed an irreversible filesystem policy: %q", sql)
 	}
 	if !strings.Contains(cleanupSQL, "RESET VARIABLE future_token;") {
 		t.Fatalf("dynamic credential variable cleanup is incomplete: %q", cleanupSQL)
@@ -156,6 +155,7 @@ func TestClientSQLCannotReadAttachedCredentialsOrRemoteURLs(t *testing.T) {
 		"SELECT * FROM read_parquet('https://' || 'example.test/data.parquet')",
 		"SELECT * FROM postgres_scan('postgresql://db:5432/internal', 'public', 'users')",
 		"SELECT * FROM 'https://10.0.0.1/private.parquet'",
+		"SELECT * FROM query('SELECT * FROM read_parquet(''http'' || ''://169.254.169.254/x'')')",
 	}
 	for _, sql := range queries {
 		if err := validateRemoteAccess(t.Context(), Request{SQL: sql}, nil); err == nil {

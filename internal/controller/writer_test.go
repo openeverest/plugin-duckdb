@@ -48,6 +48,10 @@ func TestReconcileReadWriteEndpointOwnsTargetLeaseAndOneReplica(t *testing.T) {
 	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 1 {
 		t.Fatalf("writer replicas = %v", deployment.Spec.Replicas)
 	}
+	if deployment.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType ||
+		deployment.Spec.Strategy.RollingUpdate != nil {
+		t.Fatalf("writer rollout strategy = %#v", deployment.Spec.Strategy)
+	}
 	updated := &duckdbv1alpha1.DuckDBEndpoint{}
 	if err := kubeClient.Get(context.Background(), request.NamespacedName, updated); err != nil {
 		t.Fatal(err)

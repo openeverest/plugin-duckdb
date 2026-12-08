@@ -104,7 +104,7 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, err
 	}
 	if endpoint.Status.Endpoint == "" || endpoint.Status.QuerySecretRef == nil ||
-		!meta.IsStatusConditionTrue(endpoint.Status.Conditions, conditionReady) {
+		!endpointReadyForJobs(endpoint) {
 		return r.jobEndpointPending(ctx, original, job)
 	}
 	if endpoint.Spec.AccessMode != duckdbv1alpha1.AccessModeReadWrite {
@@ -238,6 +238,15 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+func endpointReadyForJobs(endpoint *duckdbv1alpha1.DuckDBEndpoint) bool {
+	condition := meta.FindStatusCondition(endpoint.Status.Conditions, conditionReady)
+	return condition != nil &&
+		condition.Status == metav1.ConditionTrue &&
+		condition.ObservedGeneration == endpoint.Generation &&
+		endpoint.Status.ReadyReplicas >= endpoint.Status.DesiredReplicas &&
+		endpoint.Status.ReadyReplicas > 0
 }
 
 func (r *JobReconciler) reserveJobRun(

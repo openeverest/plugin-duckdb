@@ -19,6 +19,7 @@ var remoteFunctions = map[string]bool{
 	"http_get":         true,
 	"postgres_query":   true,
 	"postgres_scan":    true,
+	"query":            true,
 	"read_blob":        true,
 	"read_csv":         true,
 	"read_csv_auto":    true,

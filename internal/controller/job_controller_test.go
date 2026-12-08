@@ -453,15 +453,17 @@ func testJobObjects() (*duckdbv1alpha1.DuckDBJob, *duckdbv1alpha1.DuckDBEndpoint
 		},
 	}
 	endpoint := &duckdbv1alpha1.DuckDBEndpoint{
-		ObjectMeta: metav1.ObjectMeta{Name: "lake-writer", Namespace: "data"},
+		ObjectMeta: metav1.ObjectMeta{Name: "lake-writer", Namespace: "data", Generation: 1},
 		Spec: duckdbv1alpha1.DuckDBEndpointSpec{
 			AccessMode: duckdbv1alpha1.AccessModeReadWrite,
 		},
 		Status: duckdbv1alpha1.DuckDBEndpointStatus{
-			Endpoint:       "lake-writer-duckdb.data.svc:8080",
-			QuerySecretRef: &corev1.LocalObjectReference{Name: "lake-writer-auth"},
+			Endpoint:        "lake-writer-duckdb.data.svc:8080",
+			QuerySecretRef:  &corev1.LocalObjectReference{Name: "lake-writer-auth"},
+			ReadyReplicas:   1,
+			DesiredReplicas: 1,
 			Conditions: []metav1.Condition{{
-				Type: conditionReady, Status: metav1.ConditionTrue,
+				Type: conditionReady, Status: metav1.ConditionTrue, ObservedGeneration: 1,
 			}},
 		},
 	}

@@ -114,10 +114,15 @@ func (r *EndpointReconciler) reconcileWorkloads(
 			}
 			deployment.Spec.Replicas = int32Ptr(policy.MinReplicas)
 		}
-		deployment.Spec.Strategy.Type = appsv1.RollingUpdateDeploymentStrategyType
-		deployment.Spec.Strategy.RollingUpdate = &appsv1.RollingUpdateDeployment{
-			MaxUnavailable: &intstr.IntOrString{Type: intstr.Int, IntVal: 0},
-			MaxSurge:       &intstr.IntOrString{Type: intstr.Int, IntVal: 1},
+		if endpoint.Spec.AccessMode == duckdbv1alpha1.AccessModeReadWrite {
+			deployment.Spec.Strategy.Type = appsv1.RecreateDeploymentStrategyType
+			deployment.Spec.Strategy.RollingUpdate = nil
+		} else {
+			deployment.Spec.Strategy.Type = appsv1.RollingUpdateDeploymentStrategyType
+			deployment.Spec.Strategy.RollingUpdate = &appsv1.RollingUpdateDeployment{
+				MaxUnavailable: &intstr.IntOrString{Type: intstr.Int, IntVal: 0},
+				MaxSurge:       &intstr.IntOrString{Type: intstr.Int, IntVal: 1},
+			}
 		}
 		deployment.Spec.MinReadySeconds = 5
 		deployment.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
