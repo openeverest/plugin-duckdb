@@ -23,6 +23,15 @@ export function isExactDuckDBNumber(value: unknown): value is ExactDuckDBNumber 
   );
 }
 
+export function finiteNumericValue(value: unknown): number | undefined {
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (!isExactDuckDBNumber(value)) return undefined;
+  const numeric = Number(value.value);
+  return Number.isFinite(numeric) && Math.abs(numeric) <= Number.MAX_SAFE_INTEGER
+    ? numeric
+    : undefined;
+}
+
 function quoteCSVCell(text: string): string {
   return `"${text.replaceAll('"', '""')}"`;
 }

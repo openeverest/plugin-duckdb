@@ -11,6 +11,12 @@ A Kubernetes-native DuckDB compute plugin for managed query endpoints. The
 portable controller and query runtime do not require OpenEverest or DuckLake.
 OpenEverest management and DuckLake target discovery are optional adapters.
 
+## OpenEverest compatibility
+
+| plugin-duckdb | OpenEverest contract | UI contract | DuckDB |
+| --- | --- | --- | --- |
+| `0.1.x` | `2.0.0-alpha.1.next` | `18.x` | `1.5.6` |
+
 ## External clients
 
 The optional OpenEverest backend exposes a TLS-ingress-wired, versioned
