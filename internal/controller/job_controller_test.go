@@ -90,7 +90,7 @@ func TestJobReconcilerDoesNotMutateTerminalRunAndReleasesQuota(t *testing.T) {
 	run.Status.Conditions = []batchv1.JobCondition{{
 		Type: batchv1.JobFailed, Status: corev1.ConditionTrue,
 	}}
-	if err := kube.Update(t.Context(), run); err != nil {
+	if err := kube.Status().Update(t.Context(), run); err != nil {
 		t.Fatal(err)
 	}
 
@@ -488,7 +488,7 @@ func testJobReconciler(
 	}
 	kube := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithStatusSubresource(&duckdbv1alpha1.DuckDBJob{}).
+		WithStatusSubresource(&duckdbv1alpha1.DuckDBJob{}, &batchv1.Job{}).
 		WithRuntimeObjects(objects...).
 		Build()
 	return &JobReconciler{
