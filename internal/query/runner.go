@@ -628,7 +628,16 @@ func (r *Runner) beginIdempotentWrite(
 		_, _ = r.run(context.Background(), "ROLLBACK;")
 		return false, err
 	}
-	if inserted.RowCount == 0 {
+	if inserted.RowCount != 1 {
+		_, _ = r.run(context.Background(), "ROLLBACK;")
+		return false, fmt.Errorf("checkpoint admission returned an invalid result")
+	}
+	acquired, ok := inserted.Rows[0]["acquired"].(bool)
+	if !ok {
+		_, _ = r.run(context.Background(), "ROLLBACK;")
+		return false, fmt.Errorf("checkpoint admission returned an invalid state")
+	}
+	if !acquired {
 		_, rollbackErr := r.run(context.Background(), "ROLLBACK;")
 		if rollbackErr != nil {
 			return false, rollbackErr
@@ -639,14 +648,20 @@ func (r *Runner) beginIdempotentWrite(
 }
 
 func idempotencyBeginSQL(table, key string) string {
+	literal := sqlStringLiteral(key)
 	return strings.Join([]string{
 		"BEGIN TRANSACTION;",
 		"CREATE TABLE IF NOT EXISTS " + table +
 			" (job_key VARCHAR, completed_at TIMESTAMPTZ);",
+		"CREATE TEMP TABLE __plugin_duckdb_job_admission AS " +
+			"SELECT EXISTS (SELECT 1 FROM " + table + " WHERE job_key = " +
+			literal + " AND completed_at IS NOT NULL) AS completed;",
+		"DELETE FROM " + table + " WHERE job_key = " + literal +
+			" AND completed_at IS NULL;",
 		"INSERT INTO " + table +
-			" (job_key) SELECT " + sqlStringLiteral(key) +
-			" WHERE NOT EXISTS (SELECT 1 FROM " + table +
-			" WHERE job_key = " + sqlStringLiteral(key) + ") RETURNING job_key;",
+			" (job_key) SELECT " + literal +
+			" WHERE NOT (SELECT completed FROM __plugin_duckdb_job_admission);",
+		"SELECT NOT completed AS acquired FROM __plugin_duckdb_job_admission;",
 	}, "\n")
 }
 
