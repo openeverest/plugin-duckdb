@@ -60,17 +60,26 @@ build: generate ## Build controller and optional plugin backend.
 .PHONY: helm-template
 helm-template: generate ## Render the chart in standalone and OpenEverest modes.
 	helm template plugin-duckdb $(CHART_DIR) \
+		--api-versions security.openshift.io/v1/SecurityContextConstraints \
 		--set openeverest.enabled=false > /tmp/plugin-duckdb-standalone.yaml
 	helm template plugin-duckdb $(CHART_DIR) \
+		--api-versions security.openshift.io/v1/SecurityContextConstraints \
 		--set openeverest.enabled=true > /tmp/plugin-duckdb-openeverest.yaml
 	@for manifest in /tmp/plugin-duckdb-standalone.yaml /tmp/plugin-duckdb-openeverest.yaml; do \
+		! grep -Eq '^[[:space:]]+(runAsUser|runAsGroup|fsGroup):' $$manifest || \
+			{ echo "chart sets fixed pod IDs in $$manifest"; exit 1; }; \
 		grep -A1 'resources: \["secrets"\]' $$manifest | \
 			grep -q 'verbs: \["get", "list", "watch", "create", "update", "patch", "delete"\]' || \
 			{ echo "controller Secret RBAC is incomplete in $$manifest"; exit 1; }; \
 		grep -A1 'resources: \["leases"\]' $$manifest | \
 			grep -q 'verbs: \["get", "list", "watch", "create", "update", "patch", "delete"\]' || \
 			{ echo "controller writer Lease RBAC is incomplete in $$manifest"; exit 1; }; \
+		grep -A1 'resources: \["duckdbendpoints/finalizers", "duckdbjobs/finalizers"\]' $$manifest | \
+			grep -q 'verbs: \["update"\]' || \
+			{ echo "controller finalizer RBAC is incomplete in $$manifest"; exit 1; }; \
 	done
+	@grep -q '^USER 65532:65532$$' Dockerfile || \
+		{ echo "plugin image must declare a non-root user"; exit 1; }
 	rm /tmp/plugin-duckdb-standalone.yaml /tmp/plugin-duckdb-openeverest.yaml
 
 .PHONY: docker-build

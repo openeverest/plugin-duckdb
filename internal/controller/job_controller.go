@@ -56,6 +56,7 @@ type JobReconciler struct {
 
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbjobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbjobs/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbjobs/finalizers,verbs=update
 // +kubebuilder:rbac:groups=batch,resources=jobs;cronjobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create
@@ -649,7 +650,6 @@ func configureRunJob(
 	}}
 	run.Spec.Template.Spec.SecurityContext = &corev1.PodSecurityContext{
 		RunAsNonRoot:   boolPtr(true),
-		FSGroup:        int64Ptr(65532),
 		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}
 	run.Spec.Template.Spec.Volumes = []corev1.Volume{{
@@ -659,7 +659,7 @@ func configureRunJob(
 			Items: []corev1.KeyToPath{{
 				Key:  authTokenKey,
 				Path: "token",
-				Mode: int32Ptr(0o440),
+				Mode: int32Ptr(0o444),
 			}},
 		}},
 	}}
@@ -683,7 +683,7 @@ func configureRunJob(
 				Items: []corev1.KeyToPath{{
 					Key:  key,
 					Path: key,
-					Mode: int32Ptr(0o440),
+					Mode: int32Ptr(0o444),
 				}},
 			}},
 		})

@@ -63,6 +63,7 @@ type EndpointReconciler struct {
 
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbendpoints,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbendpoints/status,verbs=get;update;patch
+// +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbendpoints/finalizers,verbs=update
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;update;patch;delete
