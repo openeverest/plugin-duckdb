@@ -296,12 +296,23 @@ func TestConfigureRunJobMountsOnlyConnectorSecretKey(t *testing.T) {
 	if source.SecretName != "source-db" ||
 		len(source.Items) != 1 ||
 		source.Items[0].Key != "connection-uri" ||
-		source.Items[0].Path != "connection-uri" {
+		source.Items[0].Path != "connection-uri" ||
+		source.Items[0].Mode == nil ||
+		*source.Items[0].Mode != 0o444 {
 		t.Fatalf("source Secret volume = %#v", source)
 	}
-	if run.Spec.Template.Spec.SecurityContext.FSGroup == nil ||
-		*run.Spec.Template.Spec.SecurityContext.FSGroup != 65532 {
+	security := run.Spec.Template.Spec.SecurityContext
+	if security == nil ||
+		security.RunAsNonRoot == nil ||
+		!*security.RunAsNonRoot ||
+		security.FSGroup != nil ||
+		security.SeccompProfile == nil ||
+		security.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
 		t.Fatalf("job security context = %#v", run.Spec.Template.Spec.SecurityContext)
+	}
+	if run.Spec.Template.Spec.Volumes[0].Secret.Items[0].Mode == nil ||
+		*run.Spec.Template.Spec.Volumes[0].Secret.Items[0].Mode != 0o444 {
+		t.Fatalf("auth Secret item mode = %#v", run.Spec.Template.Spec.Volumes[0].Secret.Items)
 	}
 	env := envMap(run.Spec.Template.Spec.Containers[0].Env)
 	if env["DUCKDB_JOB_SQL"] != "" ||

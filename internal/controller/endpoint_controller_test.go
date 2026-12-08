@@ -75,6 +75,24 @@ func TestReconcileResolvesValidConnectionContract(t *testing.T) {
 	if container.Image != "ghcr.io/openeverest/plugin-duckdb:test" {
 		t.Fatalf("runtime image = %q", container.Image)
 	}
+	podSecurity := deployment.Spec.Template.Spec.SecurityContext
+	if podSecurity == nil ||
+		podSecurity.RunAsNonRoot == nil ||
+		!*podSecurity.RunAsNonRoot ||
+		podSecurity.RunAsUser != nil ||
+		podSecurity.RunAsGroup != nil ||
+		podSecurity.FSGroup != nil ||
+		podSecurity.SeccompProfile == nil ||
+		podSecurity.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Fatalf("runtime Pod security context = %#v", podSecurity)
+	}
+	if deployment.Spec.Template.Spec.Volumes[1].Secret.Items[0].Mode == nil ||
+		*deployment.Spec.Template.Spec.Volumes[1].Secret.Items[0].Mode != 0o444 {
+		t.Fatalf(
+			"auth Secret item mode = %#v",
+			deployment.Spec.Template.Spec.Volumes[1].Secret.Items,
+		)
+	}
 	queryLimits := map[string]string{
 		"DUCKDB_MAX_RESULT_BYTES": "4194304",
 		"DUCKDB_MAX_MEMORY_BYTES": "536870912",

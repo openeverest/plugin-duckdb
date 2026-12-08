@@ -82,6 +82,13 @@ rules:
 - apiGroups:
   - duckdb.openeverest.io
   resources:
+  - duckdbendpoints/finalizers
+  - duckdbjobs/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - duckdb.openeverest.io
+  resources:
   - duckdbendpoints/status
   - duckdbjobs/status
   verbs:

@@ -138,7 +138,6 @@ func (r *EndpointReconciler) reconcileWorkloads(
 		deployment.Spec.Template.Spec.Tolerations = endpoint.Spec.PodTemplate.Tolerations
 		deployment.Spec.Template.Spec.SecurityContext = &corev1.PodSecurityContext{
 			RunAsNonRoot:   boolPtr(true),
-			FSGroup:        int64Ptr(65532),
 			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 		}
 		deployment.Spec.Template.Spec.Containers = []corev1.Container{{
@@ -212,7 +211,7 @@ func (r *EndpointReconciler) reconcileWorkloads(
 						Items: []corev1.KeyToPath{{
 							Key:  authTokenKey,
 							Path: authTokenKey,
-							Mode: int32Ptr(0o440),
+							Mode: int32Ptr(0o444),
 						}},
 					},
 				},
