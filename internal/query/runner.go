@@ -653,7 +653,7 @@ func idempotencyBeginSQL(table, key string) string {
 		"BEGIN TRANSACTION;",
 		"CREATE TABLE IF NOT EXISTS " + table +
 			" (job_key VARCHAR, completed_at TIMESTAMPTZ);",
-		"CREATE TEMP TABLE __plugin_duckdb_job_admission AS " +
+		"CREATE OR REPLACE TEMP TABLE __plugin_duckdb_job_admission AS " +
 			"SELECT EXISTS (SELECT 1 FROM " + table + " WHERE job_key = " +
 			literal + " AND completed_at IS NOT NULL) AS completed;",
 		"DELETE FROM " + table + " WHERE job_key = " + literal +
