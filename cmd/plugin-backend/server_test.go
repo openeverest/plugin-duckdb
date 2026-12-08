@@ -15,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -788,10 +789,18 @@ func testBackend(
 				Labels: map[string]string{
 					"app.kubernetes.io/managed-by": "everest",
 					"app.kubernetes.io/instance":   "analytics",
-					"core.openeverest.io/provider": "ducklake",
 				},
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: "core.openeverest.io/v1alpha1",
+					Kind:       "Instance",
+					Name:       "analytics",
+					Controller: ptr.To(true),
+				}},
 			},
-			Data: map[string][]byte{"targetType": []byte("ducklake")},
+			Data: map[string][]byte{
+				"targetType": []byte("ducklake"),
+				"provider":   []byte("ducklake"),
+			},
 		})
 	}
 	runtimeObjects = append(runtimeObjects, &corev1.Secret{

@@ -541,11 +541,24 @@ func (s *backendServer) canonicalEndpointInstance(
 		return duckLakeInstance{}, err
 	}
 	instanceName := strings.TrimSpace(secret.Labels["app.kubernetes.io/instance"])
-	provider := strings.TrimSpace(secret.Labels["core.openeverest.io/provider"])
+	provider := strings.TrimSpace(string(secret.Data["provider"]))
+	if provider == "" {
+		provider = strings.TrimSpace(secret.Labels["core.openeverest.io/provider"])
+	}
+	ownedByInstance := false
+	for _, owner := range secret.OwnerReferences {
+		if owner.Controller != nil && *owner.Controller &&
+			owner.APIVersion == "core.openeverest.io/v1alpha1" &&
+			owner.Kind == "Instance" &&
+			owner.Name == instanceName {
+			ownedByInstance = true
+			break
+		}
+	}
 	if instanceName == "" || secret.Labels["app.kubernetes.io/managed-by"] != "everest" ||
 		(provider != "ducklake" && provider != "provider-ducklake") ||
 		strings.TrimSpace(string(secret.Data["targetType"])) != "ducklake" ||
-		secret.Name != name {
+		secret.Name != name || !ownedByInstance {
 		return duckLakeInstance{}, errors.New("connection Secret is not canonical DuckLake state")
 	}
 	labeledInstance := strings.TrimSpace(
