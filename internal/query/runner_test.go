@@ -131,8 +131,7 @@ func TestStartupSQLLocksSecretsBeforeAdapterAndFilesystemAfter(t *testing.T) {
 	if cleanup <= adapter {
 		t.Fatalf("credential variables remain available after attachment: %q", sql)
 	}
-	if !strings.Contains(sql[cleanup:], "HTTPFileSystem") ||
-		!strings.Contains(sql[cleanup:], "LocalFileSystem") {
+	if !strings.Contains(sql[cleanup:], "LocalFileSystem") {
 		t.Fatalf("startup did not restore runtime-enforced filesystem allowlist: %q", sql)
 	}
 	if !strings.Contains(cleanupSQL, "RESET VARIABLE future_token;") {
@@ -314,7 +313,7 @@ func TestStatementScriptBindsAndCommitsOneStatement(t *testing.T) {
 	}
 }
 
-func TestStatementScriptRelocksFilesystemForRemoteConnector(t *testing.T) {
+func TestStatementScriptKeepsRemoteConnectorFilesystemAvailable(t *testing.T) {
 	script := statementScript(
 		`SELECT * FROM read_parquet($1)`,
 		"",
@@ -323,8 +322,8 @@ func TestStatementScriptRelocksFilesystemForRemoteConnector(t *testing.T) {
 		nil,
 		nil,
 	)
-	if !strings.HasPrefix(script, "SET disabled_filesystems = '';") ||
-		!strings.HasSuffix(script, runtimeFilesystemLockdownSQL) {
+	if strings.Contains(script, "SET disabled_filesystems") ||
+		!strings.HasSuffix(script, "COMMIT;") {
 		t.Fatalf("remote statement script = %q", script)
 	}
 }

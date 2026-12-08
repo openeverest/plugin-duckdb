@@ -32,7 +32,7 @@ const (
 	runtimeSecretLockdownSQL = "SET allow_persistent_secrets = false;\n" +
 		"SET allow_unredacted_secrets = false;"
 	runtimeFilesystemLockdownSQL = "SET autoinstall_known_extensions = false;\n" +
-		"SET disabled_filesystems = 'LocalFileSystem,HTTPFileSystem';"
+		"SET disabled_filesystems = 'LocalFileSystem';"
 	runtimeConnectorExtensionsSQL = "LOAD postgres;\nLOAD httpfs;"
 )
 
@@ -431,9 +431,7 @@ func statementScript(
 		}
 	}
 	statements := make([]string, 0, 10)
-	if remoteFilesystem {
-		statements = append(statements, "SET disabled_filesystems = '';")
-	}
+	_ = remoteFilesystem
 	if idempotencyKey == "" {
 		statements = append(statements, "BEGIN TRANSACTION;")
 	}
@@ -506,10 +504,6 @@ func statementScript(
 	if export == nil {
 		statements = append(statements, "COMMIT;")
 	}
-	if remoteFilesystem {
-		statements = append(statements, runtimeFilesystemLockdownSQL)
-	}
-
 	return strings.Join(statements, "\n")
 }
 
