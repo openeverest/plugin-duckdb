@@ -74,6 +74,44 @@ func TestJobReconcilerCreatesOneShotRunner(t *testing.T) {
 	}
 }
 
+func TestJobReconcilerDoesNotMutateTerminalRunAndReleasesQuota(t *testing.T) {
+	job, endpoint := testJobObjects()
+	reconciler, kube := testJobReconciler(t, job, endpoint)
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)}
+	reconcileJobTwice(t, reconciler, request)
+
+	run := &batchv1.Job{}
+	key := types.NamespacedName{Namespace: job.Namespace, Name: oneShotJobName(job)}
+	if err := kube.Get(t.Context(), key, run); err != nil {
+		t.Fatal(err)
+	}
+	originalImage := run.Spec.Template.Spec.Containers[0].Image
+	run.Status.Conditions = []batchv1.JobCondition{{
+		Type: batchv1.JobFailed, Status: corev1.ConditionTrue,
+	}}
+	if err := kube.Update(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+
+	reconciler.DefaultJobImage = "ghcr.io/openeverest/plugin-duckdb:new"
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.Get(t.Context(), key, run); err != nil {
+		t.Fatal(err)
+	}
+	if got := run.Spec.Template.Spec.Containers[0].Image; got != originalImage {
+		t.Fatalf("terminal Job image changed from %q to %q", originalImage, got)
+	}
+	leases := &coordinationv1.LeaseList{}
+	if err := kube.List(t.Context(), leases, client.InNamespace(job.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+	if len(leases.Items) != 0 {
+		t.Fatalf("terminal Job retained %d quota leases", len(leases.Items))
+	}
+}
+
 func TestJobReconcilerCreatesScheduledForbidConcurrentCronJob(t *testing.T) {
 	job, endpoint := testJobObjects()
 	job.Spec.Schedule = "*/15 * * * *"

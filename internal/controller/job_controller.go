@@ -474,13 +474,21 @@ func (r *JobReconciler) reconcileOneShotJob(
 		Name:      oneShotJobName(job),
 		Namespace: job.Namespace,
 	}}
-	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, run, func() error {
-		if err := controllerutil.SetControllerReference(job, run, r.Scheme); err != nil {
-			return err
-		}
-		return configureRunJob(job, endpoint, run, r.jobImage(job))
-	})
-	return err
+	if err := r.Get(ctx, client.ObjectKeyFromObject(run), run); err == nil {
+		return nil
+	} else if !apierrors.IsNotFound(err) {
+		return err
+	}
+	if err := controllerutil.SetControllerReference(job, run, r.Scheme); err != nil {
+		return err
+	}
+	if err := configureRunJob(job, endpoint, run, r.jobImage(job)); err != nil {
+		return err
+	}
+	if err := r.Create(ctx, run); err != nil && !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	return nil
 }
 
 func (r *JobReconciler) reconcileCronJob(
