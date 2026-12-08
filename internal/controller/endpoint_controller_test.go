@@ -273,6 +273,7 @@ func TestReconcileReportsReadyWorkload(t *testing.T) {
 		t.Fatal(err)
 	}
 	deployment.Status.ReadyReplicas = 1
+	deployment.Status.UpdatedReplicas = 1
 	deployment.Status.ObservedGeneration = deployment.Generation
 	if err := kubeClient.Status().Update(context.Background(), deployment); err != nil {
 		t.Fatal(err)
