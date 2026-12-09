@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
 
 	"github.com/openeverest/plugin-duckdb/internal/query"
 )
@@ -86,6 +88,71 @@ func TestServerRejectsInvalidCredential(t *testing.T) {
 	))
 	if err == nil {
 		t.Fatal("expected invalid credential to fail")
+	}
+}
+
+func TestPortalHonorsExecuteMaxRows(t *testing.T) {
+	portal := preparedPortal{
+		result: &query.Result{
+			Columns: []string{"value"},
+			Rows: []map[string]any{
+				{"value": int64(1)},
+				{"value": int64(2)},
+			},
+		},
+	}
+	first := &bytes.Buffer{}
+	backend := pgproto3.NewBackend(bytes.NewReader(nil), first)
+	sendRowBatch(backend, &portal, 1)
+	if err := backend.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	frontend := pgproto3.NewFrontend(bytes.NewReader(first.Bytes()), bytes.NewBuffer(nil))
+	messages := make([]pgproto3.BackendMessage, 0, 3)
+	for i := 0; i < 3; i++ {
+		message, err := frontend.Receive()
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages = append(messages, message)
+	}
+	if _, ok := messages[0].(*pgproto3.RowDescription); !ok {
+		t.Fatalf("first message = %T, want RowDescription", messages[0])
+	}
+	if _, ok := messages[1].(*pgproto3.DataRow); !ok {
+		t.Fatalf("second message = %T, want DataRow", messages[1])
+	}
+	if _, ok := messages[2].(*pgproto3.PortalSuspended); !ok {
+		t.Fatalf("third message = %T, want PortalSuspended", messages[2])
+	}
+	if portal.rowOffset != 1 || portal.result == nil {
+		t.Fatalf("portal state after suspension = %+v", portal)
+	}
+
+	second := &bytes.Buffer{}
+	backend = pgproto3.NewBackend(bytes.NewReader(nil), second)
+	sendRowBatch(backend, &portal, 0)
+	if err := backend.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	frontend = pgproto3.NewFrontend(bytes.NewReader(second.Bytes()), bytes.NewBuffer(nil))
+	row, err := frontend.Receive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	complete, err := frontend.Receive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := row.(*pgproto3.DataRow); !ok {
+		t.Fatalf("completion row = %T, want DataRow", row)
+	}
+	command, ok := complete.(*pgproto3.CommandComplete)
+	if !ok || string(command.CommandTag) != "SELECT 2" {
+		t.Fatalf("completion = %#v, want SELECT 2", complete)
+	}
+	if portal.result != nil || portal.rowOffset != 0 {
+		t.Fatalf("portal was not completed: %+v", portal)
 	}
 }
 

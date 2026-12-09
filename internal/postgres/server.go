@@ -71,6 +71,8 @@ type preparedPortal struct {
 	parameters        []any
 	resultFormatCodes []int16
 	result            *query.Result
+	rowOffset         int
+	described         bool
 }
 
 func NewServer(config ServerConfig) (*Server, error) {
@@ -134,11 +136,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	for conn := range s.conns {
 		conns = append(conns, conn)
 	}
-	for _, active := range s.active {
-		if active.cancel != nil {
-			active.cancel()
-		}
-	}
 	s.mu.Unlock()
 
 	if listener != nil {
@@ -166,6 +163,17 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	case <-done:
 		return nil
 	case <-ctx.Done():
+		s.mu.Lock()
+		cancels := make([]context.CancelFunc, 0, len(s.active))
+		for _, active := range s.active {
+			if active.cancel != nil {
+				cancels = append(cancels, active.cancel)
+			}
+		}
+		s.mu.Unlock()
+		for _, cancel := range cancels {
+			cancel()
+		}
 		for _, conn := range conns {
 			_ = conn.Close()
 		}
@@ -190,6 +198,10 @@ func (s *Server) serveConn(conn net.Conn) {
 	if err != nil {
 		return
 	}
+	if cancel, ok := message.(*pgproto3.CancelRequest); ok {
+		s.cancel(cancel.ProcessID, cancel.SecretKey)
+		return
+	}
 	if _, ok := message.(*pgproto3.SSLRequest); ok {
 		if _, err := conn.Write([]byte{'N'}); err != nil {
 			return
@@ -198,10 +210,6 @@ func (s *Server) serveConn(conn net.Conn) {
 		if err != nil {
 			return
 		}
-	}
-	if cancel, ok := message.(*pgproto3.CancelRequest); ok {
-		s.cancel(cancel.ProcessID, cancel.SecretKey)
-		return
 	}
 	startup, ok := message.(*pgproto3.StartupMessage)
 	if !ok {
@@ -478,8 +486,15 @@ func (s *Server) describe(
 			return &pgError{response: err}
 		}
 		portal.result = result
+		portal.rowOffset = 0
+		portal.described = true
 		state.portals[message.Name] = portal
-		state.backend.Send(rowDescription(*result, portal.resultFormatCodes))
+		description := rowDescription(*result, portal.resultFormatCodes)
+		if len(description.Fields) == 0 {
+			state.backend.Send(&pgproto3.NoData{})
+		} else {
+			state.backend.Send(description)
+		}
 	default:
 		return fmt.Errorf("unsupported describe target %q", message.ObjectType)
 	}
@@ -498,8 +513,6 @@ func (s *Server) execute(
 	var result *query.Result
 	if portal.result != nil {
 		result = portal.result
-		portal.result = nil
-		state.portals[message.Portal] = portal
 	} else {
 		executed, err := s.executeRequest(active, portal.statement.SQL, portal.parameters)
 		if err != nil {
@@ -507,7 +520,9 @@ func (s *Server) execute(
 		}
 		result = executed
 	}
-	sendResult(state.backend, result, portal.resultFormatCodes)
+	portal.result = result
+	sendRowBatch(state.backend, &portal, message.MaxRows)
+	state.portals[message.Portal] = portal
 	return nil
 }
 
@@ -605,13 +620,62 @@ func sendResult(
 			backend.Send(&pgproto3.DataRow{Values: values})
 		}
 	}
-	tag := "OK"
-	if len(result.Columns) > 0 {
-		tag = "SELECT " + strconv.Itoa(len(result.Rows))
-	} else if result.RowsAffected > 0 {
-		tag = "UPDATE " + strconv.FormatInt(result.RowsAffected, 10)
-	}
+	tag := commandTag(*result)
 	backend.Send(&pgproto3.CommandComplete{CommandTag: []byte(tag)})
+}
+
+func sendRowBatch(
+	backend *pgproto3.Backend,
+	portal *preparedPortal,
+	maxRows uint32,
+) {
+	description := rowDescription(*portal.result, portal.resultFormatCodes)
+	if !portal.described {
+		portal.described = true
+		if len(description.Fields) == 0 {
+			backend.Send(&pgproto3.NoData{})
+		} else {
+			backend.Send(description)
+		}
+	}
+	end := len(portal.result.Rows)
+	suspended := false
+	if maxRows > 0 && portal.rowOffset+int(maxRows) < end {
+		end = portal.rowOffset + int(maxRows)
+		suspended = true
+	}
+	for _, row := range portal.result.Rows[portal.rowOffset:end] {
+		values := make([][]byte, len(portal.result.Columns))
+		for i, column := range portal.result.Columns {
+			format := formatCode(portal.resultFormatCodes, i)
+			values[i] = encodeValue(
+				row[column],
+				format,
+				description.Fields[i].DataTypeOID,
+			)
+		}
+		backend.Send(&pgproto3.DataRow{Values: values})
+	}
+	portal.rowOffset = end
+	if suspended {
+		backend.Send(&pgproto3.PortalSuspended{})
+		return
+	}
+	backend.Send(&pgproto3.CommandComplete{
+		CommandTag: []byte(commandTag(*portal.result)),
+	})
+	portal.result = nil
+	portal.rowOffset = 0
+}
+
+func commandTag(result query.Result) string {
+	if len(result.Columns) > 0 {
+		return "SELECT " + strconv.Itoa(len(result.Rows))
+	}
+	if result.RowsAffected > 0 {
+		return "UPDATE " + strconv.FormatInt(result.RowsAffected, 10)
+	}
+	return "OK"
 }
 
 func rowDescription(result query.Result, formatCodes []int16) *pgproto3.RowDescription {
