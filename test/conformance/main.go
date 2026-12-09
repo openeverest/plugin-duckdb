@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -67,6 +68,7 @@ type config struct {
 	EndpointReplicas       int32  `json:"endpointReplicas"`
 	QueryTimeout           string `json:"queryTimeout"`
 	PythonImage            string `json:"pythonImage"`
+	PostgresClientImage    string `json:"postgresClientImage,omitempty"`
 
 	PostgresSecret  string `json:"postgresSecret,omitempty"`
 	ParquetURI      string `json:"parquetURI,omitempty"`
@@ -233,6 +235,7 @@ func validateEvidenceFile(path string) error {
 	}
 	required := map[string]bool{
 		"create-and-grant": false, "external-python-client": false,
+		"postgres-wire-client":  false,
 		"legacy-object-upgrade": false, "read-scaling": false,
 		"quota-rejection-retry": false, "imports-and-export": false,
 		"query-cancellation": false, "job-restart-idempotency": false,
@@ -275,6 +278,9 @@ func newRunner(_ context.Context, path string) (*runner, error) {
 	}
 	if cfg.PythonImage == "" {
 		cfg.PythonImage = "python:3.14-alpine"
+	}
+	if cfg.PostgresClientImage == "" {
+		cfg.PostgresClientImage = "postgres:18-alpine"
 	}
 	token := os.Getenv("DUCKDB_CONFORMANCE_TOKEN")
 	if token == "" {
@@ -338,6 +344,7 @@ func (r *runner) run(ctx context.Context) error {
 	}{
 		{"create-and-grant", r.journeyCreateAndGrant},
 		{"external-python-client", r.journeyExternalClient},
+		{"postgres-wire-client", r.journeyPostgresClient},
 		{"legacy-object-upgrade", r.journeyLegacyObject},
 		{"read-scaling", r.journeyReadScaling},
 		{"quota-rejection-retry", r.journeyQuota},
@@ -463,6 +470,45 @@ func (r *runner) setEndpointReplicas(ctx context.Context, name string, replicas 
 		return nil, fmt.Errorf("scale endpoint: %w", err)
 	}
 	return r.waitEndpoint(ctx, name, endpointReady)
+}
+
+func (r *runner) journeyPostgresClient(ctx context.Context) error {
+	patch := []byte(`{"spec":{"exposure":{"postgres":{"enabled":true,"port":5432}}}}`)
+	if _, err := r.dynamic.Resource(endpointGVR).Namespace(r.cfg.Namespace).Patch(
+		ctx,
+		r.cfg.EndpointName,
+		types.MergePatchType,
+		patch,
+		metav1.PatchOptions{},
+	); err != nil {
+		return fmt.Errorf("enable PostgreSQL endpoint: %w", err)
+	}
+	endpoint, err := r.waitEndpoint(ctx, r.cfg.EndpointName, func(obj *unstructured.Unstructured) bool {
+		address, _, _ := unstructured.NestedString(obj.Object, "status", "postgresEndpoint")
+		return endpointReady(obj) && address != ""
+	})
+	if err != nil {
+		return err
+	}
+	address, _, _ := unstructured.NestedString(endpoint.Object, "status", "postgresEndpoint")
+	username, _, _ := unstructured.NestedString(endpoint.Object, "status", "postgresUsername")
+	secret, _, _ := unstructured.NestedString(endpoint.Object, "status", "querySecretRef", "name")
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || username == "" || secret == "" {
+		return fmt.Errorf("PostgreSQL endpoint status is incomplete: address=%q username=%q secret=%q",
+			address, username, secret)
+	}
+
+	logs, err := r.runPostgresJob(ctx, "postgres-wire-client", host, port, username, secret)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(logs) != "42" {
+		return fmt.Errorf("PostgreSQL client returned %q", strings.TrimSpace(logs))
+	}
+	r.check("postgres-wire-client", "psql connected, authenticated, and executed DuckDB SQL",
+		map[string]any{"address": address, "username": username, "result": 42})
+	return nil
 }
 
 func (r *runner) journeyLegacyObject(ctx context.Context) error {
@@ -1490,6 +1536,90 @@ func (r *runner) runPythonJob(ctx context.Context, name, script, querySecret str
 		return "", fmt.Errorf("list Python client pod: %w", listErr)
 	}
 	logs, logErr := r.kube.CoreV1().Pods(r.cfg.Namespace).GetLogs(pods.Items[0].Name, &corev1.PodLogOptions{}).DoRaw(ctx)
+	if logErr != nil {
+		return "", logErr
+	}
+	return string(logs), nil
+}
+
+func (r *runner) runPostgresJob(
+	ctx context.Context,
+	name, host, port, username, querySecret string,
+) (string, error) {
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      r.cfg.EndpointName + "-" + name,
+			Namespace: r.cfg.Namespace,
+		},
+		Spec: batchv1.JobSpec{
+			BackoffLimit: ptr(int32(0)),
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				RestartPolicy: corev1.RestartPolicyNever,
+				Containers: []corev1.Container{{
+					Name:    "client",
+					Image:   r.cfg.PostgresClientImage,
+					Command: []string{"sh", "-ec"},
+					Args: []string{
+						`psql --no-psqlrc --set=ON_ERROR_STOP=1 --tuples-only --no-align ` +
+							`--command 'SELECT 42::BIGINT AS value'`,
+					},
+					Env: []corev1.EnvVar{
+						{Name: "PGHOST", Value: host},
+						{Name: "PGPORT", Value: port},
+						{Name: "PGUSER", Value: username},
+						{Name: "PGDATABASE", Value: "ducklake"},
+						{Name: "PGSSLMODE", Value: "prefer"},
+						{
+							Name: "PGPASSWORD",
+							ValueFrom: &corev1.EnvVarSource{
+								SecretKeyRef: &corev1.SecretKeySelector{
+									LocalObjectReference: corev1.LocalObjectReference{Name: querySecret},
+									Key:                  "token",
+								},
+							},
+						},
+					},
+				}},
+			}},
+		},
+	}
+	if err := r.kube.BatchV1().Jobs(r.cfg.Namespace).Delete(
+		ctx, job.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		return "", err
+	}
+	if err := poll(ctx, 500*time.Millisecond, func() (bool, error) {
+		_, err := r.kube.BatchV1().Jobs(r.cfg.Namespace).Get(ctx, job.Name, metav1.GetOptions{})
+		return apierrors.IsNotFound(err), nil
+	}); err != nil {
+		return "", err
+	}
+	created, err := r.kube.BatchV1().Jobs(r.cfg.Namespace).Create(ctx, job, metav1.CreateOptions{})
+	if err != nil {
+		return "", err
+	}
+	err = poll(ctx, 2*time.Second, func() (bool, error) {
+		current, err := r.kube.BatchV1().Jobs(r.cfg.Namespace).Get(ctx, created.Name, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		if current.Status.Failed > 0 {
+			return false, errors.New("PostgreSQL client Job failed")
+		}
+		return current.Status.Succeeded == 1, nil
+	})
+	pods, listErr := r.kube.CoreV1().Pods(r.cfg.Namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: "job-name=" + job.Name,
+	})
+	if err != nil {
+		return "", err
+	}
+	if listErr != nil || len(pods.Items) == 0 {
+		return "", fmt.Errorf("list PostgreSQL client pod: %w", listErr)
+	}
+	logs, logErr := r.kube.CoreV1().Pods(r.cfg.Namespace).GetLogs(
+		pods.Items[0].Name,
+		&corev1.PodLogOptions{},
+	).DoRaw(ctx)
 	if logErr != nil {
 		return "", logErr
 	}

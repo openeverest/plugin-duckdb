@@ -8,6 +8,7 @@ This matrix is the release contract for the six DuckDB/DuckLake epic lanes. A
 | Create and grant | required | — | — | — | required | required | OpenEverest create + plugin entitlement + ready endpoint |
 | Legacy endpoint upgrade | required | — | required | — | — | — | Minimal old object reconciles with current generation and fresh Pods |
 | Python client query | required | — | required | — | — | required | stock client, bearer query, real result |
+| PostgreSQL wire client | required | — | — | — | — | required | `psql` authenticates, negotiates SSL mode, and executes DuckDB SQL |
 | Read-only scale | required | — | required | — | — | — | requested replicas ready and queryable |
 | Quota/retry | required | required | — | — | — | — | deterministic 429 then successful retry |
 | Import/export | — | — | — | required | required | required | PostgreSQL + Parquet + independent export read |
