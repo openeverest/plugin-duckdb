@@ -19,6 +19,7 @@ import (
 
 	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
 	"github.com/openeverest/plugin-duckdb/internal/duckruntime"
+	warehousepostgres "github.com/openeverest/plugin-duckdb/internal/postgres"
 	"github.com/openeverest/plugin-duckdb/internal/query"
 	"github.com/openeverest/plugin-duckdb/internal/s3publish"
 	"github.com/prometheus/client_golang/prometheus"
@@ -35,8 +36,17 @@ type infoResponse struct {
 
 func main() {
 	var listenAddress string
+	var postgresListenAddress string
+	var postgresUsername string
 	var duckdbPath string
 	flag.StringVar(&listenAddress, "listen-address", ":8080", "HTTP listen address.")
+	flag.StringVar(
+		&postgresListenAddress,
+		"postgres-listen-address",
+		"",
+		"Optional PostgreSQL wire protocol listen address.",
+	)
+	flag.StringVar(&postgresUsername, "postgres-username", "openeverest", "PostgreSQL wire username.")
 	flag.StringVar(&duckdbPath, "duckdb-path", "/duckdb", "DuckDB executable path.")
 	flag.Parse()
 
@@ -151,6 +161,17 @@ func main() {
 	}
 
 	mux := newRuntimeMux(queryHandler, expectedVersion, access)
+	var postgresServer *warehousepostgres.Server
+	if postgresListenAddress != "" {
+		postgresServer, err = warehousepostgres.NewServer(warehousepostgres.ServerConfig{
+			Handler:  queryHandler,
+			Token:    token,
+			Username: postgresUsername,
+		})
+		if err != nil {
+			log.Fatalf("configure PostgreSQL endpoint: %v", err)
+		}
+	}
 
 	server := &http.Server{
 		Addr:              listenAddress,
@@ -163,6 +184,10 @@ func main() {
 		expectedVersion,
 		duckruntime.SourceImage,
 	)
+	if postgresServer != nil {
+		log.Printf("starting PostgreSQL wire endpoint=%s user=%s",
+			postgresListenAddress, postgresUsername)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -170,6 +195,11 @@ func main() {
 	go func() {
 		serveErr <- server.ListenAndServe()
 	}()
+	if postgresServer != nil {
+		go func() {
+			serveErr <- postgresServer.ListenAndServe(postgresListenAddress)
+		}()
+	}
 	select {
 	case err := <-serveErr:
 		if err != nil && err != http.ErrServerClosed {
@@ -182,6 +212,13 @@ func main() {
 		time.Sleep(2 * time.Second)
 		shutdownContext, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
+		if postgresServer != nil {
+			if err := postgresServer.Shutdown(shutdownContext); err != nil &&
+				!errors.Is(err, context.Canceled) &&
+				!errors.Is(err, context.DeadlineExceeded) {
+				log.Printf("PostgreSQL graceful shutdown: %v", err)
+			}
+		}
 		if err := server.Shutdown(shutdownContext); err != nil {
 			log.Printf("graceful shutdown: %v", err)
 		}
