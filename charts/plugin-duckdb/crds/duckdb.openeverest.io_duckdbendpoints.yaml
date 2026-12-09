@@ -124,6 +124,44 @@ spec:
                     maximum: 65535
                     minimum: 1
                     type: integer
+                  postgres:
+                    description: |-
+                      Postgres exposes a PostgreSQL wire-compatible endpoint for the same
+                      bounded query runtime. It is disabled by default.
+                    properties:
+                      enabled:
+                        default: false
+                        description: Enabled starts the PostgreSQL wire listener.
+                        type: boolean
+                      port:
+                        default: 5432
+                        description: Port is the PostgreSQL wire service and container
+                          port.
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
+                      tlsSecretRef:
+                        description: |-
+                          TLSSecretRef names a same-namespace TLS Secret. When configured, clients
+                          must negotiate TLS before startup. The Secret is read-only and never
+                          copied into endpoint status.
+                        properties:
+                          name:
+                            default: ""
+                            description: |-
+                              Name of the referent.
+                              This field is effectively required, but due to backwards compatibility is
+                              allowed to be empty. Instances of this type with an empty value here are
+                              almost certainly wrong.
+                              More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                            type: string
+                        type: object
+                        x-kubernetes-map-type: atomic
+                    type: object
+                    x-kubernetes-validations:
+                    - message: postgres.port is required when postgres is enabled
+                      rule: '!self.enabled || self.port != 0'
                   serviceType:
                     default: ClusterIP
                     description: ServiceType is restricted to cluster-internal exposure
@@ -574,6 +612,15 @@ spec:
                 description: ObservedGeneration is the generation most recently processed.
                 format: int64
                 type: integer
+              postgresEndpoint:
+                description: PostgresEndpoint is the internal PostgreSQL wire address
+                  when enabled.
+                type: string
+              postgresUsername:
+                description: |-
+                  PostgresUsername is the stable warehouse username. The password is stored
+                  in QuerySecretRef.
+                type: string
               querySecretRef:
                 description: |-
                   QuerySecretRef names the endpoint-owned Secret containing the query token.

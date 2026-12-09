@@ -27,7 +27,12 @@ catalog, or object-storage credentials. See
 [the client API guide](docs/client-api.md) and
 [`examples/client.py`](examples/client.py).
 
-This is an HTTP/JSON API, not PostgreSQL wire, JDBC, or ODBC.
+The `/client/v1` transport is HTTP/JSON. Endpoints can also opt into a
+cluster-internal PostgreSQL v3 wire listener for compatible clients and BI
+tools. Its stable address and username are published in endpoint status; the
+password is the endpoint-owned token in `status.querySecretRef`. A referenced
+Kubernetes TLS Secret enables PostgreSQL TLS negotiation. This compatibility
+surface executes DuckDB SQL rather than claiming the PostgreSQL SQL dialect.
 
 ## Project boundary
 

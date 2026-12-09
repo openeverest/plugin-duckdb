@@ -79,9 +79,12 @@ they do not bypass DuckDB version, timeout, result, quota, read-only, audit, or
 credential-lockdown policy. The protocol is a compatibility surface for clients
 issuing DuckDB SQL, not a claim of PostgreSQL SQL or extension compatibility.
 
-The runtime listener does not terminate TLS in this layer. TLS termination and
-external exposure are owned by the endpoint/chart layer, while the server can
-be used inside the cluster or behind a trusted TCP proxy.
+When the runtime is given `--postgres-tls-cert-file` and
+`--postgres-tls-key-file`, it requires TLS negotiation before PostgreSQL
+startup. Plain connections receive a fatal `SSL is required` response. The
+endpoint controller mounts a referenced same-namespace TLS Secret read-only and
+passes these paths to the runtime. Without a TLS Secret the listener is intended
+for a trusted cluster network only.
 
 On `SIGTERM`, readiness changes to `503` before HTTP shutdown begins. New
 queries are rejected with `endpoint_draining` and `Retry-After: 1`, while

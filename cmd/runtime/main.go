@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -38,6 +39,8 @@ func main() {
 	var listenAddress string
 	var postgresListenAddress string
 	var postgresUsername string
+	var postgresTLSCertFile string
+	var postgresTLSKeyFile string
 	var duckdbPath string
 	flag.StringVar(&listenAddress, "listen-address", ":8080", "HTTP listen address.")
 	flag.StringVar(
@@ -47,6 +50,8 @@ func main() {
 		"Optional PostgreSQL wire protocol listen address.",
 	)
 	flag.StringVar(&postgresUsername, "postgres-username", "openeverest", "PostgreSQL wire username.")
+	flag.StringVar(&postgresTLSCertFile, "postgres-tls-cert-file", "", "Optional PostgreSQL TLS certificate.")
+	flag.StringVar(&postgresTLSKeyFile, "postgres-tls-key-file", "", "Optional PostgreSQL TLS private key.")
 	flag.StringVar(&duckdbPath, "duckdb-path", "/duckdb", "DuckDB executable path.")
 	flag.Parse()
 
@@ -163,10 +168,25 @@ func main() {
 	mux := newRuntimeMux(queryHandler, expectedVersion, access)
 	var postgresServer *warehousepostgres.Server
 	if postgresListenAddress != "" {
+		var postgresTLSConfig *tls.Config
+		if (postgresTLSCertFile == "") != (postgresTLSKeyFile == "") {
+			log.Fatal("--postgres-tls-cert-file and --postgres-tls-key-file must be set together")
+		}
+		if postgresTLSCertFile != "" {
+			certificate, err := tls.LoadX509KeyPair(postgresTLSCertFile, postgresTLSKeyFile)
+			if err != nil {
+				log.Fatalf("load PostgreSQL TLS key pair: %v", err)
+			}
+			postgresTLSConfig = &tls.Config{
+				MinVersion:   tls.VersionTLS12,
+				Certificates: []tls.Certificate{certificate},
+			}
+		}
 		postgresServer, err = warehousepostgres.NewServer(warehousepostgres.ServerConfig{
-			Handler:  queryHandler,
-			Token:    token,
-			Username: postgresUsername,
+			Handler:   queryHandler,
+			Token:     token,
+			Username:  postgresUsername,
+			TLSConfig: postgresTLSConfig,
 		})
 		if err != nil {
 			log.Fatalf("configure PostgreSQL endpoint: %v", err)

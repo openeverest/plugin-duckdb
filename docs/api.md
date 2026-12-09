@@ -26,6 +26,9 @@
   active jobs. See [Quotas and usage accounting](quotas.md).
 - `spec.exposure` declares an internal query endpoint; public exposure is
   intentionally deferred.
+- `spec.exposure.postgres` optionally enables a PostgreSQL v3 wire endpoint.
+  `port` defaults to `5432`; `tlsSecretRef` enables server-side TLS from a
+  same-namespace Kubernetes TLS Secret.
 
 The CRD does not contain credentials, provider resource names, or OpenEverest
 Instance types.
@@ -169,6 +172,8 @@ Status contains:
 - the endpoint-owned query Secret reference, without its value;
 - standard Kubernetes conditions.
 - effective identity, group, and job quota policy.
+- `postgresEndpoint` and `postgresUsername` when PostgreSQL wire exposure is
+  enabled; the password is the endpoint-owned token in `querySecretRef`.
 
 The `Ready` condition reflects the endpoint Deployment rollout. A resolved
 target whose workers are unavailable is reported as `WorkloadProgressing`.

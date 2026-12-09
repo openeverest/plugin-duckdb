@@ -225,6 +225,131 @@ func TestReconcilePodMonitorScopesDuckDBMetricsToInstance(t *testing.T) {
 	}
 }
 
+func TestReconcileExposesPostgresEndpointWithTLS(t *testing.T) {
+	endpoint, secret := testObjects()
+	endpoint.Spec.Exposure.Postgres = duckdbv1alpha1.PostgresExposureSpec{
+		Enabled: true,
+		Port:    55432,
+		TLSSecretRef: &corev1.LocalObjectReference{
+			Name: "warehouse-tls",
+		},
+	}
+	tlsSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "warehouse-tls",
+			Namespace: endpoint.Namespace,
+		},
+		Type: corev1.SecretTypeTLS,
+		Data: map[string][]byte{
+			corev1.TLSCertKey:       []byte("certificate"),
+			corev1.TLSPrivateKeyKey: []byte("private key"),
+		},
+	}
+	reconciler, kubeClient := testReconciler(t, endpoint, secret, tlsSecret)
+
+	_, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+		NamespacedName: client.ObjectKeyFromObject(endpoint),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	updated := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kubeClient.Get(t.Context(), client.ObjectKeyFromObject(endpoint), updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status.PostgresEndpoint != "analytics-duckdb.data.svc:55432" ||
+		updated.Status.PostgresUsername != postgresUsername {
+		t.Fatalf("PostgreSQL status = endpoint %q username %q",
+			updated.Status.PostgresEndpoint, updated.Status.PostgresUsername)
+	}
+
+	deployment := &appsv1.Deployment{}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), deployment); err != nil {
+		t.Fatal(err)
+	}
+	container := deployment.Spec.Template.Spec.Containers[0]
+	foundListener, foundCertificate, foundKey := false, false, false
+	for _, arg := range container.Args {
+		switch {
+		case strings.HasPrefix(arg, "--postgres-listen-address=:55432"):
+			foundListener = true
+		case strings.HasSuffix(arg, "/tls.crt"):
+			foundCertificate = true
+		case strings.HasSuffix(arg, "/tls.key"):
+			foundKey = true
+		}
+	}
+	if !foundListener || !foundCertificate || !foundKey {
+		t.Fatalf("runtime PostgreSQL arguments = %#v", container.Args)
+	}
+	if len(container.Ports) != 2 || container.Ports[1].Name != "postgres" ||
+		container.Ports[1].ContainerPort != 55432 {
+		t.Fatalf("runtime container ports = %#v", container.Ports)
+	}
+	if len(deployment.Spec.Template.Spec.Volumes) != 4 ||
+		deployment.Spec.Template.Spec.Volumes[3].Secret == nil ||
+		deployment.Spec.Template.Spec.Volumes[3].Secret.SecretName != tlsSecret.Name {
+		t.Fatalf("runtime volumes = %#v", deployment.Spec.Template.Spec.Volumes)
+	}
+	if deployment.Spec.Template.Annotations[postgresTLSRevisionAnnotation] == "" {
+		t.Fatal("runtime Pod template did not record the PostgreSQL TLS revision")
+	}
+	beforeTLSRevision := deployment.Spec.Template.Annotations[postgresTLSRevisionAnnotation]
+	storedTLS := &corev1.Secret{}
+	if err := kubeClient.Get(t.Context(), client.ObjectKeyFromObject(tlsSecret), storedTLS); err != nil {
+		t.Fatal(err)
+	}
+	storedTLS.Data[corev1.TLSCertKey] = []byte("rotated certificate")
+	if err := kubeClient.Update(t.Context(), storedTLS); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+		NamespacedName: client.ObjectKeyFromObject(endpoint),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), deployment); err != nil {
+		t.Fatal(err)
+	}
+	if deployment.Spec.Template.Annotations[postgresTLSRevisionAnnotation] == beforeTLSRevision {
+		t.Fatal("PostgreSQL TLS Secret rotation did not change the runtime Pod template")
+	}
+
+	service := &corev1.Service{}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), service); err != nil {
+		t.Fatal(err)
+	}
+	if len(service.Spec.Ports) != 2 ||
+		service.Spec.Ports[1].Name != "postgres" ||
+		service.Spec.Ports[1].Port != 55432 {
+		t.Fatalf("service ports = %#v", service.Spec.Ports)
+	}
+	auth := &corev1.Secret{}
+	if err := kubeClient.Get(t.Context(), types.NamespacedName{
+		Name: queryAuthSecretName(endpoint.Name), Namespace: endpoint.Namespace,
+	}, auth); err != nil {
+		t.Fatal(err)
+	}
+	if string(auth.Data[postgresUsernameKey]) != postgresUsername {
+		t.Fatalf("PostgreSQL username Secret value = %q", auth.Data[postgresUsernameKey])
+	}
+}
+
+func TestReconcileRejectsConflictingPostgresPort(t *testing.T) {
+	endpoint, secret := testObjects()
+	endpoint.Spec.Exposure.Port = 5432
+	endpoint.Spec.Exposure.Postgres.Enabled = true
+	reconciler, _ := testReconciler(t, endpoint, secret)
+
+	_, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+		NamespacedName: client.ObjectKeyFromObject(endpoint),
+	})
+	if err == nil || !strings.Contains(err.Error(), "conflicts") {
+		t.Fatalf("expected PostgreSQL port conflict, got %v", err)
+	}
+}
+
 func TestReconcileRejectsInvalidConnectionContract(t *testing.T) {
 	endpoint, secret := testObjects()
 	delete(secret.Data, "capabilities")

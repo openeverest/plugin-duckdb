@@ -3,8 +3,15 @@ package postgres
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -156,7 +163,59 @@ func TestPortalHonorsExecuteMaxRows(t *testing.T) {
 	}
 }
 
+func TestServerRequiresTLSWhenConfigured(t *testing.T) {
+	t.Parallel()
+
+	tlsConfig := testTLSConfig(t)
+	server, address := newTestServerWithTLS(t, tlsConfig)
+	config, err := pgx.ParseConfig(fmt.Sprintf(
+		"postgres://%s:%s@%s/ducklake?sslmode=require",
+		defaultUsername,
+		url.QueryEscape(testToken),
+		address,
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got int64
+	if err := conn.QueryRow(ctx, "select 42 as value").Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != 42 {
+		t.Fatalf("value = %d, want 42", got)
+	}
+	_ = conn.Close(context.Background())
+
+	plainConfig, err := pgx.ParseConfig(fmt.Sprintf(
+		"postgres://%s:%s@%s/ducklake?sslmode=disable",
+		defaultUsername,
+		url.QueryEscape(testToken),
+		address,
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainCtx, plainCancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer plainCancel()
+	plain, err := pgx.ConnectConfig(plainCtx, plainConfig)
+	if err == nil {
+		_ = plain.Close(context.Background())
+		t.Fatal("expected plaintext connection to fail")
+	}
+	shutdownServer(t, server)
+}
+
 func newTestServer(t *testing.T) (*Server, string) {
+	return newTestServerWithTLS(t, nil)
+}
+
+func newTestServerWithTLS(t *testing.T, tlsConfig *tls.Config) (*Server, string) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -191,8 +250,9 @@ func newTestServer(t *testing.T) (*Server, string) {
 		_ = json.NewEncoder(w).Encode(result)
 	})
 	server, err := NewServer(ServerConfig{
-		Handler: handler,
-		Token:   testToken,
+		Handler:   handler,
+		Token:     testToken,
+		TLSConfig: tlsConfig,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -209,6 +269,37 @@ func newTestServer(t *testing.T) (*Server, string) {
 		}
 	})
 	return server, listener.Addr().String()
+}
+
+func testTLSConfig(t *testing.T) *tls.Config {
+	t.Helper()
+	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "127.0.0.1"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &privateKey.PublicKey, privateKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificate, err := tls.X509KeyPair(
+		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{
+			Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(privateKey),
+		}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}}
 }
 
 func shutdownServer(t *testing.T, server *Server) {

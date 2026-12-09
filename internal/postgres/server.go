@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -33,9 +34,10 @@ const (
 var parameterMarker = regexp.MustCompile(`\$(\d+)`)
 
 type ServerConfig struct {
-	Handler  http.Handler
-	Token    string
-	Username string
+	Handler   http.Handler
+	Token     string
+	Username  string
+	TLSConfig *tls.Config
 }
 
 type Server struct {
@@ -203,13 +205,38 @@ func (s *Server) serveConn(conn net.Conn) {
 		return
 	}
 	if _, ok := message.(*pgproto3.SSLRequest); ok {
-		if _, err := conn.Write([]byte{'N'}); err != nil {
-			return
+		if s.config.TLSConfig == nil {
+			if _, err := conn.Write([]byte{'N'}); err != nil {
+				return
+			}
+			message, err = backend.ReceiveStartupMessage()
+			if err != nil {
+				return
+			}
+		} else {
+			if _, err := conn.Write([]byte{'S'}); err != nil {
+				return
+			}
+			tlsConn := tls.Server(conn, s.config.TLSConfig.Clone())
+			if err := tlsConn.Handshake(); err != nil {
+				return
+			}
+			backend = pgproto3.NewBackend(tlsConn, tlsConn)
+			backend.SetMaxBodyLen(maxMessageSize)
+			message, err = backend.ReceiveStartupMessage()
+			if err != nil {
+				return
+			}
 		}
-		message, err = backend.ReceiveStartupMessage()
-		if err != nil {
-			return
-		}
+	} else if s.config.TLSConfig != nil {
+		backend.Send(&pgproto3.ErrorResponse{
+			Severity:            "FATAL",
+			SeverityUnlocalized: "FATAL",
+			Code:                "28000",
+			Message:             "SSL is required",
+		})
+		_ = backend.Flush()
+		return
 	}
 	startup, ok := message.(*pgproto3.StartupMessage)
 	if !ok {
