@@ -211,6 +211,49 @@ func TestServerRequiresTLSWhenConfigured(t *testing.T) {
 	shutdownServer(t, server)
 }
 
+func TestServerAcceptsCancellationBeforeTLSNegotiation(t *testing.T) {
+	t.Parallel()
+
+	server, address := newTestServerWithTLS(t, testTLSConfig(t))
+	cancelled := make(chan struct{}, 1)
+	const processID = 42
+	const secret = 8675309
+	active := &session{
+		server: server,
+		secret: secret,
+		cancel: func() { cancelled <- struct{}{} },
+	}
+	server.mu.Lock()
+	server.active[processID] = active
+	server.mu.Unlock()
+	t.Cleanup(func() {
+		server.mu.Lock()
+		delete(server.active, processID)
+		server.mu.Unlock()
+	})
+
+	conn, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := (&pgproto3.CancelRequest{
+		ProcessID: processID,
+		SecretKey: secret,
+	}).Encode(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write(request); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("TLS-enabled server did not forward the cancellation request")
+	}
+}
+
 func newTestServer(t *testing.T) (*Server, string) {
 	return newTestServerWithTLS(t, nil)
 }
