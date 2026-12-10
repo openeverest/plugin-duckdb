@@ -21,6 +21,7 @@
 ## Required journeys
 
 - [ ] Create/grant, ordinary Python client query, and PostgreSQL-wire `psql` query.
+- [ ] Scale-to-zero activation sleeps at zero, wakes on the first query, and returns to zero after idle timeout.
 - [ ] Read-only scale, quota rejection, and successful retry.
 - [ ] PostgreSQL import, Parquet import/export, and query cancellation.
 - [ ] Interrupted job runner and committed idempotency proof.
@@ -32,7 +33,7 @@
 ## Evidence and sign-off
 
 - [ ] `conformance-evidence.json` has `passed: true`.
-- [ ] All 14 named journeys have at least one `checks` entry.
+- [ ] All 15 named journeys have at least one `checks` entry.
 - [ ] Evidence includes no token, password, URI credential, cloud identifier,
       or response body containing connection data.
 - [ ] An old release can create/read its original DuckLake and endpoint objects

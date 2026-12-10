@@ -67,6 +67,7 @@ file is mode `0600` and never records tokens or credential values.
 | `legacy-object-upgrade` | A minimal old endpoint shape remains serviceable after candidate reconciliation | current generation and fresh rollout |
 | `external-python-client` | An ordinary Python process submits a query using the full service DNS address | answer hash plus runtime metric outcome |
 | `postgres-wire-client` | A stock `psql` process authenticates to the optional PostgreSQL wire endpoint and executes DuckDB SQL | endpoint address, username, and bounded result |
+| `scale-to-zero-activation` | An idle endpoint reaches zero workers, keeps its PostgreSQL address stable, and wakes on the first query | sleeping/ready state and worker transitions |
 | `read-scaling` | Read-only endpoint reaches the requested replicas and serves a query while ready | ready replica count and successful query |
 | `quota-rejection-retry` | One of two concurrent queries is rejected with 429; retry later succeeds | both HTTP results and retry answer |
 | `imports-and-export` | Seeded PostgreSQL and Parquet jobs produce exact values; export preserves them | exact row count and aggregates |

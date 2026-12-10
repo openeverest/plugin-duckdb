@@ -14,6 +14,7 @@
   "queryTimeout": "30s",
   "pythonImage": "python:3.14-alpine",
   "postgresClientImage": "postgres:18-alpine",
+  "activationIdleTimeout": "30s",
   "postgresSecret": "source-postgres",
   "parquetURI": "https://example.invalid/conformance/source.parquet",
   "exportURI": "s3://conformance-exports/lakehouse/result.parquet",
