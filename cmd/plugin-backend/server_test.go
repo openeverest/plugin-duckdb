@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -21,6 +22,26 @@ import (
 
 	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
 )
+
+func TestViewEndpointIncludesActivationState(t *testing.T) {
+	endpoint := &duckdbv1alpha1.DuckDBEndpoint{
+		Status: duckdbv1alpha1.DuckDBEndpointStatus{
+			Activation: &duckdbv1alpha1.ActivationStatus{
+				State:                "Sleeping",
+				GatewayReadyReplicas: 1,
+				WorkerReplicas:       0,
+			},
+		},
+	}
+	view := viewEndpoint(endpoint, duckLakeInstance{}, nil)
+	encoded, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(encoded, []byte(`"activation":{"state":"Sleeping"`)) {
+		t.Fatalf("activation state missing from endpoint view: %s", encoded)
+	}
+}
 
 const testUserJWT = "e30.eyJzdWIiOiJhbGljZTpsb2dpbiIsInByZWZlcnJlZF91c2VybmFtZSI6ImFsaWNlIiwiZ3JvdXBzIjpbImFuYWx5c3RzIl19.sig"
 
@@ -461,6 +482,45 @@ func TestCreateAutoscaledEndpointKeepsReadAuthorization(t *testing.T) {
 	if writerResponse.Code != http.StatusBadRequest {
 		t.Fatalf("writer scale status = %d, body = %s",
 			writerResponse.Code, writerResponse.Body.String())
+	}
+}
+
+func TestCreateScaleToZeroEndpointFromUIRequest(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	handler, kube := testBackend(t, everest.URL)
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/endpoints",
+		strings.NewReader(
+			`{"namespace":"team","instance":"analytics","autoscaling":`+
+				`{"minReplicas":1,"maxReplicas":8,"scaleToZero":`+
+				`{"startupTimeout":"2m","idleTimeout":"7m","pollingInterval":"1s","targetConcurrency":6}}}`,
+		),
+	)
+	request.Header.Set("X-Everest-User", testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, body = %s", response.Code, response.Body.String())
+	}
+	created := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kube.Get(t.Context(), client.ObjectKey{
+		Namespace: "team",
+		Name:      "analytics-duckdb",
+	}, created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Spec.Autoscaling == nil {
+		t.Fatal("autoscaling was not persisted")
+	}
+	activation := created.Spec.Autoscaling.ScaleToZero
+	if activation == nil ||
+		activation.IdleTimeout.Duration != 7*time.Minute ||
+		activation.StartupTimeout.Duration != 2*time.Minute ||
+		activation.TargetConcurrency != 6 {
+		t.Fatalf("scale-to-zero endpoint = %#v", created.Spec.Autoscaling)
 	}
 }
 
