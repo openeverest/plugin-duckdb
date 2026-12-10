@@ -1,0 +1,23 @@
+apiVersion: duckdb.openeverest.io/v1alpha1
+kind: DuckDBEndpoint
+metadata:
+  name: analytics-warehouse
+spec:
+  target:
+    adapter: ducklake
+    connectionSecretRef:
+      name: analytics-connection
+  accessMode: ReadOnly
+  autoscaling:
+    maxReplicas: 10
+    scaleToZero:
+      startupTimeout: 2m
+      idleTimeout: 5m
+      pollingInterval: 1s
+      targetConcurrency: 4
+  exposure:
+    postgres:
+      enabled: true
+      port: 5432
+      tlsSecretRef:
+        name: analytics-warehouse-tls

@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -29,6 +30,14 @@ type scalingPolicy struct {
 	MaxReplicas                    int32
 	TargetCPUUtilizationPercentage int32
 	ScaleDownStabilizationSeconds  int32
+	ScaleToZero                    *scaleToZeroPolicy
+}
+
+type scaleToZeroPolicy struct {
+	StartupTimeout    time.Duration
+	IdleTimeout       time.Duration
+	PollingInterval   time.Duration
+	TargetConcurrency int32
 }
 
 func resolveScalingPolicy(endpoint *duckdbv1alpha1.DuckDBEndpoint) (*scalingPolicy, error) {
@@ -78,9 +87,40 @@ func resolveScalingPolicy(endpoint *duckdbv1alpha1.DuckDBEndpoint) (*scalingPoli
 		policy.ScaleDownStabilizationSeconds > 3600 {
 		return nil, fmt.Errorf("autoscaling scaleDownStabilizationSeconds must be between 0 and 3600")
 	}
-	cpuRequest := endpoint.Spec.PodTemplate.Resources.Requests[corev1.ResourceCPU]
-	if cpuRequest.Sign() <= 0 {
-		return nil, fmt.Errorf("autoscaling requires a positive PodTemplate CPU request")
+	if spec.ScaleToZero != nil {
+		policy.ScaleToZero = &scaleToZeroPolicy{
+			StartupTimeout:    spec.ScaleToZero.StartupTimeout.Duration,
+			IdleTimeout:       spec.ScaleToZero.IdleTimeout.Duration,
+			PollingInterval:   spec.ScaleToZero.PollingInterval.Duration,
+			TargetConcurrency: spec.ScaleToZero.TargetConcurrency,
+		}
+		if policy.ScaleToZero.StartupTimeout <= 0 {
+			policy.ScaleToZero.StartupTimeout = 2 * time.Minute
+		}
+		if policy.ScaleToZero.IdleTimeout <= 0 {
+			policy.ScaleToZero.IdleTimeout = 5 * time.Minute
+		}
+		if policy.ScaleToZero.PollingInterval <= 0 {
+			policy.ScaleToZero.PollingInterval = time.Second
+		}
+		if policy.ScaleToZero.TargetConcurrency == 0 {
+			policy.ScaleToZero.TargetConcurrency = 4
+		}
+		if policy.ScaleToZero.StartupTimeout > 15*time.Minute {
+			return nil, fmt.Errorf("scale-to-zero startupTimeout must not exceed 15m")
+		}
+		if policy.ScaleToZero.IdleTimeout > 24*time.Hour {
+			return nil, fmt.Errorf("scale-to-zero idleTimeout must not exceed 24h")
+		}
+		if policy.ScaleToZero.PollingInterval < 500*time.Millisecond ||
+			policy.ScaleToZero.PollingInterval > 5*time.Minute {
+			return nil, fmt.Errorf("scale-to-zero pollingInterval must be between 500ms and 5m")
+		}
+	} else {
+		cpuRequest := endpoint.Spec.PodTemplate.Resources.Requests[corev1.ResourceCPU]
+		if cpuRequest.Sign() <= 0 {
+			return nil, fmt.Errorf("autoscaling requires a positive PodTemplate CPU request")
+		}
 	}
 	return &policy, nil
 }
@@ -211,8 +251,10 @@ func setAutoscalingStatus(
 	}
 	if endpoint.Spec.Autoscaling == nil {
 		endpoint.Status.Autoscaling = nil
+		endpoint.Status.Activation = nil
 		return condition, desired
 	}
+	endpoint.Status.Activation = nil
 	if !available || hpa == nil {
 		endpoint.Status.Autoscaling = &duckdbv1alpha1.AutoscalingStatus{
 			CurrentReplicas: deployment.Status.Replicas,

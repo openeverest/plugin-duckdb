@@ -197,6 +197,13 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 			return ctrl.Result{}, err
 		}
 	}
+	if !activationEnabled(endpoint) {
+		if err := r.removeScaleToZero(ctx, endpoint); err != nil {
+			return ctrl.Result{}, err
+		}
+	} else if err := r.removeAutoscaler(ctx, endpoint); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	deployment, err := r.reconcileWorkloads(ctx, endpoint, runtimeConfig)
 	if err != nil {
@@ -204,7 +211,31 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	}
 	var hpa *autoscalingv2.HorizontalPodAutoscaler
 	autoscalerAvailable := true
-	if scaling != nil {
+	activationAvailable := true
+	gatewayReady, gatewayReplicas, err := r.activationGatewayReady(ctx, endpoint)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if activationEnabled(endpoint) {
+		if gatewayReady {
+			activationAvailable, err = r.reconcileScaleToZero(
+				ctx, endpoint, deployment, scaling,
+			)
+			if err != nil {
+				if !isAutoscalerUnavailable(err) {
+					return ctrl.Result{}, err
+				}
+				activationAvailable = false
+			}
+			if !activationAvailable {
+				if _, err := r.restoreWorkerCapacity(
+					ctx, deployment, scaling.MinReplicas,
+				); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+		}
+	} else if scaling != nil {
 		hpa, err = r.reconcileAutoscaler(ctx, endpoint, deployment, scaling)
 		if err != nil {
 			if !isAutoscalerUnavailable(err) {
@@ -257,9 +288,21 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		Group:             group,
 		MaxConcurrentJobs: maxJobs,
 	}
-	scalingCondition, autoscalingDesired := setAutoscalingStatus(
-		endpoint, deployment, hpa, autoscalerAvailable,
-	)
+	var scalingCondition metav1.Condition
+	var autoscalingDesired int32
+	if activationEnabled(endpoint) {
+		scalingCondition, autoscalingDesired = setActivationStatus(
+			endpoint,
+			deployment,
+			gatewayReady,
+			gatewayReplicas,
+			activationAvailable,
+		)
+	} else {
+		scalingCondition, autoscalingDesired = setAutoscalingStatus(
+			endpoint, deployment, hpa, autoscalerAvailable,
+		)
+	}
 	endpoint.Status.DesiredReplicas = autoscalingDesired
 	previousScaling := meta.FindStatusCondition(original.Status.Conditions, conditionScalingActive)
 	meta.SetStatusCondition(&endpoint.Status.Conditions, scalingCondition)
@@ -278,6 +321,10 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	ready := rolloutObserved &&
 		deployment.Status.UpdatedReplicas >= readyTarget &&
 		deployment.Status.ReadyReplicas >= readyTarget
+	if activationEnabled(endpoint) {
+		ready = rolloutObserved && gatewayReady && activationAvailable
+		readyTarget = 0
+	}
 	conditionStatus := metav1.ConditionFalse
 	reason := reasonWorkloadProgressing
 	message := fmt.Sprintf("%d/%d endpoint replicas are ready",
@@ -494,6 +541,7 @@ func (r *EndpointReconciler) recordFailure(endpoint *duckdbv1alpha1.DuckDBEndpoi
 	endpoint.Status.ReadyReplicas = 0
 	endpoint.Status.DesiredReplicas = 0
 	endpoint.Status.Autoscaling = nil
+	endpoint.Status.Activation = nil
 	observeEndpointReplicas(endpoint)
 	meta.SetStatusCondition(&endpoint.Status.Conditions, metav1.Condition{
 		Type:               conditionTargetResolved,
@@ -525,6 +573,10 @@ func (r *EndpointReconciler) rejectTargetChange(
 	endpoint.Status.Endpoint = original.Status.Endpoint
 	endpoint.Status.PostgresEndpoint = original.Status.PostgresEndpoint
 	endpoint.Status.PostgresUsername = original.Status.PostgresUsername
+	if original.Status.Activation != nil {
+		activation := *original.Status.Activation
+		endpoint.Status.Activation = &activation
+	}
 	if original.Status.QuerySecretRef != nil {
 		ref := *original.Status.QuerySecretRef
 		endpoint.Status.QuerySecretRef = &ref

@@ -39,6 +39,24 @@ func TestEndpointReadyRequiresCurrentConditionAndGeneration(t *testing.T) {
 	}
 }
 
+func TestEndpointReadyAcceptsSleepingActivationAtZeroWorkers(t *testing.T) {
+	endpoint := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"generation": int64(5)},
+		"spec":     map[string]any{"replicas": int64(3)},
+		"status": map[string]any{
+			"observedGeneration": int64(5),
+			"readyReplicas":      int64(0),
+			"activation":         map[string]any{"state": "Sleeping"},
+			"conditions": []any{map[string]any{
+				"type": "Ready", "status": "True", "observedGeneration": int64(5),
+			}},
+		},
+	}}
+	if !endpointReady(endpoint) {
+		t.Fatal("stable sleeping activation endpoint should be ready")
+	}
+}
+
 func TestEndpointServicePreservesNamespaceAndPort(t *testing.T) {
 	name, port := endpointService("lakehouse-read.analytics.svc:8080")
 	if name != "lakehouse-read" || port != "8080" {

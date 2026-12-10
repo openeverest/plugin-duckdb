@@ -111,6 +111,21 @@ func (r *EndpointReconciler) reconcileWorkloads(
 	if endpoint.Spec.Exposure.Postgres.Enabled && postgresPort == port {
 		return nil, fmt.Errorf("PostgreSQL exposure port %d conflicts with the HTTP port", port)
 	}
+	activation := activationEnabled(endpoint)
+	activationWasReady := false
+	if activation {
+		activationWasReady, _, err = r.activationGatewayReady(ctx, endpoint)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var scaling *scalingPolicy
+	if activation {
+		scaling, err = resolveScalingPolicy(endpoint)
+		if err != nil {
+			return nil, err
+		}
+	}
 	postgresTLSRevision := ""
 	if endpoint.Spec.Exposure.Postgres.Enabled &&
 		endpoint.Spec.Exposure.Postgres.TLSSecretRef != nil {
@@ -143,7 +158,9 @@ func (r *EndpointReconciler) reconcileWorkloads(
 		if endpoint.Spec.Autoscaling == nil {
 			deployment.Spec.Replicas = &replicas
 		} else if deployment.Spec.Replicas == nil ||
-			(!autoscalerControlsScale && endpoint.Status.Autoscaling == nil) {
+			(!autoscalerControlsScale &&
+				(endpoint.Status.Autoscaling == nil ||
+					(!activation && endpoint.Status.Activation != nil))) {
 			policy, err := resolveScalingPolicy(endpoint)
 			if err != nil {
 				return err
@@ -220,7 +237,8 @@ func (r *EndpointReconciler) reconcileWorkloads(
 				SizeLimit: resource.NewQuantity(runtime.MaxSpillBytes, resource.BinarySI),
 			}}},
 		}
-		if endpoint.Spec.Exposure.Postgres.Enabled {
+		if endpoint.Spec.Exposure.Postgres.Enabled &&
+			(!activation || !activationWasReady) {
 			args = append(args,
 				"--postgres-listen-address=:"+strconv.FormatInt(int64(postgresPort), 10),
 				"--postgres-username="+postgresUsername,
@@ -297,14 +315,62 @@ func (r *EndpointReconciler) reconcileWorkloads(
 	if err != nil {
 		return nil, fmt.Errorf("reconcile endpoint Deployment %q: %w", name, err)
 	}
+	gatewayReady := false
+	if activation {
+		workerService := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: workerServiceName(endpoint.Name), Namespace: endpoint.Namespace},
+		}
+		_, err = controllerutil.CreateOrUpdate(ctx, r.Client, workerService, func() error {
+			if err := r.claimOwnedObject(endpoint, workerService); err != nil {
+				return err
+			}
+			workerService.Labels = labels
+			workerService.Spec.Selector = labels
+			workerService.Spec.Type = corev1.ServiceTypeClusterIP
+			workerService.Spec.Ports = []corev1.ServicePort{{
+				Name: "http", Port: port, TargetPort: intstr.FromString("http"),
+			}}
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("reconcile endpoint worker Service %q: %w", workerService.Name, err)
+		}
+		if _, err := r.reconcileActivationGateway(
+			ctx,
+			endpoint,
+			runtime,
+			scaling,
+			authSecretName,
+			postgresTLSRevision,
+			port,
+			postgresPort,
+		); err != nil {
+			return nil, err
+		}
+		gatewayReady, _, err = r.activationGatewayReady(ctx, endpoint)
+		if err != nil {
+			return nil, err
+		}
+	}
 
-	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: endpoint.Namespace}}
+	runtimeReady := deployment.Status.ObservedGeneration >= deployment.Generation &&
+		deployment.Status.ReadyReplicas >= 1
+	leavingActivation := !activation && endpoint.Status.Activation != nil
+	routeToGateway := activation && gatewayReady || leavingActivation && !runtimeReady
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+		Name: name, Namespace: endpoint.Namespace,
+	}}
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, service, func() error {
 		if err := r.claimOwnedObject(endpoint, service); err != nil {
 			return err
 		}
 		service.Labels = labels
 		service.Spec.Selector = labels
+		if routeToGateway {
+			service.Spec.Selector = map[string]string{
+				activationLabel: activationDeploymentName(endpoint.Name),
+			}
+		}
 		service.Spec.Type = corev1.ServiceTypeClusterIP
 		service.Spec.Ports = []corev1.ServicePort{{
 			Name:       "http",
@@ -322,6 +388,17 @@ func (r *EndpointReconciler) reconcileWorkloads(
 	})
 	if err != nil {
 		return nil, fmt.Errorf("reconcile endpoint Service %q: %w", name, err)
+	}
+	if !activation && runtimeReady {
+		staleWorkerService := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: workerServiceName(endpoint.Name), Namespace: endpoint.Namespace},
+		}
+		if err := r.deleteOwnedEndpointObject(ctx, endpoint, staleWorkerService); err != nil {
+			return nil, err
+		}
+		if err := r.removeActivationGateway(ctx, endpoint); err != nil {
+			return nil, err
+		}
 	}
 	peerService := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
 		Name: peerServiceName(endpoint.Name), Namespace: endpoint.Namespace,
@@ -400,10 +477,16 @@ func (r *EndpointReconciler) deleteManagedWorkloads(
 	name := workloadName(endpoint.Name)
 	objects := []client.Object{
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: endpoint.Namespace}},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
+			Name: activationDeploymentName(endpoint.Name), Namespace: endpoint.Namespace,
+		}},
 		&autoscalingv2.HorizontalPodAutoscaler{ObjectMeta: metav1.ObjectMeta{
 			Name: autoscalerName(endpoint.Name), Namespace: endpoint.Namespace,
 		}},
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: endpoint.Namespace}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{
+			Name: workerServiceName(endpoint.Name), Namespace: endpoint.Namespace,
+		}},
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{
 			Name: peerServiceName(endpoint.Name), Namespace: endpoint.Namespace,
 		}},
@@ -412,6 +495,11 @@ func (r *EndpointReconciler) deleteManagedWorkloads(
 			Namespace: endpoint.Namespace,
 		}},
 	}
+	scaledObject := &unstructured.Unstructured{}
+	scaledObject.SetGroupVersionKind(kedaScaledObjectGVK)
+	scaledObject.SetName(autoscalerName(endpoint.Name))
+	scaledObject.SetNamespace(endpoint.Namespace)
+	objects = append(objects, scaledObject)
 	for _, object := range objects {
 		err := r.Get(ctx, client.ObjectKeyFromObject(object), object)
 		switch {

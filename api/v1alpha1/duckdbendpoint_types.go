@@ -56,9 +56,7 @@ type DuckDBEndpointSpec struct {
 	PodTemplate PodTemplateSpec `json:"podTemplate,omitempty"`
 }
 
-// AutoscalingSpec defines the controller-owned HPA policy for read replicas.
-// Minimum and maximum counts are intentionally non-zero: scale-to-zero requires
-// a separate activation gateway and is not provided by this API.
+// AutoscalingSpec defines the controller-owned scaling policy for read replicas.
 // +kubebuilder:validation:XValidation:rule="self.minReplicas <= self.maxReplicas",message="minReplicas must not exceed maxReplicas"
 type AutoscalingSpec struct {
 	// MinReplicas is the minimum number of ready-capable endpoint workers.
@@ -86,6 +84,37 @@ type AutoscalingSpec struct {
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=3600
 	ScaleDownStabilizationSeconds *int32 `json:"scaleDownStabilizationSeconds,omitempty"`
+
+	// ScaleToZero keeps an activation gateway at the stable endpoint while KEDA
+	// scales DuckDB workers from zero. Only ReadOnly endpoints are supported.
+	// +optional
+	ScaleToZero *ScaleToZeroSpec `json:"scaleToZero,omitempty"`
+}
+
+type ScaleToZeroSpec struct {
+	// StartupTimeout bounds how long the activation gateway waits for a DuckDB
+	// worker after the first request.
+	// +kubebuilder:default="2m"
+	// +optional
+	StartupTimeout metav1.Duration `json:"startupTimeout,omitempty"`
+
+	// IdleTimeout is passed to KEDA as the cooldown period before the last
+	// DuckDB worker is stopped.
+	// +kubebuilder:default="5m"
+	// +optional
+	IdleTimeout metav1.Duration `json:"idleTimeout,omitempty"`
+
+	// PollingInterval controls how often KEDA reads activation demand.
+	// +kubebuilder:default="1s"
+	// +optional
+	PollingInterval metav1.Duration `json:"pollingInterval,omitempty"`
+
+	// TargetConcurrency is the desired number of active requests per worker.
+	// +kubebuilder:default=4
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1000
+	// +optional
+	TargetConcurrency int32 `json:"targetConcurrency,omitempty"`
 }
 
 type TargetReference struct {
@@ -304,6 +333,9 @@ type DuckDBEndpointStatus struct {
 	// Autoscaling reports the observed HPA state when enabled.
 	Autoscaling *AutoscalingStatus `json:"autoscaling,omitempty"`
 
+	// Activation reports the stable gateway and worker state for scale-to-zero.
+	Activation *ActivationStatus `json:"activation,omitempty"`
+
 	// Conditions describe target resolution and rollout state.
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
@@ -323,6 +355,17 @@ type AutoscalingStatus struct {
 
 	// LastScaleTime is the last HPA scale transition, when available.
 	LastScaleTime *metav1.Time `json:"lastScaleTime,omitempty"`
+}
+
+type ActivationStatus struct {
+	// State is one of Unavailable, Sleeping, Starting, or Ready.
+	State string `json:"state,omitempty"`
+
+	// GatewayReadyReplicas is the number of ready always-on activation gateways.
+	GatewayReadyReplicas int32 `json:"gatewayReadyReplicas,omitempty"`
+
+	// WorkerReplicas is the current DuckDB worker replica count.
+	WorkerReplicas int32 `json:"workerReplicas,omitempty"`
 }
 
 // +kubebuilder:object:root=true

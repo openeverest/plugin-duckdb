@@ -9,6 +9,7 @@ This matrix is the release contract for the six DuckDB/DuckLake epic lanes. A
 | Legacy endpoint upgrade | required | — | required | — | — | — | Minimal old object reconciles with current generation and fresh Pods |
 | Python client query | required | — | required | — | — | required | stock client, bearer query, real result |
 | PostgreSQL wire client | required | — | — | — | — | required | `psql` authenticates, negotiates SSL mode, and executes DuckDB SQL |
+| Scale-to-zero activation | required | — | required | — | — | required | zero-worker sleep, buffered first query, wake, and idle return to zero |
 | Read-only scale | required | — | required | — | — | — | requested replicas ready and queryable |
 | Quota/retry | required | required | — | — | — | — | deterministic 429 then successful retry |
 | Import/export | — | — | — | required | required | required | PostgreSQL + Parquet + independent export read |

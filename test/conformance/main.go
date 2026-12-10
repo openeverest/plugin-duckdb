@@ -69,6 +69,7 @@ type config struct {
 	QueryTimeout           string `json:"queryTimeout"`
 	PythonImage            string `json:"pythonImage"`
 	PostgresClientImage    string `json:"postgresClientImage,omitempty"`
+	ActivationIdleTimeout  string `json:"activationIdleTimeout,omitempty"`
 
 	PostgresSecret  string `json:"postgresSecret,omitempty"`
 	ParquetURI      string `json:"parquetURI,omitempty"`
@@ -235,8 +236,9 @@ func validateEvidenceFile(path string) error {
 	}
 	required := map[string]bool{
 		"create-and-grant": false, "external-python-client": false,
-		"postgres-wire-client":  false,
-		"legacy-object-upgrade": false, "read-scaling": false,
+		"postgres-wire-client":     false,
+		"scale-to-zero-activation": false,
+		"legacy-object-upgrade":    false, "read-scaling": false,
 		"quota-rejection-retry": false, "imports-and-export": false,
 		"query-cancellation": false, "job-restart-idempotency": false,
 		"credential-rotation": false, "endpoint-upgrade-controller-restart": false,
@@ -281,6 +283,9 @@ func newRunner(_ context.Context, path string) (*runner, error) {
 	}
 	if cfg.PostgresClientImage == "" {
 		cfg.PostgresClientImage = "postgres:18-alpine"
+	}
+	if cfg.ActivationIdleTimeout == "" {
+		cfg.ActivationIdleTimeout = "30s"
 	}
 	token := os.Getenv("DUCKDB_CONFORMANCE_TOKEN")
 	if token == "" {
@@ -353,6 +358,7 @@ func (r *runner) run(ctx context.Context) error {
 		{"job-restart-idempotency", r.journeyJobRestart},
 		{"credential-rotation", r.journeyCredentialRotation},
 		{"endpoint-upgrade-controller-restart", r.journeyUpgradeRestart},
+		{"scale-to-zero-activation", r.journeyScaleToZeroActivation},
 		{"backup-pitr-restore", r.journeyRecovery},
 		{"inventory-freshness", r.journeyInventory},
 		{"maintenance-safety", r.journeyMaintenance},
@@ -585,6 +591,10 @@ func endpointReady(obj *unstructured.Unstructured) bool {
 			isReady = true
 		}
 	}
+	_, activation, _ := unstructured.NestedMap(obj.Object, "status", "activation")
+	if activation {
+		return observed == obj.GetGeneration() && isReady
+	}
 	return desired > 0 && ready >= desired && observed == obj.GetGeneration() && isReady
 }
 
@@ -602,6 +612,27 @@ func (r *runner) endpointPodUIDs(ctx context.Context, endpoint string) (map[stri
 		uids[string(pods.Items[i].UID)] = struct{}{}
 	}
 	return uids, nil
+}
+
+func waitDeploymentReplicas(
+	ctx context.Context,
+	kube kubernetes.Interface,
+	namespace, name string,
+	accept func(int32) bool,
+) error {
+	return poll(ctx, 2*time.Second, func() (bool, error) {
+		deployment, err := kube.AppsV1().Deployments(namespace).Get(
+			ctx, name, metav1.GetOptions{},
+		)
+		if err != nil {
+			return false, err
+		}
+		replicas := int32(0)
+		if deployment.Spec.Replicas != nil {
+			replicas = *deployment.Spec.Replicas
+		}
+		return accept(replicas), nil
+	})
 }
 
 func mustPodUIDs(r *runner, ctx context.Context, endpoint string) map[string]struct{} {
@@ -1063,6 +1094,127 @@ func (r *runner) journeyUpgradeRestart(ctx context.Context) error {
 	}
 	r.check("endpoint-upgrade-controller-restart", "endpoint upgraded and controller restart preserved service",
 		map[string]any{"controllerPods": len(pods.Items), "runtimeUpgraded": true})
+	return nil
+}
+
+func (r *runner) journeyScaleToZeroActivation(ctx context.Context) error {
+	patch, err := json.Marshal(map[string]any{
+		"spec": map[string]any{
+			"autoscaling": map[string]any{
+				"maxReplicas": r.cfg.EndpointReplicas,
+				"scaleToZero": map[string]any{
+					"startupTimeout":    "2m",
+					"idleTimeout":       r.cfg.ActivationIdleTimeout,
+					"pollingInterval":   "1s",
+					"targetConcurrency": 1,
+				},
+			},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := r.dynamic.Resource(endpointGVR).Namespace(r.cfg.Namespace).Patch(
+		ctx,
+		r.cfg.EndpointName,
+		types.MergePatchType,
+		patch,
+		metav1.PatchOptions{},
+	); err != nil {
+		return fmt.Errorf("enable scale-to-zero: %w", err)
+	}
+
+	sleeping, err := r.waitEndpoint(ctx, r.cfg.EndpointName, func(obj *unstructured.Unstructured) bool {
+		state, _, _ := unstructured.NestedString(obj.Object, "status", "activation", "state")
+		return state == "Sleeping"
+	})
+	if err != nil {
+		return err
+	}
+	address, _, _ := unstructured.NestedString(sleeping.Object, "status", "endpoint")
+	workerName, _ := endpointService(address)
+	if workerName == "" {
+		return fmt.Errorf("endpoint address %q did not contain a Service name", address)
+	}
+	if err := waitDeploymentReplicas(ctx, r.kube, r.cfg.Namespace, workerName, func(replicas int32) bool {
+		return replicas == 0
+	}); err != nil {
+		return err
+	}
+	r.check("scale-to-zero-activation", "idle endpoint reached zero DuckDB workers",
+		map[string]any{"state": "Sleeping", "workerReplicas": 0})
+
+	postgresAddress, _, _ := unstructured.NestedString(
+		sleeping.Object, "status", "postgresEndpoint",
+	)
+	username, _, _ := unstructured.NestedString(
+		sleeping.Object, "status", "postgresUsername",
+	)
+	secret, _, _ := unstructured.NestedString(
+		sleeping.Object, "status", "querySecretRef", "name",
+	)
+	host, port, err := net.SplitHostPort(postgresAddress)
+	if err != nil || username == "" || secret == "" {
+		return fmt.Errorf("PostgreSQL endpoint status is incomplete: address=%q username=%q secret=%q",
+			postgresAddress, username, secret)
+	}
+	logs, err := r.runPostgresJob(
+		ctx,
+		"scale-to-zero-client",
+		host,
+		port,
+		username,
+		secret,
+	)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(logs) != "42" {
+		return fmt.Errorf("activation client returned %q", strings.TrimSpace(logs))
+	}
+	if err := waitDeploymentReplicas(ctx, r.kube, r.cfg.Namespace, workerName, func(replicas int32) bool {
+		return replicas > 0
+	}); err != nil {
+		return err
+	}
+	_, err = r.waitEndpoint(ctx, r.cfg.EndpointName, func(obj *unstructured.Unstructured) bool {
+		state, _, _ := unstructured.NestedString(obj.Object, "status", "activation", "state")
+		workerReplicas, _, _ := unstructured.NestedInt64(
+			obj.Object, "status", "activation", "workerReplicas",
+		)
+		return state == "Ready" && workerReplicas > 0
+	})
+	if err != nil {
+		return err
+	}
+	r.check("scale-to-zero-activation",
+		"first PostgreSQL query woke a worker and completed through the stable endpoint",
+		map[string]any{"state": "Ready", "result": 42})
+
+	sleepingAgain, err := r.waitEndpoint(ctx, r.cfg.EndpointName, func(obj *unstructured.Unstructured) bool {
+		state, _, _ := unstructured.NestedString(obj.Object, "status", "activation", "state")
+		workerReplicas, _, _ := unstructured.NestedInt64(
+			obj.Object, "status", "activation", "workerReplicas",
+		)
+		return state == "Sleeping" && workerReplicas == 0
+	})
+	if err != nil {
+		return err
+	}
+	if err := waitDeploymentReplicas(ctx, r.kube, r.cfg.Namespace, workerName, func(replicas int32) bool {
+		return replicas == 0
+	}); err != nil {
+		return err
+	}
+	finalAddress, _, _ := unstructured.NestedString(
+		sleepingAgain.Object, "status", "postgresEndpoint",
+	)
+	r.check("scale-to-zero-activation",
+		"idle warehouse returned to zero workers without changing its endpoint",
+		map[string]any{
+			"state":   "Sleeping",
+			"address": finalAddress,
+		})
 	return nil
 }
 
