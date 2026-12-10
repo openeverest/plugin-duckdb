@@ -65,6 +65,27 @@ result. The server enforces row and encoded-byte limits, while DuckDB is
 configured with explicit memory and temporary-directory limits. Client or
 explicit cancellation terminates and recreates the DuckDB session.
 
+## PostgreSQL wire compatibility
+
+The runtime can optionally listen for PostgreSQL v3 wire-protocol clients when
+started with `--postgres-listen-address`. Clients authenticate with the fixed
+warehouse username configured by `--postgres-username` and the same
+endpoint-owned query token used by the HTTP query API. The listener supports
+simple queries plus prepared statements and portals through PostgreSQL's
+extended protocol.
+
+PostgreSQL statements are translated into the existing bounded query request;
+they do not bypass DuckDB version, timeout, result, quota, read-only, audit, or
+credential-lockdown policy. The protocol is a compatibility surface for clients
+issuing DuckDB SQL, not a claim of PostgreSQL SQL or extension compatibility.
+
+When the runtime is given `--postgres-tls-cert-file` and
+`--postgres-tls-key-file`, it requires TLS negotiation before PostgreSQL
+startup. Plain connections receive a fatal `SSL is required` response. The
+endpoint controller mounts a referenced same-namespace TLS Secret read-only and
+passes these paths to the runtime. Without a TLS Secret the listener is intended
+for a trusted cluster network only.
+
 On `SIGTERM`, readiness changes to `503` before HTTP shutdown begins. New
 queries are rejected with `endpoint_draining` and `Retry-After: 1`, while
 already-admitted requests may finish during the grace period. The Deployment

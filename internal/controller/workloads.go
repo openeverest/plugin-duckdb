@@ -27,14 +27,18 @@ import (
 )
 
 const (
-	runtimeContainerName = "runtime"
-	connectionMountPath  = "/var/run/plugin-duckdb/connection"
-	authMountPath        = "/var/run/plugin-duckdb/auth"
-	authTokenKey         = "token"
-	endpointLabel        = "duckdb.openeverest.io/endpoint"
-	managedByLabel       = "app.kubernetes.io/managed-by"
-	managedByValue       = "plugin-duckdb"
-	peerServiceSuffix    = "-peers"
+	runtimeContainerName          = "runtime"
+	connectionMountPath           = "/var/run/plugin-duckdb/connection"
+	authMountPath                 = "/var/run/plugin-duckdb/auth"
+	authTokenKey                  = "token"
+	postgresUsernameKey           = "postgres-username"
+	postgresUsername              = "openeverest"
+	postgresTLSMountPath          = "/var/run/plugin-duckdb/postgres-tls"
+	endpointLabel                 = "duckdb.openeverest.io/endpoint"
+	managedByLabel                = "app.kubernetes.io/managed-by"
+	managedByValue                = "plugin-duckdb"
+	peerServiceSuffix             = "-peers"
+	postgresTLSRevisionAnnotation = "duckdb.openeverest.io/postgres-tls-revision"
 )
 
 func (r *EndpointReconciler) reconcileWorkloads(
@@ -49,15 +53,18 @@ func (r *EndpointReconciler) reconcileWorkloads(
 		if err := r.claimOwnedObject(endpoint, authSecret); err != nil {
 			return err
 		}
-		if len(authSecret.Data[authTokenKey]) != 0 {
-			return nil
+		if authSecret.Data == nil {
+			authSecret.Data = make(map[string][]byte)
 		}
-		token := make([]byte, 32)
-		if _, err := rand.Read(token); err != nil {
-			return fmt.Errorf("generate query authentication token: %w", err)
+		if len(authSecret.Data[authTokenKey]) == 0 {
+			token := make([]byte, 32)
+			if _, err := rand.Read(token); err != nil {
+				return fmt.Errorf("generate query authentication token: %w", err)
+			}
+			authSecret.Data[authTokenKey] = []byte(hex.EncodeToString(token))
 		}
 		authSecret.Type = corev1.SecretTypeOpaque
-		authSecret.Data = map[string][]byte{authTokenKey: []byte(hex.EncodeToString(token))}
+		authSecret.Data[postgresUsernameKey] = []byte(postgresUsername)
 		return nil
 	})
 	if err != nil {
@@ -97,6 +104,35 @@ func (r *EndpointReconciler) reconcileWorkloads(
 	if port == 0 {
 		port = 8080
 	}
+	postgresPort := endpoint.Spec.Exposure.Postgres.Port
+	if postgresPort == 0 {
+		postgresPort = 5432
+	}
+	if endpoint.Spec.Exposure.Postgres.Enabled && postgresPort == port {
+		return nil, fmt.Errorf("PostgreSQL exposure port %d conflicts with the HTTP port", port)
+	}
+	postgresTLSRevision := ""
+	if endpoint.Spec.Exposure.Postgres.Enabled &&
+		endpoint.Spec.Exposure.Postgres.TLSSecretRef != nil {
+		tlsSecret := &corev1.Secret{}
+		name := endpoint.Spec.Exposure.Postgres.TLSSecretRef.Name
+		if err := r.Get(ctx, types.NamespacedName{
+			Namespace: endpoint.Namespace,
+			Name:      name,
+		}, tlsSecret); err != nil {
+			return nil, fmt.Errorf("get PostgreSQL TLS Secret %q: %w", name, err)
+		}
+		if len(tlsSecret.Data[corev1.TLSCertKey]) == 0 ||
+			len(tlsSecret.Data[corev1.TLSPrivateKeyKey]) == 0 {
+			return nil, fmt.Errorf(
+				"PostgreSQL TLS Secret %q must contain %q and %q",
+				name,
+				corev1.TLSCertKey,
+				corev1.TLSPrivateKeyKey,
+			)
+		}
+		postgresTLSRevision = tlsSecret.ResourceVersion
+	}
 
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: endpoint.Namespace}}
 	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, deployment, func() error {
@@ -131,6 +167,11 @@ func (r *EndpointReconciler) reconcileWorkloads(
 			deployment.Spec.Template.Annotations,
 			map[string]string{"duckdb.openeverest.io/connection-revision": runtime.SecretRevision},
 		)
+		if postgresTLSRevision == "" {
+			delete(deployment.Spec.Template.Annotations, postgresTLSRevisionAnnotation)
+		} else {
+			deployment.Spec.Template.Annotations[postgresTLSRevisionAnnotation] = postgresTLSRevision
+		}
 		deployment.Spec.Template.Spec.ServiceAccountName = endpoint.Spec.PodTemplate.ServiceAccountName
 		deployment.Spec.Template.Spec.Subdomain = peerServiceName(endpoint.Name)
 		deployment.Spec.Template.Spec.TerminationGracePeriodSeconds = int64Ptr(30)
@@ -140,61 +181,20 @@ func (r *EndpointReconciler) reconcileWorkloads(
 			RunAsNonRoot:   boolPtr(true),
 			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 		}
-		deployment.Spec.Template.Spec.Containers = []corev1.Container{{
-			Name:            runtimeContainerName,
-			Image:           runtime.Image,
-			ImagePullPolicy: corev1.PullIfNotPresent,
-			Command:         []string{"/runtime"},
-			Args: []string{
-				"--listen-address=:" + strconv.FormatInt(int64(port), 10),
-				"--duckdb-path=/duckdb",
-			},
-			Env: []corev1.EnvVar{
-				{
-					Name: "DUCKDB_POD_NAME",
-					ValueFrom: &corev1.EnvVarSource{
-						FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
-					},
-				},
-				{Name: "DUCKDB_PEER_SERVICE", Value: peerServiceName(endpoint.Name)},
-				{Name: "DUCKDB_VERSION", Value: runtime.Version},
-				{Name: "DUCKDB_TARGET_TYPE", Value: runtime.TargetType},
-				{Name: "DUCKDB_ENDPOINT_NAME", Value: endpoint.Name},
-				{Name: "DUCKDB_ACCESS_MODE", Value: string(runtime.Access)},
-				{Name: "DUCKDB_QUERY_TIMEOUT", Value: runtime.Timeout},
-				{Name: "DUCKDB_MAX_RESULT_ROWS", Value: strconv.FormatInt(runtime.MaxRows, 10)},
-				{Name: "DUCKDB_MAX_RESULT_BYTES", Value: strconv.FormatInt(runtime.MaxResultBytes, 10)},
-				{Name: "DUCKDB_MAX_MEMORY_BYTES", Value: strconv.FormatInt(runtime.MaxMemoryBytes, 10)},
-				{Name: "DUCKDB_MAX_SPILL_BYTES", Value: strconv.FormatInt(runtime.MaxSpillBytes, 10)},
-				{Name: "DUCKDB_MAX_CONCURRENT", Value: strconv.FormatInt(int64(runtime.MaxQueries), 10)},
-				{Name: "DUCKDB_MAX_CONCURRENT_JOBS", Value: strconv.FormatInt(int64(runtime.MaxJobs), 10)},
-				{Name: "DUCKDB_STARTUP_SQL", Value: runtime.StartupSQL},
-				{Name: "DUCKDB_CONNECTION_PATH", Value: connectionMountPath},
-				{Name: "DUCKDB_LAUNCHER_PATH", Value: "/duckdb-launcher"},
-				{Name: "DUCKDB_AUTH_TOKEN_FILE", Value: authMountPath + "/" + authTokenKey},
-				{Name: "TMPDIR", Value: "/tmp"},
-			},
-			Ports: []corev1.ContainerPort{{
-				Name:          "http",
-				ContainerPort: port,
-			}},
-			ReadinessProbe: probe(corev1.URISchemeHTTP, "/readyz", "http"),
-			LivenessProbe:  probe(corev1.URISchemeHTTP, "/healthz", "http"),
-			Resources:      endpoint.Spec.PodTemplate.Resources,
-			SecurityContext: &corev1.SecurityContext{
-				AllowPrivilegeEscalation: boolPtr(false),
-				Capabilities: &corev1.Capabilities{
-					Drop: []corev1.Capability{"ALL"},
-				},
-				ReadOnlyRootFilesystem: boolPtr(true),
-			},
-			VolumeMounts: []corev1.VolumeMount{
-				{Name: "connection", MountPath: connectionMountPath, ReadOnly: true},
-				{Name: "auth", MountPath: authMountPath, ReadOnly: true},
-				{Name: "tmp", MountPath: "/tmp"},
-			},
+		args := []string{
+			"--listen-address=:" + strconv.FormatInt(int64(port), 10),
+			"--duckdb-path=/duckdb",
+		}
+		containerPorts := []corev1.ContainerPort{{
+			Name:          "http",
+			ContainerPort: port,
 		}}
-		deployment.Spec.Template.Spec.Volumes = []corev1.Volume{
+		volumeMounts := []corev1.VolumeMount{
+			{Name: "connection", MountPath: connectionMountPath, ReadOnly: true},
+			{Name: "auth", MountPath: authMountPath, ReadOnly: true},
+			{Name: "tmp", MountPath: "/tmp"},
+		}
+		volumes := []corev1.Volume{
 			{
 				Name: "connection",
 				VolumeSource: corev1.VolumeSource{
@@ -220,6 +220,78 @@ func (r *EndpointReconciler) reconcileWorkloads(
 				SizeLimit: resource.NewQuantity(runtime.MaxSpillBytes, resource.BinarySI),
 			}}},
 		}
+		if endpoint.Spec.Exposure.Postgres.Enabled {
+			args = append(args,
+				"--postgres-listen-address=:"+strconv.FormatInt(int64(postgresPort), 10),
+				"--postgres-username="+postgresUsername,
+			)
+			containerPorts = append(containerPorts, corev1.ContainerPort{
+				Name:          "postgres",
+				ContainerPort: postgresPort,
+			})
+			if endpoint.Spec.Exposure.Postgres.TLSSecretRef != nil {
+				args = append(args,
+					"--postgres-tls-cert-file="+postgresTLSMountPath+"/tls.crt",
+					"--postgres-tls-key-file="+postgresTLSMountPath+"/tls.key",
+				)
+				volumeMounts = append(volumeMounts, corev1.VolumeMount{
+					Name: "postgres-tls", MountPath: postgresTLSMountPath, ReadOnly: true,
+				})
+				volumes = append(volumes, corev1.Volume{
+					Name: "postgres-tls",
+					VolumeSource: corev1.VolumeSource{
+						Secret: &corev1.SecretVolumeSource{
+							SecretName: endpoint.Spec.Exposure.Postgres.TLSSecretRef.Name,
+						},
+					},
+				})
+			}
+		}
+		deployment.Spec.Template.Spec.Containers = []corev1.Container{{
+			Name:            runtimeContainerName,
+			Image:           runtime.Image,
+			ImagePullPolicy: corev1.PullIfNotPresent,
+			Command:         []string{"/runtime"},
+			Args:            args,
+			Env: []corev1.EnvVar{
+				{
+					Name: "DUCKDB_POD_NAME",
+					ValueFrom: &corev1.EnvVarSource{
+						FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
+					},
+				},
+				{Name: "DUCKDB_PEER_SERVICE", Value: peerServiceName(endpoint.Name)},
+				{Name: "DUCKDB_VERSION", Value: runtime.Version},
+				{Name: "DUCKDB_TARGET_TYPE", Value: runtime.TargetType},
+				{Name: "DUCKDB_ENDPOINT_NAME", Value: endpoint.Name},
+				{Name: "DUCKDB_ACCESS_MODE", Value: string(runtime.Access)},
+				{Name: "DUCKDB_QUERY_TIMEOUT", Value: runtime.Timeout},
+				{Name: "DUCKDB_MAX_RESULT_ROWS", Value: strconv.FormatInt(runtime.MaxRows, 10)},
+				{Name: "DUCKDB_MAX_RESULT_BYTES", Value: strconv.FormatInt(runtime.MaxResultBytes, 10)},
+				{Name: "DUCKDB_MAX_MEMORY_BYTES", Value: strconv.FormatInt(runtime.MaxMemoryBytes, 10)},
+				{Name: "DUCKDB_MAX_SPILL_BYTES", Value: strconv.FormatInt(runtime.MaxSpillBytes, 10)},
+				{Name: "DUCKDB_MAX_CONCURRENT", Value: strconv.FormatInt(int64(runtime.MaxQueries), 10)},
+				{Name: "DUCKDB_MAX_CONCURRENT_JOBS", Value: strconv.FormatInt(int64(runtime.MaxJobs), 10)},
+				{Name: "DUCKDB_STARTUP_SQL", Value: runtime.StartupSQL},
+				{Name: "DUCKDB_CONNECTION_PATH", Value: connectionMountPath},
+				{Name: "DUCKDB_LAUNCHER_PATH", Value: "/duckdb-launcher"},
+				{Name: "DUCKDB_AUTH_TOKEN_FILE", Value: authMountPath + "/" + authTokenKey},
+				{Name: "TMPDIR", Value: "/tmp"},
+			},
+			Ports:          containerPorts,
+			ReadinessProbe: probe(corev1.URISchemeHTTP, "/readyz", "http"),
+			LivenessProbe:  probe(corev1.URISchemeHTTP, "/healthz", "http"),
+			Resources:      endpoint.Spec.PodTemplate.Resources,
+			SecurityContext: &corev1.SecurityContext{
+				AllowPrivilegeEscalation: boolPtr(false),
+				Capabilities: &corev1.Capabilities{
+					Drop: []corev1.Capability{"ALL"},
+				},
+				ReadOnlyRootFilesystem: boolPtr(true),
+			},
+			VolumeMounts: volumeMounts,
+		}}
+		deployment.Spec.Template.Spec.Volumes = volumes
 		return nil
 	})
 	if err != nil {
@@ -239,6 +311,13 @@ func (r *EndpointReconciler) reconcileWorkloads(
 			Port:       port,
 			TargetPort: intstr.FromString("http"),
 		}}
+		if endpoint.Spec.Exposure.Postgres.Enabled {
+			service.Spec.Ports = append(service.Spec.Ports, corev1.ServicePort{
+				Name:       "postgres",
+				Port:       postgresPort,
+				TargetPort: intstr.FromString("postgres"),
+			})
+		}
 		return nil
 	})
 	if err != nil {
@@ -383,6 +462,21 @@ func endpointAddress(endpoint *duckdbv1alpha1.DuckDBEndpoint) string {
 		workloadName(endpoint.Name),
 		endpoint.Namespace,
 		exposurePort(endpoint),
+	)
+}
+
+func postgresEndpointAddress(endpoint *duckdbv1alpha1.DuckDBEndpoint) string {
+	if !endpoint.Spec.Exposure.Postgres.Enabled {
+		return ""
+	}
+	port := endpoint.Spec.Exposure.Postgres.Port
+	if port == 0 {
+		port = 5432
+	}
+	return fmt.Sprintf("%s.%s.svc:%d",
+		workloadName(endpoint.Name),
+		endpoint.Namespace,
+		port,
 	)
 }
 

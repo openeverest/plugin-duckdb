@@ -50,6 +50,7 @@ const (
 	reasonScalingBlocked        = "ScalingBlocked"
 	reasonReplicaCountMismatch  = "ReplicaCountMismatch"
 	connectionSecretIndex       = ".spec.target.connectionSecretRef.name"
+	postgresTLSSecretIndex      = ".spec.exposure.postgres.tlsSecretRef.name"
 )
 
 // EndpointReconciler reconciles endpoint-owned DuckDB compute workloads.
@@ -229,6 +230,12 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		Message:            fmt.Sprintf("connection Secret %q satisfies the %s contract", secret.Name, resolved.ContractVersion),
 	})
 	endpoint.Status.Endpoint = endpointAddress(endpoint)
+	endpoint.Status.PostgresEndpoint = postgresEndpointAddress(endpoint)
+	if endpoint.Spec.Exposure.Postgres.Enabled {
+		endpoint.Status.PostgresUsername = postgresUsername
+	} else {
+		endpoint.Status.PostgresUsername = ""
+	}
 	endpoint.Status.QuerySecretRef = &corev1.LocalObjectReference{
 		Name: queryAuthSecretName(endpoint.Name),
 	}
@@ -333,6 +340,22 @@ func (r *EndpointReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	); err != nil {
 		return fmt.Errorf("index connection Secret references: %w", err)
 	}
+	if err := mgr.GetFieldIndexer().IndexField(
+		context.Background(),
+		&duckdbv1alpha1.DuckDBEndpoint{},
+		postgresTLSSecretIndex,
+		func(object client.Object) []string {
+			endpoint, ok := object.(*duckdbv1alpha1.DuckDBEndpoint)
+			if !ok ||
+				!endpoint.Spec.Exposure.Postgres.Enabled ||
+				endpoint.Spec.Exposure.Postgres.TLSSecretRef == nil {
+				return nil
+			}
+			return []string{endpoint.Spec.Exposure.Postgres.TLSSecretRef.Name}
+		},
+	); err != nil {
+		return fmt.Errorf("index PostgreSQL TLS Secret references: %w", err)
+	}
 
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&duckdbv1alpha1.DuckDBEndpoint{}).
@@ -375,6 +398,31 @@ func (r *EndpointReconciler) endpointsForSecret(ctx context.Context, object clie
 	for i := range endpoints.Items {
 		request := reconcile.Request{
 			NamespacedName: client.ObjectKeyFromObject(&endpoints.Items[i]),
+		}
+		found := false
+		for _, existing := range requests {
+			if existing == request {
+				found = true
+				break
+			}
+		}
+		if !found {
+			requests = append(requests, request)
+		}
+	}
+	tlsEndpoints := &duckdbv1alpha1.DuckDBEndpointList{}
+	if err := r.List(
+		ctx,
+		tlsEndpoints,
+		client.InNamespace(object.GetNamespace()),
+		client.MatchingFields{postgresTLSSecretIndex: object.GetName()},
+	); err != nil {
+		log.FromContext(ctx).Error(err, "list endpoints for PostgreSQL TLS Secret")
+		return requests
+	}
+	for i := range tlsEndpoints.Items {
+		request := reconcile.Request{
+			NamespacedName: client.ObjectKeyFromObject(&tlsEndpoints.Items[i]),
 		}
 		found := false
 		for _, existing := range requests {
@@ -440,6 +488,8 @@ func (r *EndpointReconciler) recordFailure(endpoint *duckdbv1alpha1.DuckDBEndpoi
 	endpoint.Status.ObservedGeneration = endpoint.Generation
 	endpoint.Status.ResolvedTarget = nil
 	endpoint.Status.Endpoint = ""
+	endpoint.Status.PostgresEndpoint = ""
+	endpoint.Status.PostgresUsername = ""
 	endpoint.Status.QuerySecretRef = nil
 	endpoint.Status.ReadyReplicas = 0
 	endpoint.Status.DesiredReplicas = 0
@@ -473,6 +523,8 @@ func (r *EndpointReconciler) rejectTargetChange(
 	endpoint.Status.ObservedGeneration = endpoint.Generation
 	endpoint.Status.ResolvedTarget = original.Status.ResolvedTarget.DeepCopy()
 	endpoint.Status.Endpoint = original.Status.Endpoint
+	endpoint.Status.PostgresEndpoint = original.Status.PostgresEndpoint
+	endpoint.Status.PostgresUsername = original.Status.PostgresUsername
 	if original.Status.QuerySecretRef != nil {
 		ref := *original.Status.QuerySecretRef
 		endpoint.Status.QuerySecretRef = &ref

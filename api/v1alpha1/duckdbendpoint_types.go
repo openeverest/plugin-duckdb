@@ -203,6 +203,35 @@ type ExposureSpec struct {
 	// +kubebuilder:default=ClusterIP
 	// +kubebuilder:validation:Enum=ClusterIP
 	ServiceType corev1.ServiceType `json:"serviceType,omitempty"`
+
+	// Postgres exposes a PostgreSQL wire-compatible endpoint for the same
+	// bounded query runtime. It is disabled by default.
+	// +optional
+	Postgres PostgresExposureSpec `json:"postgres,omitempty"`
+}
+
+// PostgresExposureSpec configures a cluster-internal PostgreSQL wire
+// compatibility endpoint. TLS should be configured before exposing the port
+// beyond a trusted cluster network.
+// +kubebuilder:validation:XValidation:rule="!self.enabled || self.port != 0",message="postgres.port is required when postgres is enabled"
+type PostgresExposureSpec struct {
+	// Enabled starts the PostgreSQL wire listener.
+	// +kubebuilder:default=false
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+
+	// Port is the PostgreSQL wire service and container port.
+	// +kubebuilder:default=5432
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	// +optional
+	Port int32 `json:"port,omitempty"`
+
+	// TLSSecretRef names a same-namespace TLS Secret. When configured, clients
+	// must negotiate TLS before startup. The Secret is read-only and never
+	// copied into endpoint status.
+	// +optional
+	TLSSecretRef *corev1.LocalObjectReference `json:"tlsSecretRef,omitempty"`
 }
 
 type PodTemplateSpec struct {
@@ -250,6 +279,13 @@ type DuckDBEndpointStatus struct {
 
 	// Endpoint is the internal address once a workload exists.
 	Endpoint string `json:"endpoint,omitempty"`
+
+	// PostgresEndpoint is the internal PostgreSQL wire address when enabled.
+	PostgresEndpoint string `json:"postgresEndpoint,omitempty"`
+
+	// PostgresUsername is the stable warehouse username. The password is stored
+	// in QuerySecretRef.
+	PostgresUsername string `json:"postgresUsername,omitempty"`
 
 	// QuerySecretRef names the endpoint-owned Secret containing the query token.
 	// The backend uses the reference instead of inferring controller naming.
