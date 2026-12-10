@@ -60,6 +60,8 @@ import {
   type QueryResult,
   type TableRef,
 } from "./api";
+import { CreateEndpointDialog } from "./endpoint-dialog";
+import { endpointAcceptsQueries, endpointState } from "./endpoint-state";
 import {
   ImportDataDrawer,
   type ImportSourceAdapter,
@@ -104,6 +106,7 @@ export function DuckDBExplorer({
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [createEndpointOpen, setCreateEndpointOpen] = useState(false);
   const [running, setRunning] = useState(false);
   const [activeQueryID, setActiveQueryID] = useState("");
   const [importOpen, setImportOpen] = useState(false);
@@ -162,6 +165,12 @@ export function DuckDBExplorer({
     [jobs, trackedImport],
   );
   const canExploreHistory = Boolean(endpoint && canExploreDuckLakeHistory(endpoint));
+  const selectedEndpointState = endpoint
+    ? running && endpoint.activation?.state === "Sleeping"
+      ? "Starting"
+      : endpointState(endpoint)
+    : undefined;
+  const endpointUsable = endpoint ? endpointAcceptsQueries(endpoint) : false;
 
   const rememberQuery = (
     queryID: string,
@@ -217,7 +226,7 @@ export function DuckDBExplorer({
     setTables([]);
     setColumns([]);
     setSelectedTable(undefined);
-    if (!nextEndpoint || nextEndpoint.readyReplicas === 0) return;
+    if (!nextEndpoint || !endpointAcceptsQueries(nextEndpoint)) return;
     setLoading(true);
     setError("");
     try {
@@ -257,17 +266,20 @@ export function DuckDBExplorer({
     };
   }, [endpoint]);
 
-  const createEndpoint = async () => {
+  const createEndpoint = async (
+    autoscaling?: DuckDBEndpoint["autoscaling"],
+  ) => {
     if (!instance) return;
     setCreating(true);
     setError("");
     try {
-      const created = await createReadOnlyEndpoint(instance);
+      const created = await createReadOnlyEndpoint(instance, autoscaling);
       setEndpoints((current) => [
         ...current.filter((item) => endpointKey(item) !== endpointKey(created)),
         created,
       ]);
       setSelectedEndpoint(endpointKey(created));
+      setCreateEndpointOpen(false);
       await refresh();
     } catch (createError) {
       setError(createError instanceof Error ? createError.message : String(createError));
@@ -295,6 +307,7 @@ export function DuckDBExplorer({
     } finally {
       setRunning(false);
       setActiveQueryID("");
+      void refresh();
     }
   };
 
@@ -516,7 +529,7 @@ export function DuckDBExplorer({
                 variant="contained"
                 startIcon={<StorageIcon />}
                 disabled={creating}
-                onClick={() => void createEndpoint()}
+                onClick={() => setCreateEndpointOpen(true)}
               >
                 Create read-only endpoint
               </Button>
@@ -525,8 +538,16 @@ export function DuckDBExplorer({
               <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
                 <Chip
                   size="small"
-                  color={endpoint.readyReplicas > 0 ? "success" : "warning"}
-                  label={endpoint.readyReplicas > 0 ? "Ready" : "Starting"}
+                  color={
+                    selectedEndpointState === "Ready"
+                      ? "success"
+                      : selectedEndpointState === "Sleeping"
+                        ? "info"
+                        : selectedEndpointState === "Unavailable"
+                          ? "error"
+                          : "warning"
+                  }
+                  label={selectedEndpointState}
                 />
                 <Chip size="small" label={endpoint.accessMode} />
               </Stack>
@@ -645,10 +666,10 @@ export function DuckDBExplorer({
               <Button
                 variant="contained"
                 startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
-                disabled={!endpoint || endpoint.readyReplicas === 0 || running || !sql.trim()}
+                disabled={!endpoint || !endpointUsable || running || !sql.trim()}
                 onClick={() => void execute()}
               >
-                Run
+                {endpoint?.activation?.state === "Sleeping" ? "Wake and run" : "Run"}
               </Button>
             </Stack>
           </Stack>
@@ -860,6 +881,12 @@ export function DuckDBExplorer({
         sourceAdapters={importSourceAdapters}
         onClose={closeImport}
         onCreate={createImport}
+      />
+      <CreateEndpointDialog
+        open={createEndpointOpen}
+        creating={creating}
+        onClose={() => setCreateEndpointOpen(false)}
+        onCreate={createEndpoint}
       />
     </Box>
   );

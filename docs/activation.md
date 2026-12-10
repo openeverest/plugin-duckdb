@@ -58,6 +58,12 @@ spec:
       targetConcurrency: 4
 ```
 
+The DuckLake Explorer exposes this as one **Sleep when idle** choice during
+endpoint creation. Timing and concurrency values remain in a collapsed
+**Advanced** section. The endpoint list displays `Sleeping`, `Starting`,
+`Ready`, or `Unavailable`; sleeping endpoints remain usable and the first query
+shows the cold-start state rather than disabling the Run action.
+
 The endpoint keeps a one-replica activation Deployment and publishes the same
 Service address. The DuckDB worker Deployment is the KEDA scale target and may
 reach zero. The controller creates a `keda.sh/v1alpha1 ScaledObject` using

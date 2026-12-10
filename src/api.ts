@@ -27,11 +27,22 @@ export interface DuckDBEndpoint {
     maxReplicas?: number;
     targetCPUUtilizationPercentage?: number;
     scaleDownStabilizationSeconds?: number;
+    scaleToZero?: {
+      startupTimeout?: string;
+      idleTimeout?: string;
+      pollingInterval?: string;
+      targetConcurrency?: number;
+    };
   };
   autoscalingStatus?: {
     currentReplicas: number;
     desiredReplicas: number;
     lastScaleTime?: string;
+  };
+  activation?: {
+    state: "Unavailable" | "Sleeping" | "Starting" | "Ready";
+    gatewayReadyReplicas: number;
+    workerReplicas: number;
   };
   endpoint?: string;
   target?: {
@@ -238,12 +249,18 @@ export async function waitForEndpointReady(
   const key = endpointKey(target);
   const deadline = Date.now() + timeoutMs;
   let current = target;
-  while (current.readyReplicas === 0 && Date.now() < deadline) {
+  while (
+    (current.readyReplicas === 0 && current.activation === undefined) &&
+    Date.now() < deadline
+  ) {
     await new Promise((resolve) => window.setTimeout(resolve, 2_000));
     const endpoints = await fetchEndpoints();
     current = endpoints.find((item) => endpointKey(item) === key) ?? current;
   }
-  if (current.readyReplicas === 0) {
+  if (
+    current.readyReplicas === 0 &&
+    (current.activation === undefined || current.activation.state === "Unavailable")
+  ) {
     throw new Error(`Endpoint ${target.name} did not become ready in time.`);
   }
   return current;

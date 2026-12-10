@@ -79,6 +79,7 @@ type endpointView struct {
 	ReadyReplicas     int32                             `json:"readyReplicas"`
 	Autoscaling       *duckdbv1alpha1.AutoscalingSpec   `json:"autoscaling,omitempty"`
 	AutoscalingStatus *duckdbv1alpha1.AutoscalingStatus `json:"autoscalingStatus,omitempty"`
+	Activation        *duckdbv1alpha1.ActivationStatus  `json:"activation,omitempty"`
 	Endpoint          string                            `json:"endpoint,omitempty"`
 	Conditions        []metav1.Condition                `json:"conditions,omitempty"`
 	Target            *duckdbv1alpha1.ResolvedTarget    `json:"target,omitempty"`
@@ -1716,6 +1717,7 @@ func viewEndpoint(
 		ReadyReplicas:     endpoint.Status.ReadyReplicas,
 		Autoscaling:       endpoint.Spec.Autoscaling,
 		AutoscalingStatus: endpoint.Status.Autoscaling,
+		Activation:        endpoint.Status.Activation,
 		Endpoint:          endpoint.Status.Endpoint,
 		Conditions:        conditions,
 		Target:            endpoint.Status.ResolvedTarget,
