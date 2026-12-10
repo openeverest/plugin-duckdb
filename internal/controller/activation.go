@@ -280,6 +280,25 @@ func (r *EndpointReconciler) activationGatewayReady(
 	return ready, deployment.Status.ReadyReplicas, nil
 }
 
+func (r *EndpointReconciler) restoreWorkerCapacity(
+	ctx context.Context,
+	deployment *appsv1.Deployment,
+	replicas int32,
+) (bool, error) {
+	if replicas < 1 {
+		replicas = 1
+	}
+	if deployment.Spec.Replicas != nil && *deployment.Spec.Replicas >= replicas {
+		return false, nil
+	}
+	base := deployment.DeepCopy()
+	deployment.Spec.Replicas = int32Ptr(replicas)
+	if err := r.Patch(ctx, deployment, client.MergeFrom(base)); err != nil {
+		return false, fmt.Errorf("restore worker Deployment capacity: %w", err)
+	}
+	return true, nil
+}
+
 func setActivationStatus(
 	endpoint *duckdbv1alpha1.DuckDBEndpoint,
 	deployment *appsv1.Deployment,

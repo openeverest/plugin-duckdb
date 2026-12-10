@@ -112,6 +112,13 @@ func (r *EndpointReconciler) reconcileWorkloads(
 		return nil, fmt.Errorf("PostgreSQL exposure port %d conflicts with the HTTP port", port)
 	}
 	activation := activationEnabled(endpoint)
+	activationWasReady := false
+	if activation {
+		activationWasReady, _, err = r.activationGatewayReady(ctx, endpoint)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var scaling *scalingPolicy
 	if activation {
 		scaling, err = resolveScalingPolicy(endpoint)
@@ -230,7 +237,8 @@ func (r *EndpointReconciler) reconcileWorkloads(
 				SizeLimit: resource.NewQuantity(runtime.MaxSpillBytes, resource.BinarySI),
 			}}},
 		}
-		if endpoint.Spec.Exposure.Postgres.Enabled && !activation {
+		if endpoint.Spec.Exposure.Postgres.Enabled &&
+			(!activation || !activationWasReady) {
 			args = append(args,
 				"--postgres-listen-address=:"+strconv.FormatInt(int64(postgresPort), 10),
 				"--postgres-username="+postgresUsername,
@@ -307,37 +315,7 @@ func (r *EndpointReconciler) reconcileWorkloads(
 	if err != nil {
 		return nil, fmt.Errorf("reconcile endpoint Deployment %q: %w", name, err)
 	}
-
-	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: endpoint.Namespace}}
-	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, service, func() error {
-		if err := r.claimOwnedObject(endpoint, service); err != nil {
-			return err
-		}
-		service.Labels = labels
-		service.Spec.Selector = labels
-		if activation {
-			service.Spec.Selector = map[string]string{
-				activationLabel: activationDeploymentName(endpoint.Name),
-			}
-		}
-		service.Spec.Type = corev1.ServiceTypeClusterIP
-		service.Spec.Ports = []corev1.ServicePort{{
-			Name:       "http",
-			Port:       port,
-			TargetPort: intstr.FromString("http"),
-		}}
-		if endpoint.Spec.Exposure.Postgres.Enabled {
-			service.Spec.Ports = append(service.Spec.Ports, corev1.ServicePort{
-				Name:       "postgres",
-				Port:       postgresPort,
-				TargetPort: intstr.FromString("postgres"),
-			})
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("reconcile endpoint Service %q: %w", name, err)
-	}
+	gatewayReady := false
 	if activation {
 		workerService := &corev1.Service{
 			ObjectMeta: metav1.ObjectMeta{Name: workerServiceName(endpoint.Name), Namespace: endpoint.Namespace},
@@ -369,7 +347,49 @@ func (r *EndpointReconciler) reconcileWorkloads(
 		); err != nil {
 			return nil, err
 		}
-	} else {
+		gatewayReady, _, err = r.activationGatewayReady(ctx, endpoint)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	runtimeReady := deployment.Status.ObservedGeneration >= deployment.Generation &&
+		deployment.Status.ReadyReplicas >= 1
+	leavingActivation := !activation && endpoint.Status.Activation != nil
+	routeToGateway := activation && gatewayReady || leavingActivation && !runtimeReady
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+		Name: name, Namespace: endpoint.Namespace,
+	}}
+	_, err = controllerutil.CreateOrUpdate(ctx, r.Client, service, func() error {
+		if err := r.claimOwnedObject(endpoint, service); err != nil {
+			return err
+		}
+		service.Labels = labels
+		service.Spec.Selector = labels
+		if routeToGateway {
+			service.Spec.Selector = map[string]string{
+				activationLabel: activationDeploymentName(endpoint.Name),
+			}
+		}
+		service.Spec.Type = corev1.ServiceTypeClusterIP
+		service.Spec.Ports = []corev1.ServicePort{{
+			Name:       "http",
+			Port:       port,
+			TargetPort: intstr.FromString("http"),
+		}}
+		if endpoint.Spec.Exposure.Postgres.Enabled {
+			service.Spec.Ports = append(service.Spec.Ports, corev1.ServicePort{
+				Name:       "postgres",
+				Port:       postgresPort,
+				TargetPort: intstr.FromString("postgres"),
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reconcile endpoint Service %q: %w", name, err)
+	}
+	if !activation && runtimeReady {
 		staleWorkerService := &corev1.Service{
 			ObjectMeta: metav1.ObjectMeta{Name: workerServiceName(endpoint.Name), Namespace: endpoint.Namespace},
 		}

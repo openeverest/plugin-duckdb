@@ -212,13 +212,28 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	var hpa *autoscalingv2.HorizontalPodAutoscaler
 	autoscalerAvailable := true
 	activationAvailable := true
+	gatewayReady, gatewayReplicas, err := r.activationGatewayReady(ctx, endpoint)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	if activationEnabled(endpoint) {
-		activationAvailable, err = r.reconcileScaleToZero(ctx, endpoint, deployment, scaling)
-		if err != nil {
-			if !isAutoscalerUnavailable(err) {
-				return ctrl.Result{}, err
+		if gatewayReady {
+			activationAvailable, err = r.reconcileScaleToZero(
+				ctx, endpoint, deployment, scaling,
+			)
+			if err != nil {
+				if !isAutoscalerUnavailable(err) {
+					return ctrl.Result{}, err
+				}
+				activationAvailable = false
 			}
-			activationAvailable = false
+			if !activationAvailable {
+				if _, err := r.restoreWorkerCapacity(
+					ctx, deployment, scaling.MinReplicas,
+				); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
 		}
 	} else if scaling != nil {
 		hpa, err = r.reconcileAutoscaler(ctx, endpoint, deployment, scaling)
@@ -272,10 +287,6 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		Identity:          identity,
 		Group:             group,
 		MaxConcurrentJobs: maxJobs,
-	}
-	gatewayReady, gatewayReplicas, err := r.activationGatewayReady(ctx, endpoint)
-	if err != nil {
-		return ctrl.Result{}, err
 	}
 	var scalingCondition metav1.Condition
 	var autoscalingDesired int32

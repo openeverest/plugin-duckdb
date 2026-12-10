@@ -382,17 +382,20 @@ func TestReconcileScaleToZeroUsesActivationGatewayAndKEDA(t *testing.T) {
 	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), runtime); err != nil {
 		t.Fatal(err)
 	}
+	foundRuntimePostgres := false
 	for _, arg := range runtime.Spec.Template.Spec.Containers[0].Args {
-		if strings.HasPrefix(arg, "--postgres-listen-address") {
-			t.Fatalf("worker runtime retained PostgreSQL listener: %q", arg)
-		}
+		foundRuntimePostgres = foundRuntimePostgres ||
+			strings.HasPrefix(arg, "--postgres-listen-address")
+	}
+	if !foundRuntimePostgres {
+		t.Fatal("worker runtime PostgreSQL listener removed before activation gateway was ready")
 	}
 
 	service := &corev1.Service{}
 	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), service); err != nil {
 		t.Fatal(err)
 	}
-	if service.Spec.Selector[activationLabel] != activationDeploymentName(endpoint.Name) {
+	if service.Spec.Selector[endpointLabel] != workloadName(endpoint.Name) {
 		t.Fatalf("stable Service selector = %#v", service.Spec.Selector)
 	}
 	workerService := &corev1.Service{}
@@ -403,6 +406,33 @@ func TestReconcileScaleToZeroUsesActivationGatewayAndKEDA(t *testing.T) {
 	}
 	if workerService.Spec.Selector[endpointLabel] != workloadName(endpoint.Name) {
 		t.Fatalf("worker Service selector = %#v", workerService.Spec.Selector)
+	}
+
+	activation.Status.ObservedGeneration = activation.Generation
+	activation.Status.Replicas = 1
+	activation.Status.ReadyReplicas = 1
+	activation.Status.UpdatedReplicas = 1
+	if err := kubeClient.Status().Update(t.Context(), activation); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+		NamespacedName: client.ObjectKeyFromObject(endpoint),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), runtime); err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range runtime.Spec.Template.Spec.Containers[0].Args {
+		if strings.HasPrefix(arg, "--postgres-listen-address") {
+			t.Fatalf("worker runtime retained PostgreSQL listener: %q", arg)
+		}
+	}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), service); err != nil {
+		t.Fatal(err)
+	}
+	if service.Spec.Selector[activationLabel] != activationDeploymentName(endpoint.Name) {
+		t.Fatalf("stable Service selector did not move to gateway: %#v", service.Spec.Selector)
 	}
 
 	scaledObject := &unstructured.Unstructured{}
@@ -429,6 +459,69 @@ func TestReconcileScaleToZeroUsesActivationGatewayAndKEDA(t *testing.T) {
 	}, legacyHPA)
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("legacy HPA should not exist, got %v", err)
+	}
+
+	zero := int32(0)
+	runtime.Spec.Replicas = &zero
+	if err := kubeClient.Update(t.Context(), runtime); err != nil {
+		t.Fatal(err)
+	}
+	runtime.Status.ObservedGeneration = runtime.Generation
+	runtime.Status.Replicas = 0
+	runtime.Status.ReadyReplicas = 0
+	if err := kubeClient.Status().Update(t.Context(), runtime); err != nil {
+		t.Fatal(err)
+	}
+	updatedEndpoint := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kubeClient.Get(t.Context(), client.ObjectKeyFromObject(endpoint), updatedEndpoint); err != nil {
+		t.Fatal(err)
+	}
+	updatedEndpoint.Spec.Autoscaling = nil
+	updatedEndpoint.Spec.Replicas = 1
+	if err := kubeClient.Update(t.Context(), updatedEndpoint); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+		NamespacedName: client.ObjectKeyFromObject(endpoint),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), runtime); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.Spec.Replicas == nil || *runtime.Spec.Replicas != 1 {
+		t.Fatalf("worker capacity was not restored: %v", runtime.Spec.Replicas)
+	}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), service); err != nil {
+		t.Fatal(err)
+	}
+	if service.Spec.Selector[activationLabel] != activationDeploymentName(endpoint.Name) {
+		t.Fatalf("service left gateway before worker readiness: %#v", service.Spec.Selector)
+	}
+
+	runtime.Status.ObservedGeneration = runtime.Generation
+	runtime.Status.Replicas = 1
+	runtime.Status.UpdatedReplicas = 1
+	runtime.Status.ReadyReplicas = 1
+	if err := kubeClient.Status().Update(t.Context(), runtime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+		NamespacedName: client.ObjectKeyFromObject(endpoint),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), service); err != nil {
+		t.Fatal(err)
+	}
+	if service.Spec.Selector[endpointLabel] != workloadName(endpoint.Name) {
+		t.Fatalf("service did not move to restored worker: %#v", service.Spec.Selector)
+	}
+	err = kubeClient.Get(t.Context(), types.NamespacedName{
+		Name: activationDeploymentName(endpoint.Name), Namespace: endpoint.Namespace,
+	}, activation)
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("activation gateway should be removed after handoff, got %v", err)
 	}
 }
 
