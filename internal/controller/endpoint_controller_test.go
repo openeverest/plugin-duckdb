@@ -4,11 +4,13 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -336,6 +338,100 @@ func TestReconcileExposesPostgresEndpointWithTLS(t *testing.T) {
 	}
 }
 
+func TestReconcileScaleToZeroUsesActivationGatewayAndKEDA(t *testing.T) {
+	endpoint, secret := testObjects()
+	endpoint.Spec.Autoscaling = &duckdbv1alpha1.AutoscalingSpec{
+		MinReplicas: 1,
+		MaxReplicas: 5,
+		ScaleToZero: &duckdbv1alpha1.ScaleToZeroSpec{
+			TargetConcurrency: 3,
+		},
+	}
+	endpoint.Spec.Exposure.Postgres.Enabled = true
+	reconciler, kubeClient := testReconciler(t, endpoint, secret)
+
+	_, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+		NamespacedName: client.ObjectKeyFromObject(endpoint),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	activation := &appsv1.Deployment{}
+	if err := kubeClient.Get(t.Context(), types.NamespacedName{
+		Name: activationDeploymentName(endpoint.Name), Namespace: endpoint.Namespace,
+	}, activation); err != nil {
+		t.Fatal(err)
+	}
+	activationContainer := activation.Spec.Template.Spec.Containers[0]
+	if activationContainer.Command[0] != "/activation-gateway" {
+		t.Fatalf("activation command = %#v", activationContainer.Command)
+	}
+	foundPostgresListener := false
+	for _, arg := range activationContainer.Args {
+		if arg == "--postgres-listen-address=:5432" {
+			foundPostgresListener = true
+		}
+	}
+	if !foundPostgresListener || len(activationContainer.Ports) != 2 {
+		t.Fatalf("activation arguments/ports = %#v / %#v",
+			activationContainer.Args, activationContainer.Ports)
+	}
+
+	runtime := &appsv1.Deployment{}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), runtime); err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range runtime.Spec.Template.Spec.Containers[0].Args {
+		if strings.HasPrefix(arg, "--postgres-listen-address") {
+			t.Fatalf("worker runtime retained PostgreSQL listener: %q", arg)
+		}
+	}
+
+	service := &corev1.Service{}
+	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), service); err != nil {
+		t.Fatal(err)
+	}
+	if service.Spec.Selector[activationLabel] != activationDeploymentName(endpoint.Name) {
+		t.Fatalf("stable Service selector = %#v", service.Spec.Selector)
+	}
+	workerService := &corev1.Service{}
+	if err := kubeClient.Get(t.Context(), types.NamespacedName{
+		Name: workerServiceName(endpoint.Name), Namespace: endpoint.Namespace,
+	}, workerService); err != nil {
+		t.Fatal(err)
+	}
+	if workerService.Spec.Selector[endpointLabel] != workloadName(endpoint.Name) {
+		t.Fatalf("worker Service selector = %#v", workerService.Spec.Selector)
+	}
+
+	scaledObject := &unstructured.Unstructured{}
+	scaledObject.SetGroupVersionKind(kedaScaledObjectGVK)
+	if err := kubeClient.Get(t.Context(), types.NamespacedName{
+		Name: autoscalerName(endpoint.Name), Namespace: endpoint.Namespace,
+	}, scaledObject); err != nil {
+		t.Fatal(err)
+	}
+	triggers, _, _ := unstructured.NestedSlice(scaledObject.Object, "spec", "triggers")
+	if len(triggers) != 1 {
+		t.Fatalf("ScaledObject triggers = %#v", triggers)
+	}
+	trigger := triggers[0].(map[string]any)
+	metadata := trigger["metadata"].(map[string]any)
+	if trigger["type"] != "metrics-api" ||
+		metadata["targetValue"] != "3" ||
+		metadata["valueLocation"] != "demand" {
+		t.Fatalf("ScaledObject trigger = %#v", trigger)
+	}
+	legacyHPA := &autoscalingv2.HorizontalPodAutoscaler{}
+	err = kubeClient.Get(t.Context(), types.NamespacedName{
+		Name: autoscalerName(endpoint.Name), Namespace: endpoint.Namespace,
+	}, legacyHPA)
+	if !apierrors.IsNotFound(err) {
+		t.Fatalf("legacy HPA should not exist, got %v", err)
+	}
+}
+
 func TestReconcileRejectsConflictingPostgresPort(t *testing.T) {
 	endpoint, secret := testObjects()
 	endpoint.Spec.Exposure.Port = 5432
@@ -553,6 +649,24 @@ func TestAutoscalingDefaultsAreExplicitAndNonZero(t *testing.T) {
 		policy.TargetCPUUtilizationPercentage != 70 ||
 		policy.ScaleDownStabilizationSeconds != 300 {
 		t.Fatalf("autoscaling defaults = %#v", policy)
+	}
+}
+
+func TestScaleToZeroDefaultsDoNotRequirePodCPU(t *testing.T) {
+	endpoint, _ := testObjects()
+	endpoint.Spec.Autoscaling = &duckdbv1alpha1.AutoscalingSpec{
+		ScaleToZero: &duckdbv1alpha1.ScaleToZeroSpec{},
+	}
+	policy, err := resolveScalingPolicy(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.ScaleToZero == nil ||
+		policy.ScaleToZero.StartupTimeout != 2*time.Minute ||
+		policy.ScaleToZero.IdleTimeout != 5*time.Minute ||
+		policy.ScaleToZero.PollingInterval != time.Second ||
+		policy.ScaleToZero.TargetConcurrency != 4 {
+		t.Fatalf("scale-to-zero defaults = %#v", policy.ScaleToZero)
 	}
 }
 
@@ -1035,6 +1149,15 @@ func testReconciler(
 	if err := duckdbv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
+	kedaObject := &unstructured.Unstructured{}
+	kedaObject.SetGroupVersionKind(kedaScaledObjectGVK)
+	kedaList := &unstructured.UnstructuredList{}
+	kedaList.SetGroupVersionKind(kedaScaledObjectGVK.GroupVersion().WithKind("ScaledObjectList"))
+	scheme.AddKnownTypeWithName(kedaScaledObjectGVK, kedaObject)
+	scheme.AddKnownTypeWithName(
+		kedaScaledObjectGVK.GroupVersion().WithKind("ScaledObjectList"),
+		kedaList,
+	)
 	builder := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(

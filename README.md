@@ -68,8 +68,12 @@ admission.
 Read-only endpoints can optionally use a CPU HPA with explicit 1+ minimum and
 maximum bounds. The controller retains capacity when metrics or the HPA API
 are unavailable, drains rolling replacements without admitting new work, and
-never applies autoscaling to the Lease-protected ReadWrite replica. This MVP
-does not claim scale-to-zero.
+never applies autoscaling to the Lease-protected ReadWrite replica.
+
+Read-only endpoints can instead opt into scale-to-zero through an
+activation-capable gateway and KEDA. The stable HTTP/PostgreSQL endpoint remains
+available while DuckDB workers sleep at zero; the first query is held while KEDA
+wakes a worker. See [activation](docs/activation.md).
 
 See [the architecture](docs/architecture.md) and the
 [connection contract](docs/connection-contract.md). See

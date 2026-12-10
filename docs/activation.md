@@ -41,3 +41,33 @@ The gateway reads the endpoint query token from
 `DUCKDB_AUTH_TOKEN_FILE`. Optional
 `--postgres-tls-cert-file` and `--postgres-tls-key-file` require TLS for
 PostgreSQL clients.
+
+## Endpoint activation
+
+Read-only endpoints opt into KEDA activation under autoscaling:
+
+```yaml
+spec:
+  accessMode: ReadOnly
+  autoscaling:
+    maxReplicas: 10
+    scaleToZero:
+      startupTimeout: 2m
+      idleTimeout: 5m
+      pollingInterval: 1s
+      targetConcurrency: 4
+```
+
+The endpoint keeps a one-replica activation Deployment and publishes the same
+Service address. The DuckDB worker Deployment is the KEDA scale target and may
+reach zero. The controller creates a `keda.sh/v1alpha1 ScaledObject` using
+KEDA's `metrics-api` trigger and the gateway's `/activation/metrics` demand
+value.
+
+KEDA is intentionally optional. Endpoints without `scaleToZero` continue to
+use the existing CPU HPA. An endpoint requesting activation reports an
+unavailable activation state if the KEDA ScaledObject API is not installed; it
+retains worker capacity instead of failing queries silently.
+
+Only `ReadOnly` endpoints can activate today. `ReadWrite` remains one replica
+because query sessions and failover semantics require a durable writer contract.

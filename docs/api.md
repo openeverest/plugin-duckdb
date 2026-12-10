@@ -18,6 +18,9 @@
   endpoints with a controller-owned CPU HPA. It defaults to `minReplicas: 1`,
   `maxReplicas: 10`, 70% CPU utilization, and a 300-second scale-down
   stabilization window. A positive container CPU request is required.
+- `spec.autoscaling.scaleToZero` switches from the CPU HPA to an activation
+  gateway plus KEDA. It is available only to `ReadOnly` endpoints, keeps the
+  stable endpoint at all times, and allows DuckDB workers to reach zero.
 - `spec.runtime.version` may pin the expected DuckDB version.
 - `spec.runtime.image` may override the endpoint runtime image.
 - `spec.query` declares transport-neutral timeout, row/byte, memory, spill, and

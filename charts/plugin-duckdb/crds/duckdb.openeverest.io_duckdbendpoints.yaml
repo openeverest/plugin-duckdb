@@ -101,6 +101,37 @@ spec:
                     maximum: 3600
                     minimum: 0
                     type: integer
+                  scaleToZero:
+                    description: |-
+                      ScaleToZero keeps an activation gateway at the stable endpoint while KEDA
+                      scales DuckDB workers from zero. Only ReadOnly endpoints are supported.
+                    properties:
+                      idleTimeout:
+                        default: 5m
+                        description: |-
+                          IdleTimeout is passed to KEDA as the cooldown period before the last
+                          DuckDB worker is stopped.
+                        type: string
+                      pollingInterval:
+                        default: 1s
+                        description: PollingInterval controls how often KEDA reads
+                          activation demand.
+                        type: string
+                      startupTimeout:
+                        default: 2m
+                        description: |-
+                          StartupTimeout bounds how long the activation gateway waits for a DuckDB
+                          worker after the first request.
+                        type: string
+                      targetConcurrency:
+                        default: 4
+                        description: TargetConcurrency is the desired number of active
+                          requests per worker.
+                        format: int32
+                        maximum: 1000
+                        minimum: 1
+                        type: integer
+                    type: object
                   targetCPUUtilizationPercentage:
                     default: 70
                     description: |-
@@ -465,6 +496,25 @@ spec:
             type: object
           status:
             properties:
+              activation:
+                description: Activation reports the stable gateway and worker state
+                  for scale-to-zero.
+                properties:
+                  gatewayReadyReplicas:
+                    description: GatewayReadyReplicas is the number of ready always-on
+                      activation gateways.
+                    format: int32
+                    type: integer
+                  state:
+                    description: State is one of Unavailable, Sleeping, Starting,
+                      or Ready.
+                    type: string
+                  workerReplicas:
+                    description: WorkerReplicas is the current DuckDB worker replica
+                      count.
+                    format: int32
+                    type: integer
+                type: object
               autoscaling:
                 description: Autoscaling reports the observed HPA state when enabled.
                 properties:
