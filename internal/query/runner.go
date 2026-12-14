@@ -19,7 +19,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/openeverest/plugin-duckdb/internal/httpfetch"
 	"github.com/openeverest/plugin-duckdb/internal/s3publish"
@@ -173,9 +172,9 @@ type RunnerConfig struct {
 }
 
 type Runner struct {
-	mu      sync.Mutex
-	config  RunnerConfig
-	process *duckProcess
+	execution chan struct{}
+	config    RunnerConfig
+	process   *duckProcess
 }
 
 type duckProcess struct {
@@ -212,7 +211,10 @@ func NewRunner(config RunnerConfig) (*Runner, error) {
 	if config.MaxSpillBytes <= 0 {
 		return nil, fmt.Errorf("max spill bytes must be positive")
 	}
-	runner := &Runner{config: config}
+	runner := &Runner{
+		execution: make(chan struct{}, 1),
+		config:    config,
+	}
 	if err := runner.restart(); err != nil {
 		return nil, err
 	}
@@ -223,12 +225,11 @@ func (r *Runner) Execute(
 	ctx context.Context,
 	request Request,
 ) (finalResult Result, resultErr error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	if err := ctx.Err(); err != nil {
-		return Result{}, ErrCanceled
+	if err := r.lockExecution(ctx); err != nil {
+		return Result{}, err
 	}
+	defer r.unlockExecution()
+
 	if r.process == nil {
 		if err := r.restartLocked(); err != nil {
 			return Result{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
@@ -680,15 +681,35 @@ func quoteSQLIdentifier(value string) string {
 }
 
 func (r *Runner) Close() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	_ = r.lockExecution(context.Background())
+	defer r.unlockExecution()
 	return r.stopLocked()
 }
 
 func (r *Runner) restart() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	_ = r.lockExecution(context.Background())
+	defer r.unlockExecution()
 	return r.restartLocked()
+}
+
+func (r *Runner) lockExecution(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return ErrCanceled
+	}
+	select {
+	case r.execution <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			r.unlockExecution()
+			return ErrCanceled
+		}
+		return nil
+	case <-ctx.Done():
+		return ErrCanceled
+	}
+}
+
+func (r *Runner) unlockExecution() {
+	<-r.execution
 }
 
 func (r *Runner) restartLocked() error {
