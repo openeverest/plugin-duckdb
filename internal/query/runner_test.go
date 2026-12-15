@@ -3,12 +3,14 @@ package query
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDecodeResultBoundsRows(t *testing.T) {
@@ -66,6 +68,31 @@ func TestResultMarshalJSONPreservesExactNumbers(t *testing.T) {
 	}
 	if strings.Count(text, `"$duckdbType":"number"`) != 4 {
 		t.Fatalf("numeric tags = %s", text)
+	}
+}
+
+func TestExecuteCancelsWhileWaitingForRunner(t *testing.T) {
+	runner := &Runner{execution: make(chan struct{}, 1)}
+	if err := runner.lockExecution(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(runner.unlockExecution)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := runner.Execute(ctx, Request{SQL: "SELECT 1"})
+		done <- err
+	}()
+
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrCanceled) {
+			t.Fatalf("Execute error = %v, want %v", err, ErrCanceled)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Execute did not stop after its queued request was canceled")
 	}
 }
 
