@@ -147,7 +147,7 @@ hidden aggregate queries. Query and table-management writes remain disabled.
 
 `DuckDBJob` resources provide one-shot and scheduled SQL, bounded CSV/JSON and
 PostgreSQL/Parquet imports, exact-object Parquet/CSV exports, and incremental
-PostgreSQL watermark movement on a write-capable endpoint. Runs use
+PostgreSQL append or primary-key merge movement on a write-capable endpoint. Runs use
 Secret-mounted credentials and transactional idempotency checkpoints so a
 retried import does not repeat committed work. See [job examples and limits](docs/jobs.md).
 

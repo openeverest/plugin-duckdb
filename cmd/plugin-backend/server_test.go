@@ -312,6 +312,16 @@ func TestCreateImportJobRejectsReadOnlyEndpointAndInvalidConnector(t *testing.T)
 				"destination":{"schema":"main","table":"events","mode":"Create"}}}`,
 			status: http.StatusBadRequest,
 		},
+		{
+			name:     "merge without primary key",
+			endpoint: "analytics-writer",
+			body: `{"namespace":"team","endpoint":"analytics-writer","connector":{
+				"type":"Postgres","secretRef":{"name":"source"},
+				"postgres":{"schema":"public","table":"events","incremental":{
+					"watermarkColumn":"updated_at","tieBreakerColumn":"id","checkpointKey":"events","watermarkType":"Timestamp","initialValue":"1970-01-01","initialTieBreakerValue":"0"}},
+				"destination":{"schema":"main","table":"events","mode":"Merge"}}}`,
+			status: http.StatusBadRequest,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			request := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(test.body))
@@ -330,6 +340,60 @@ func TestCreateImportJobRejectsReadOnlyEndpointAndInvalidConnector(t *testing.T)
 	}
 	if len(jobs.Items) != 0 {
 		t.Fatalf("created invalid jobs: %d", len(jobs.Items))
+	}
+}
+
+func TestCreateIncrementalMergeJob(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	writer := testEndpoint("analytics-writer", "analytics-conn")
+	writer.Spec.AccessMode = duckdbv1alpha1.AccessModeReadWrite
+	handler, kube := testBackend(t, everest.URL, writer)
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/api/jobs",
+		strings.NewReader(`{
+			"namespace":"team",
+			"endpoint":"analytics-writer",
+			"name":"sync-accounts",
+			"schedule":"*/5 * * * *",
+			"connector":{
+				"type":"Postgres",
+				"secretRef":{"name":"source-postgres"},
+				"postgres":{
+					"schema":"public",
+					"table":"accounts",
+					"incremental":{
+						"watermarkColumn":"updated_at",
+						"tieBreakerColumn":"id",
+						"tieBreakerType":"BigInt",
+						"checkpointKey":"team-accounts",
+						"watermarkType":"Timestamp",
+						"initialValue":"1970-01-01T00:00:00Z",
+						"initialTieBreakerValue":"0",
+						"mergeColumns":["tenant_id","id"]
+					}
+				},
+				"destination":{"schema":"lake","table":"accounts","mode":"Merge"}
+			}
+		}`),
+	)
+	request.Header.Set("X-Everest-User", testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+
+	created := &duckdbv1alpha1.DuckDBJob{}
+	key := client.ObjectKey{Namespace: "team", Name: "sync-accounts"}
+	if err := kube.Get(t.Context(), key, created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Spec.Connector.Destination.Mode != duckdbv1alpha1.DuckDBJobDestinationMerge ||
+		len(created.Spec.Connector.Postgres.Incremental.MergeColumns) != 2 {
+		t.Fatalf("created merge job = %#v", created.Spec)
 	}
 }
 

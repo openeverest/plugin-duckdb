@@ -110,14 +110,15 @@ type jobConnector struct {
 		Schema        string `json:"schema"`
 		Table         string `json:"table"`
 		Incremental   *struct {
-			WatermarkColumn        string `json:"watermarkColumn"`
-			TieBreakerColumn       string `json:"tieBreakerColumn"`
-			TieBreakerType         string `json:"tieBreakerType,omitempty"`
-			CheckpointKey          string `json:"checkpointKey"`
-			WatermarkType          string `json:"watermarkType"`
-			InitialValue           string `json:"initialValue"`
-			InitialTieBreakerValue string `json:"initialTieBreakerValue"`
-			MaxRows                int32  `json:"maxRows,omitempty"`
+			WatermarkColumn        string   `json:"watermarkColumn"`
+			TieBreakerColumn       string   `json:"tieBreakerColumn"`
+			TieBreakerType         string   `json:"tieBreakerType,omitempty"`
+			CheckpointKey          string   `json:"checkpointKey"`
+			WatermarkType          string   `json:"watermarkType"`
+			InitialValue           string   `json:"initialValue"`
+			InitialTieBreakerValue string   `json:"initialTieBreakerValue"`
+			MergeColumns           []string `json:"mergeColumns,omitempty"`
+			MaxRows                int32    `json:"maxRows,omitempty"`
 		} `json:"incremental,omitempty"`
 	} `json:"postgres,omitempty"`
 	Parquet *struct {
@@ -161,11 +162,12 @@ type jobConnector struct {
 }
 
 type queryIncremental struct {
-	CheckpointKey    string `json:"checkpointKey"`
-	WatermarkColumn  string `json:"watermarkColumn"`
-	Schema           string `json:"schema"`
-	Table            string `json:"table"`
-	TieBreakerColumn string `json:"tieBreakerColumn,omitempty"`
+	CheckpointKey    string   `json:"checkpointKey"`
+	WatermarkColumn  string   `json:"watermarkColumn"`
+	Schema           string   `json:"schema"`
+	Table            string   `json:"table"`
+	TieBreakerColumn string   `json:"tieBreakerColumn,omitempty"`
+	MergeColumns     []string `json:"mergeColumns,omitempty"`
 }
 
 type queryHTTP struct {
@@ -439,11 +441,13 @@ func buildConnectorQuery(connector jobConnector, secretDirectory string) (connec
 		source = "SELECT * FROM postgres_scan($1, $2, $3)"
 		parameters = []any{uri, connector.Postgres.Schema, connector.Postgres.Table}
 		if incremental := connector.Postgres.Incremental; incremental != nil {
-			if connector.Destination.Mode != "Append" ||
+			if (connector.Destination.Mode != "Append" &&
+				connector.Destination.Mode != "Merge") ||
 				!connectorIdentifier.MatchString(incremental.WatermarkColumn) ||
 				!connectorIdentifier.MatchString(incremental.TieBreakerColumn) ||
 				strings.TrimSpace(incremental.CheckpointKey) == "" ||
-				!validWatermarkType(incremental.WatermarkType) {
+				!validWatermarkType(incremental.WatermarkType) ||
+				!validMergeColumns(incremental.MergeColumns, connector.Destination.Mode) {
 				return connectorPlan{}, fmt.Errorf("Postgres incremental settings are invalid")
 			}
 			maxRows := boundedRows(incremental.MaxRows, 100000)
@@ -463,6 +467,7 @@ func buildConnectorQuery(connector jobConnector, secretDirectory string) (connec
 				Schema:           schema,
 				Table:            connector.Destination.Table,
 				TieBreakerColumn: incremental.TieBreakerColumn,
+				MergeColumns:     append([]string(nil), incremental.MergeColumns...),
 			}
 		}
 	case "Parquet":
@@ -557,6 +562,11 @@ func buildConnectorQuery(connector jobConnector, secretDirectory string) (connec
 		plan.sql = "CREATE TABLE " + qualifier + " AS " + source
 	case "Append":
 		plan.sql = "INSERT INTO " + qualifier + " " + source
+	case "Merge":
+		if plan.incremental == nil {
+			return connectorPlan{}, fmt.Errorf("Merge requires incremental Postgres settings")
+		}
+		plan.sql = source
 	default:
 		return connectorPlan{}, fmt.Errorf("unsupported connector destination mode %q",
 			connector.Destination.Mode)
@@ -642,6 +652,23 @@ func boundedRows(value int32, fallback int64) int64 {
 
 func validWatermarkType(value string) bool {
 	return value == "BigInt" || value == "Timestamp" || value == "String"
+}
+
+func validMergeColumns(columns []string, mode string) bool {
+	if mode != "Merge" {
+		return len(columns) == 0
+	}
+	if len(columns) == 0 || len(columns) > 16 {
+		return false
+	}
+	seen := make(map[string]bool, len(columns))
+	for _, column := range columns {
+		if !connectorIdentifier.MatchString(column) || seen[column] {
+			return false
+		}
+		seen[column] = true
+	}
+	return true
 }
 
 func watermarkCast(value string) string {

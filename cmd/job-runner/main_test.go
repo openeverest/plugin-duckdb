@@ -375,6 +375,27 @@ func TestConnectorQueryBuildsIncrementalPostgresAndSafeExport(t *testing.T) {
 		t.Fatalf("incremental plan = %#v", plan)
 	}
 
+	var merge jobConnector
+	if err := json.Unmarshal([]byte(`{
+		"type":"Postgres","secretRef":{"name":"source"},
+		"postgres":{"schema":"public","table":"accounts","incremental":{
+			"watermarkColumn":"updated_at","tieBreakerColumn":"id","checkpointKey":"accounts-watermark",
+			"watermarkType":"Timestamp","initialValue":"2026-01-01","initialTieBreakerValue":"0",
+			"mergeColumns":["tenant_id","id"],"maxRows":25}},
+		"destination":{"schema":"lake","table":"accounts","mode":"Merge"}
+	}`), &merge); err != nil {
+		t.Fatal(err)
+	}
+	plan, err = buildConnectorQuery(merge, directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.incremental == nil ||
+		len(plan.incremental.MergeColumns) != 2 ||
+		plan.incremental.MergeColumns[0] != "tenant_id" {
+		t.Fatalf("merge plan = %#v", plan)
+	}
+
 	var export jobConnector
 	if err := json.Unmarshal([]byte(`{
 		"type":"Export","export":{"uri":"s3://exports/daily/events.csv","format":"CSV","maxRows":10},
@@ -388,6 +409,26 @@ func TestConnectorQueryBuildsIncrementalPostgresAndSafeExport(t *testing.T) {
 	}
 	if plan.sql != `COPY (SELECT * FROM "lake"."events" LIMIT 10) TO $1 (FORMAT CSV)` {
 		t.Fatalf("export SQL = %q", plan.sql)
+	}
+}
+
+func TestConnectorQueryRejectsInvalidMergeColumns(t *testing.T) {
+	directory := t.TempDir()
+	if err := os.WriteFile(filepath.Join(directory, "uri"),
+		[]byte("postgresql://user:password@db.internal/app"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, encoded := range []string{
+		`{"type":"Postgres","secretRef":{"name":"source"},"postgres":{"schema":"public","table":"events","incremental":{"watermarkColumn":"updated_at","tieBreakerColumn":"id","checkpointKey":"events","watermarkType":"Timestamp","initialValue":"2026-01-01","initialTieBreakerValue":"0"}},"destination":{"table":"events","mode":"Merge"}}`,
+		`{"type":"Postgres","secretRef":{"name":"source"},"postgres":{"schema":"public","table":"events","incremental":{"watermarkColumn":"updated_at","tieBreakerColumn":"id","checkpointKey":"events","watermarkType":"Timestamp","initialValue":"2026-01-01","initialTieBreakerValue":"0","mergeColumns":["id","id"]}},"destination":{"table":"events","mode":"Merge"}}`,
+	} {
+		var connector jobConnector
+		if err := json.Unmarshal([]byte(encoded), &connector); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := buildConnectorQuery(connector, directory); err == nil {
+			t.Fatalf("invalid merge connector accepted: %s", encoded)
+		}
 	}
 }
 

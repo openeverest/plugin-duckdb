@@ -160,7 +160,8 @@ the resolver/allowlist and object-store controls above.
 
 ## Incremental PostgreSQL import
 
-Incremental PostgreSQL movement is explicit and watermark-based:
+Incremental PostgreSQL movement is explicit and watermark-based. Use `Append`
+for immutable event streams:
 
 ```yaml
 spec:
@@ -192,6 +193,42 @@ limited each run. The tie-breaker must be unique and deterministic for equal
 watermarks, so a tie at the batch boundary advances safely without skipping or
 duplicating rows. The checkpoint is derived from the exact temporary source
 batch, never from the destination table's global state. `Create` is rejected.
+
+For mutable operational tables, use `Merge` and declare one or more primary-key
+columns:
+
+```yaml
+spec:
+  connector:
+    type: Postgres
+    secretRef:
+      name: source-postgres
+    postgres:
+      schema: public
+      table: accounts
+      incremental:
+        watermarkColumn: updated_at
+        tieBreakerColumn: id
+        tieBreakerType: BigInt
+        checkpointKey: analytics-public-accounts
+        watermarkType: Timestamp
+        initialValue: "1970-01-01T00:00:00Z"
+        initialTieBreakerValue: "0"
+        mergeColumns: [id]
+        maxRows: 100000
+    destination:
+      schema: lake
+      table: accounts
+      mode: Merge
+```
+
+Merge creates an empty destination table from the source schema when it is
+missing. Each bounded batch atomically removes rows matching
+`mergeColumns` and inserts the latest source rows, then advances the
+watermark checkpoint. Thus inserts and in-place updates are mirrored without
+duplicates. The declared key must be unique in PostgreSQL; one through sixteen
+columns are accepted. This is still not CDC: hard deletes and rows whose
+watermark moves backward are not discovered.
 
 Each successful incremental run stores a pipeline checkpoint separately from
 the per-run idempotency checkpoint. Data insertion, the watermark update, row

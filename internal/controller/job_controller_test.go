@@ -417,6 +417,43 @@ func TestValidateJobSpecDataMovementSafety(t *testing.T) {
 	}
 }
 
+func TestValidateJobSpecAllowsIncrementalMerge(t *testing.T) {
+	spec := duckdbv1alpha1.DuckDBJobSpec{
+		Connector: &duckdbv1alpha1.DuckDBJobConnector{
+			Type: duckdbv1alpha1.DuckDBJobConnectorPostgres,
+			SecretRef: &corev1.LocalObjectReference{
+				Name: "source",
+			},
+			Postgres: &duckdbv1alpha1.PostgresConnector{
+				Schema: "public",
+				Table:  "accounts",
+				Incremental: &duckdbv1alpha1.PostgresIncremental{
+					WatermarkColumn:        "updated_at",
+					TieBreakerColumn:       "id",
+					TieBreakerType:         duckdbv1alpha1.DuckDBJobWatermarkBigInt,
+					CheckpointKey:          "accounts",
+					WatermarkType:          duckdbv1alpha1.DuckDBJobWatermarkTimestamp,
+					InitialValue:           "1970-01-01T00:00:00Z",
+					InitialTieBreakerValue: "0",
+					MergeColumns:           []string{"tenant_id", "id"},
+				},
+			},
+			Destination: duckdbv1alpha1.DuckDBJobDestination{
+				Schema: "lake",
+				Table:  "accounts",
+				Mode:   duckdbv1alpha1.DuckDBJobDestinationMerge,
+			},
+		},
+	}
+	if err := validateJobSpec(spec); err != nil {
+		t.Fatal(err)
+	}
+	spec.Connector.Postgres.Incremental.MergeColumns = []string{"tenant_id;drop"}
+	if err := validateJobSpec(spec); err == nil {
+		t.Fatal("unsafe incremental merge columns were accepted")
+	}
+}
+
 func TestConfigureRunJobProjectsOnlyCSVSecretURIKey(t *testing.T) {
 	job, endpoint := testJobObjects()
 	job.Spec.SQL = ""

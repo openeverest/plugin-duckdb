@@ -100,7 +100,7 @@ export interface DuckDBJob {
 export interface ImportDestination {
   schema: string;
   table: string;
-  mode: "Create" | "Append";
+  mode: "Create" | "Append" | "Merge";
 }
 
 export interface PostgresImportConnector {
@@ -155,6 +155,7 @@ export interface PostgresIncremental {
   watermarkType: "BigInt" | "Timestamp" | "String";
   initialValue: string;
   initialTieBreakerValue: string;
+  mergeColumns?: string[];
   maxRows?: number;
 }
 
