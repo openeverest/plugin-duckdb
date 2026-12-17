@@ -15,11 +15,12 @@ This matrix is the release contract for the six DuckDB/DuckLake epic lanes. A
 | Import/export | — | — | — | required | required | required | PostgreSQL + Parquet + independent export read |
 | Query cancel | required | required | — | — | required | — | cancellation reaches terminal canceled state |
 | Job restart | — | — | — | required | — | required | retry preserves exactly-once durable effect |
+| Writer crash | required | — | required | — | — | required | kill-in-flight leaves an atomic result and a fresh writer |
 | Credential rotation | required | — | required | — | — | required | observed Secret revision changes and query survives |
 | Upgrade/restart | required | — | required | — | — | — | endpoint rollout + controller restart, service survives |
 | Backup/PITR | required | — | — | — | — | required | terminal backup/restore + data verification |
-| Inventory | required | — | — | — | required | required | mutation visible before freshness deadline |
-| Maintenance | — | — | — | — | required | required | dry-run immutable; destructive attempt preserves instance |
+| Inventory | required | — | — | — | required | required | mutation visible before freshness deadline and provider metric published |
+| Maintenance | — | — | — | — | required | required | dry-run immutable; unsafe destructive request stays report-only |
 
 ## Integration rule
 

@@ -1,12 +1,23 @@
 {
-  "apiVersion": "everest.percona.com/v1alpha1",
+  "apiVersion": "backup.openeverest.io/v1alpha1",
   "kind": "Backup",
   "metadata": {
     "name": "conformance-backup",
     "namespace": "conformance"
   },
   "spec": {
-    "dbClusterName": "lakehouse",
-    "backupStorageName": "conformance-storage"
+    "origin": {
+      "type": "Instance",
+      "instanceRef": {
+        "name": "lakehouse"
+      }
+    },
+    "classRef": {
+      "name": "ducklake"
+    },
+    "storageRef": {
+      "name": "conformance-data"
+    },
+    "deletionPolicy": "Retain"
   }
 }

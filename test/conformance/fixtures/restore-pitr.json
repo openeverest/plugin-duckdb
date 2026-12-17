@@ -1,16 +1,55 @@
 {
-  "apiVersion": "everest.percona.com/v1alpha1",
-  "kind": "Restore",
+  "apiVersion": "core.openeverest.io/v1alpha1",
+  "kind": "Instance",
   "metadata": {
-    "name": "conformance-pitr",
+    "name": "lakehouse-restored",
     "namespace": "conformance"
   },
   "spec": {
-    "dbClusterName": "lakehouse",
-    "backupName": "conformance-backup",
-    "pitr": {
-      "type": "date",
-      "date": "REPLACE_WITH_CAPTURED_RESTORE_POINT"
+    "providerRef": {
+      "name": "ducklake"
+    },
+    "version": "1.0.0",
+    "topology": {
+      "type": "default"
+    },
+    "dataSource": {
+      "type": "Backup",
+      "backup": {
+        "backupRef": {
+          "name": "conformance-backup"
+        }
+      }
+    },
+    "parameters": {
+      "catalog": {
+        "instanceRef": "catalog"
+      },
+      "storage": {
+        "name": "conformance-data"
+      },
+      "retainData": true
+    },
+    "backup": {
+      "enabled": true,
+      "classRef": {
+        "name": "ducklake"
+      },
+      "storages": [
+        {
+          "storageRef": {
+            "name": "conformance-data"
+          },
+          "pitr": {
+            "enabled": true
+          }
+        }
+      ]
+    },
+    "components": {
+      "lakehouse": {
+        "version": "1.5.6"
+      }
     }
   }
 }

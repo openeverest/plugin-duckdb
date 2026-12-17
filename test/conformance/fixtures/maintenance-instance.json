@@ -14,10 +14,10 @@
     },
     "parameters": {
       "catalog": {
-        "instanceRef": "catalog"
+        "cluster": "catalog"
       },
       "storage": {
-        "name": "maintenance-probe"
+        "name": "conformance-data"
       },
       "retainData": false
     },

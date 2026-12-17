@@ -7,7 +7,11 @@ import (
 	"testing"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 func TestAccessGrantNameMatchesBackendContract(t *testing.T) {
@@ -149,5 +153,37 @@ func TestPollReturnsTerminalError(t *testing.T) {
 	})
 	if !errors.Is(err, want) {
 		t.Fatalf("poll() = %v, want terminal error", err)
+	}
+}
+
+func TestRowCountValueAcceptsSafeNumericEncoding(t *testing.T) {
+	for _, value := range []any{float64(2), json.Number("2"), "2"} {
+		got, err := rowCountValue([]map[string]any{{"n": value}})
+		if err != nil || got != 2 {
+			t.Fatalf("rowCountValue(%T) = %d, %v", value, got, err)
+		}
+	}
+
+	if _, err := rowCountValue(nil); err == nil {
+		t.Fatal("missing row count must fail")
+	}
+}
+
+func TestControlledJobPodIgnoresPreservedPods(t *testing.T) {
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Name: "client", UID: types.UID("current"),
+	}}
+	controller := true
+	pods := []corev1.Pod{
+		{ObjectMeta: metav1.ObjectMeta{Name: "old", OwnerReferences: []metav1.OwnerReference{{
+			UID: types.UID("old"), Controller: &controller,
+		}}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "current", OwnerReferences: []metav1.OwnerReference{{
+			UID: job.UID, Controller: &controller,
+		}}}},
+	}
+	got := controlledJobPod(pods, job)
+	if got == nil || got.Name != "current" {
+		t.Fatalf("controlledJobPod() = %#v", got)
 	}
 }

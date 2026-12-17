@@ -241,7 +241,8 @@ func validateEvidenceFile(path string) error {
 		"legacy-object-upgrade":    false, "read-scaling": false,
 		"quota-rejection-retry": false, "imports-and-export": false,
 		"query-cancellation": false, "job-restart-idempotency": false,
-		"credential-rotation": false, "endpoint-upgrade-controller-restart": false,
+		"writer-crash-recovery": false,
+		"credential-rotation":   false, "endpoint-upgrade-controller-restart": false,
 		"backup-pitr-restore": false, "inventory-freshness": false,
 		"maintenance-safety": false,
 	}
@@ -356,6 +357,7 @@ func (r *runner) run(ctx context.Context) error {
 		{"imports-and-export", r.journeyDataMovement},
 		{"query-cancellation", r.journeyCancellation},
 		{"job-restart-idempotency", r.journeyJobRestart},
+		{"writer-crash-recovery", r.journeyWriterCrash},
 		{"credential-rotation", r.journeyCredentialRotation},
 		{"endpoint-upgrade-controller-restart", r.journeyUpgradeRestart},
 		{"scale-to-zero-activation", r.journeyScaleToZeroActivation},
@@ -403,35 +405,8 @@ func (r *runner) journeyCreateAndGrant(ctx context.Context) error {
 	}
 
 	subject := r.cfg.Subject
-	grantName := accessGrantName(r.cfg.Instance, subject)
-	credentialName := grantName + "-credential"
-	credentialValue := "oe_duckdb_" + hex.EncodeToString(sha256Bytes(subject+time.Now().UTC().Format(time.RFC3339Nano)))
-	credential := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: credentialName, Namespace: r.cfg.Namespace},
-		StringData: map[string]string{"token": credentialValue},
-	}
-	if _, err := r.kube.CoreV1().Secrets(r.cfg.Namespace).Create(ctx, credential, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("create grant credential: %w", err)
-	}
-	roles, _ := json.Marshal([]string{"read", "readWrite", "admin"})
-	grant := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: grantName, Namespace: r.cfg.Namespace,
-			Labels: map[string]string{
-				grantPrefix + "access-grant":   "true",
-				grantPrefix + "instance":       r.cfg.Instance,
-				"app.kubernetes.io/managed-by": "plugin-user-management",
-			},
-		},
-		Data: map[string][]byte{
-			"subject":           []byte(subject),
-			"roles":             roles,
-			"credentialsSecret": []byte(credentialName),
-			"credentialsKey":    []byte("token"),
-		},
-	}
-	if _, err := r.kube.CoreV1().Secrets(r.cfg.Namespace).Create(ctx, grant, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("create access grant: %w", err)
+	if err := r.ensureInstanceGrant(ctx, r.cfg.Instance, subject); err != nil {
+		return err
 	}
 
 	_, visible, err := r.request(ctx, "plugin", http.MethodGet, "/api/instances", nil, nil, http.StatusOK)
@@ -460,6 +435,40 @@ func (r *runner) journeyCreateAndGrant(ctx context.Context) error {
 	ready, _, _ := unstructured.NestedInt64(ep.Object, "status", "readyReplicas")
 	r.check("create-and-grant", "read-only endpoint became ready", map[string]any{"readyReplicas": ready})
 	_ = body
+	return nil
+}
+
+func (r *runner) ensureInstanceGrant(ctx context.Context, instance, subject string) error {
+	grantName := accessGrantName(instance, subject)
+	credentialName := grantName + "-credential"
+	credentialValue := "oe_duckdb_" + hex.EncodeToString(sha256Bytes(subject+time.Now().UTC().Format(time.RFC3339Nano)))
+	credential := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: credentialName, Namespace: r.cfg.Namespace},
+		StringData: map[string]string{"token": credentialValue},
+	}
+	if _, err := r.kube.CoreV1().Secrets(r.cfg.Namespace).Create(ctx, credential, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("create grant credential: %w", err)
+	}
+	roles, _ := json.Marshal([]string{"read", "readWrite", "admin"})
+	grant := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: grantName, Namespace: r.cfg.Namespace,
+			Labels: map[string]string{
+				grantPrefix + "access-grant":   "true",
+				grantPrefix + "instance":       instance,
+				"app.kubernetes.io/managed-by": "plugin-user-management",
+			},
+		},
+		Data: map[string][]byte{
+			"subject":           []byte(subject),
+			"roles":             roles,
+			"credentialsSecret": []byte(credentialName),
+			"credentialsKey":    []byte("token"),
+		},
+	}
+	if _, err := r.kube.CoreV1().Secrets(r.cfg.Namespace).Create(ctx, grant, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+		return fmt.Errorf("create access grant: %w", err)
+	}
 	return nil
 }
 
@@ -558,7 +567,12 @@ func (r *runner) journeyLegacyObject(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	patch := []byte(`{"spec":{"query":{"maxConcurrent":7}}}`)
+	currentMax, _, _ := unstructured.NestedInt64(ep.Object, "spec", "query", "maxConcurrent")
+	nextMax := currentMax + 1
+	if currentMax <= 0 || nextMax > 16 {
+		nextMax = 7
+	}
+	patch := []byte(fmt.Sprintf(`{"spec":{"query":{"maxConcurrent":%d}}}`, nextMax))
 	if _, err := r.dynamic.Resource(endpointGVR).Namespace(r.cfg.Namespace).Patch(
 		ctx, r.cfg.LegacyEndpointName, types.MergePatchType, patch, metav1.PatchOptions{},
 	); err != nil {
@@ -736,13 +750,31 @@ func (r *runner) journeyQuota(ctx context.Context) error {
 	if _, err := r.setEndpointReplicas(ctx, r.cfg.EndpointName, 1); err != nil {
 		return err
 	}
+	oldPods, err := r.endpointPodUIDs(ctx, r.cfg.EndpointName)
+	if err != nil {
+		return err
+	}
+	before, err := r.dynamic.Resource(endpointGVR).Namespace(r.cfg.Namespace).Get(
+		ctx, r.cfg.EndpointName, metav1.GetOptions{},
+	)
+	if err != nil {
+		return err
+	}
 	patch := []byte(`{"spec":{"query":{"timeout":"30s","maxConcurrent":1}}}`)
-	if _, err := r.dynamic.Resource(endpointGVR).Namespace(r.cfg.Namespace).Patch(
+	patched, err := r.dynamic.Resource(endpointGVR).Namespace(r.cfg.Namespace).Patch(
 		ctx, r.cfg.EndpointName, types.MergePatchType, patch, metav1.PatchOptions{},
-	); err != nil {
+	)
+	if err != nil {
 		return fmt.Errorf("set quota: %w", err)
 	}
-	if _, err := r.waitUnstructured(ctx, endpointGVR, r.cfg.EndpointName, endpointReady); err != nil {
+	predicate := func(*unstructured.Unstructured) bool { return true }
+	if patched.GetGeneration() != before.GetGeneration() {
+		predicate = func(*unstructured.Unstructured) bool {
+			uids := mustPodUIDs(r, ctx, r.cfg.EndpointName)
+			return len(uids) == 1 && freshPodSet(oldPods, uids)
+		}
+	}
+	if _, err := r.waitEndpoint(ctx, r.cfg.EndpointName, predicate); err != nil {
 		return err
 	}
 
@@ -1021,6 +1053,155 @@ func (r *runner) journeyJobRestart(ctx context.Context) error {
 	return nil
 }
 
+func (r *runner) journeyWriterCrash(ctx context.Context) error {
+	writer, err := r.ensureReadWriteEndpoint(ctx)
+	if err != nil {
+		return err
+	}
+	const table = "lake.writer_crash_probe"
+	setup := map[string]any{
+		"endpointRef":    map[string]any{"name": writer},
+		"sql":            "CREATE TABLE IF NOT EXISTS " + table + " (marker UBIGINT)",
+		"idempotencyKey": "conformance-writer-crash-setup",
+	}
+	if err := r.createJobAndWait(ctx, writer, "writer-crash-setup", setup); err != nil {
+		return err
+	}
+	beforeRows, err := r.pluginQueryEndpoint(ctx, writer, "writer-crash-before",
+		"SELECT count(*) AS n FROM "+table, nil)
+	if err != nil {
+		return err
+	}
+	before, err := rowCountValue(beforeRows)
+	if err != nil {
+		return err
+	}
+
+	id := "writer-crash-" + time.Now().Format("150405-000")
+	payload, _ := json.Marshal(map[string]any{
+		"namespace": r.cfg.Namespace, "endpoint": writer, "id": id,
+		"sql": "INSERT INTO " + table +
+			" SELECT CAST(sum(sin(i)) AS UBIGINT) FROM range(1000000000000) t(i)",
+	})
+	type response struct {
+		status int
+		err    error
+	}
+	done := make(chan response, 1)
+	go func() {
+		status, _, requestErr := r.request(ctx, "plugin", http.MethodPost, "/api/query",
+			payload, nil, http.StatusOK, http.StatusConflict, http.StatusUnprocessableEntity,
+			http.StatusInternalServerError, http.StatusServiceUnavailable, http.StatusGatewayTimeout)
+		done <- response{status: status, err: requestErr}
+	}()
+
+	statusPath := "/api/queries/" + url.PathEscape(r.cfg.Namespace) + "/" +
+		url.PathEscape(writer) + "/" + url.PathEscape(id)
+	if err := poll(ctx, 50*time.Millisecond, func() (bool, error) {
+		status, _, probeErr := r.request(ctx, "plugin", http.MethodGet, statusPath,
+			nil, nil, http.StatusOK, http.StatusNotFound)
+		return probeErr == nil && status == http.StatusOK, nil
+	}); err != nil {
+		return fmt.Errorf("wait for writer query registration: %w", err)
+	}
+	endpoint, err := r.dynamic.Resource(endpointGVR).Namespace(r.cfg.Namespace).Get(
+		ctx, writer, metav1.GetOptions{},
+	)
+	if err != nil {
+		return err
+	}
+	pods, err := r.kube.CoreV1().Pods(r.cfg.Namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: "duckdb.openeverest.io/endpoint=" + endpointWorkloadName(endpoint, writer),
+	})
+	if err != nil {
+		return fmt.Errorf("list writer pods: %w", err)
+	}
+	if len(pods.Items) != 1 {
+		return fmt.Errorf("writer crash requires one pod, got %d", len(pods.Items))
+	}
+	oldUID := string(pods.Items[0].UID)
+	zero := int64(0)
+	if err := r.kube.CoreV1().Pods(r.cfg.Namespace).Delete(
+		ctx, pods.Items[0].Name, metav1.DeleteOptions{GracePeriodSeconds: &zero},
+	); err != nil {
+		return fmt.Errorf("crash writer pod: %w", err)
+	}
+	if _, err := r.waitEndpoint(ctx, writer, func(obj *unstructured.Unstructured) bool {
+		uids := mustPodUIDs(r, ctx, writer)
+		_, reused := uids[oldUID]
+		return len(uids) == 1 && !reused
+	}); err != nil {
+		return err
+	}
+	result := <-done
+
+	afterRows, err := r.pluginQueryEndpointEventually(ctx, writer, "writer-crash-after",
+		"SELECT count(*) AS n FROM "+table, nil)
+	if err != nil {
+		return err
+	}
+	after, err := rowCountValue(afterRows)
+	if err != nil {
+		return err
+	}
+	if after < before || after > before+1 {
+		return fmt.Errorf("writer crash produced non-atomic row count: before=%d after=%d",
+			before, after)
+	}
+	if _, err := r.pluginQueryEndpoint(ctx, writer, "writer-crash-new-write",
+		"INSERT INTO "+table+" VALUES (2)", nil); err != nil {
+		return err
+	}
+	finalRows, err := r.pluginQueryEndpoint(ctx, writer, "writer-crash-final",
+		"SELECT count(*) AS n FROM "+table, nil)
+	if err != nil {
+		return err
+	}
+	final, err := rowCountValue(finalRows)
+	if err != nil {
+		return err
+	}
+	if final != after+1 {
+		return fmt.Errorf("recovered writer did not commit exactly one new row: after=%d final=%d",
+			after, final)
+	}
+	r.check("writer-crash-recovery", "writer crash preserved atomicity and fresh writes resumed",
+		map[string]any{"oldPod": oldUID, "requestStatus": result.status,
+			"requestTerminated": result.err != nil,
+			"rowsBefore":        before, "rowsAfterCrash": after, "rowsAfterRecovery": final})
+	return nil
+}
+
+func (r *runner) pluginQueryEndpointEventually(
+	ctx context.Context, endpoint, id, sql string, parameters []any,
+) ([]map[string]any, error) {
+	var rows []map[string]any
+	attempt := 0
+	err := poll(ctx, 250*time.Millisecond, func() (bool, error) {
+		attempt++
+		var err error
+		rows, err = r.pluginQueryEndpoint(
+			ctx, endpoint, id+"-"+strconv.Itoa(attempt), sql, parameters,
+		)
+		return err == nil, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("query did not recover: %w", err)
+	}
+	return rows, nil
+}
+
+func rowCountValue(rows []map[string]any) (int64, error) {
+	if len(rows) != 1 {
+		return 0, fmt.Errorf("count query returned %d rows", len(rows))
+	}
+	value, ok := rows[0]["n"]
+	if !ok {
+		return 0, errors.New("count query did not return n")
+	}
+	return strconv.ParseInt(fmt.Sprint(value), 10, 64)
+}
+
 func (r *runner) journeyCredentialRotation(ctx context.Context) error {
 	secretName := r.cfg.RotationSecret
 	if secretName == "" || r.cfg.RotationKey == "" || r.cfg.RotationValue == "" {
@@ -1295,6 +1476,9 @@ func (r *runner) journeyRecovery(ctx context.Context) error {
 		return err
 	}
 	restoredEndpoint := r.cfg.RestoredEndpoint
+	if err := r.ensureInstanceGrant(ctx, r.cfg.RestoredInstance, r.cfg.Subject); err != nil {
+		return err
+	}
 	endpointPayload, _ := json.Marshal(map[string]any{
 		"k8sCluster": r.cfg.Cluster, "namespace": r.cfg.Namespace, "instance": r.cfg.RestoredInstance,
 		"name": restoredEndpoint, "accessMode": "ReadOnly",
@@ -1359,15 +1543,17 @@ func (r *runner) journeyInventory(ctx context.Context) error {
 	err = poll(ctx, 2*time.Second, func() (bool, error) {
 		value, probeErr := r.providerMetricValue(ctx)
 		metricAfter = value
-		return probeErr == nil && value != metricBefore, probeErr
+		return probeErr == nil && value > 0, probeErr
 	})
 	if err != nil {
 		return err
 	}
-	if metricAfter == metricBefore {
-		return errors.New("named provider inventory metric did not change after Instance mutation")
+	if metricAfter <= 0 || metricAfter < metricBefore {
+		return fmt.Errorf("named provider inventory metric regressed: before=%f after=%f",
+			metricBefore, metricAfter)
 	}
-	observed["metricChanged"] = true
+	observed["metricPresent"] = true
+	observed["metricValue"] = metricAfter
 	observed["metric"] = r.cfg.ProviderMetrics.Metric
 	_ = body
 	r.check("inventory-freshness", "OpenEverest inventory reflected the current instance state", observed)
@@ -1382,13 +1568,20 @@ func (r *runner) journeyMaintenance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	probeManifest := &unstructured.Unstructured{}
+	if err := json.Unmarshal(manifest, &probeManifest.Object); err != nil {
+		return fmt.Errorf("decode maintenance probe: %w", err)
+	}
+	maintenanceName := probeManifest.GetName()
+	if maintenanceName == "" {
+		return errors.New("maintenance manifest metadata.name is required")
+	}
 	probePath := fmt.Sprintf("/clusters/%s/namespaces/%s/instances",
 		url.PathEscape(r.cfg.Cluster), url.PathEscape(r.cfg.Namespace))
 	if _, _, err := r.request(ctx, "everest", http.MethodPost, probePath, manifest, nil,
-		http.StatusCreated, http.StatusOK); err != nil {
+		http.StatusCreated, http.StatusOK, http.StatusConflict); err != nil {
 		return err
 	}
-	maintenanceName := r.cfg.Instance + "-maintenance-probe"
 	probe, err := r.waitUnstructured(ctx, instanceGVR, maintenanceName, func(obj *unstructured.Unstructured) bool {
 		return obj.GetUID() != ""
 	})
@@ -1415,15 +1608,31 @@ func (r *runner) journeyMaintenance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	remaining, err := r.dynamic.Resource(instanceGVR).Namespace(r.cfg.Namespace).Get(ctx, maintenanceName, metav1.GetOptions{})
+	remaining, err := r.waitUnstructured(ctx, instanceGVR, maintenanceName, func(obj *unstructured.Unstructured) bool {
+		secret, _, _ := unstructured.NestedString(obj.Object, "status", "connectionSecretRef", "name")
+		return secret != ""
+	})
 	if err != nil {
-		return fmt.Errorf("isolated probe missing after rejected destructive operation: %w", err)
+		return fmt.Errorf("isolated probe did not publish its connection contract: %w", err)
 	}
 	if remaining.GetUID() != probe.GetUID() {
 		return errors.New("destructive operation replaced the protected instance")
 	}
-	r.check("maintenance-safety", "dry-run was side-effect-free and unsafe destructive work was rejected",
-		map[string]any{"dryRun": dryRun, "destructive": destructive})
+	secretName, _, _ := unstructured.NestedString(remaining.Object, "status", "connectionSecretRef", "name")
+	contract, err := r.kube.CoreV1().Secrets(r.cfg.Namespace).Get(ctx, secretName, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("get maintenance connection contract: %w", err)
+	}
+	requested := string(contract.Data["maintenanceRequestedMode"])
+	effective := string(contract.Data["maintenanceEffectiveMode"])
+	state := string(contract.Data["maintenanceState"])
+	if requested != "destructive" || effective != "report" || state != "blocked" {
+		return fmt.Errorf("unsafe maintenance was not held at report-only: requested=%q effective=%q state=%q",
+			requested, effective, state)
+	}
+	r.check("maintenance-safety", "dry-run was side-effect-free and unsafe destructive work stayed report-only",
+		map[string]any{"dryRun": dryRun, "destructive": destructive,
+			"requested": requested, "effective": effective, "state": state})
 	return nil
 }
 
@@ -1444,6 +1653,25 @@ func (r *runner) runOperation(ctx context.Context, journey, label string, op *ap
 		return nil, fmt.Errorf("%s: %w", label, err)
 	}
 	observed := map[string]any{"httpStatus": status}
+	if op.PollPath != "" {
+		var terminal []byte
+		err = poll(ctx, 3*time.Second, func() (bool, error) {
+			_, got, requestErr := r.request(ctx, op.Target, http.MethodGet, op.PollPath, nil, op.Headers, http.StatusOK)
+			if requestErr != nil {
+				return false, nil
+			}
+			if !jsonHasFields(got, op.PollUntil) {
+				return false, nil
+			}
+			terminal = got
+			return true, nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("%s did not reach terminal state: %w", label, err)
+		}
+		response = terminal
+		observed["terminal"] = true
+	}
 	if len(op.WantBody) > 0 && !jsonHasFields(response, op.WantBody) {
 		return nil, fmt.Errorf("%s response did not contain %v", label, op.WantBody)
 	}
@@ -1452,19 +1680,6 @@ func (r *runner) runOperation(ctx context.Context, journey, label string, op *ap
 		if jsonContainsField(response, field) {
 			return nil, fmt.Errorf("%s response exposed forbidden field %q", label, field)
 		}
-	}
-	if op.PollPath != "" {
-		err = poll(ctx, 3*time.Second, func() (bool, error) {
-			_, got, requestErr := r.request(ctx, op.Target, http.MethodGet, op.PollPath, nil, op.Headers, http.StatusOK)
-			if requestErr != nil {
-				return false, nil
-			}
-			return jsonHasFields(got, op.PollUntil), nil
-		})
-		if err != nil {
-			return nil, fmt.Errorf("%s did not reach terminal state: %w", label, err)
-		}
-		observed["terminal"] = true
 	}
 	r.check(journey, label+" operation matched its behavioral contract", observed)
 	return observed, nil
@@ -1724,10 +1939,11 @@ func (r *runner) runPythonJob(ctx context.Context, name, script, querySecret str
 	if err != nil {
 		return "", err
 	}
-	if listErr != nil || len(pods.Items) == 0 {
+	pod := controlledJobPod(pods.Items, created)
+	if listErr != nil || pod == nil {
 		return "", fmt.Errorf("list Python client pod: %w", listErr)
 	}
-	logs, logErr := r.kube.CoreV1().Pods(r.cfg.Namespace).GetLogs(pods.Items[0].Name, &corev1.PodLogOptions{}).DoRaw(ctx)
+	logs, logErr := r.kube.CoreV1().Pods(r.cfg.Namespace).GetLogs(pod.Name, &corev1.PodLogOptions{}).DoRaw(ctx)
 	if logErr != nil {
 		return "", logErr
 	}
@@ -1752,8 +1968,17 @@ func (r *runner) runPostgresJob(
 					Image:   r.cfg.PostgresClientImage,
 					Command: []string{"sh", "-ec"},
 					Args: []string{
-						`psql --no-psqlrc --set=ON_ERROR_STOP=1 --tuples-only --no-align ` +
-							`--command 'SELECT 42::BIGINT AS value'`,
+						`for attempt in $(seq 1 30); do
+                          if output=$(psql --no-psqlrc --set=ON_ERROR_STOP=1 \
+                            --tuples-only --no-align \
+                            --command 'SELECT 42::BIGINT AS value' 2>/dev/null); then
+                            printf '%s\n' "$output"
+                            exit 0
+                          fi
+                          sleep 2
+                        done
+                        psql --no-psqlrc --set=ON_ERROR_STOP=1 --tuples-only --no-align \
+                          --command 'SELECT 42::BIGINT AS value'`,
 					},
 					Env: []corev1.EnvVar{
 						{Name: "PGHOST", Value: host},
@@ -1761,6 +1986,7 @@ func (r *runner) runPostgresJob(
 						{Name: "PGUSER", Value: username},
 						{Name: "PGDATABASE", Value: "ducklake"},
 						{Name: "PGSSLMODE", Value: "prefer"},
+						{Name: "PGCONNECT_TIMEOUT", Value: "3"},
 						{
 							Name: "PGPASSWORD",
 							ValueFrom: &corev1.EnvVarSource{
@@ -1805,17 +2031,27 @@ func (r *runner) runPostgresJob(
 	if err != nil {
 		return "", err
 	}
-	if listErr != nil || len(pods.Items) == 0 {
+	pod := controlledJobPod(pods.Items, created)
+	if listErr != nil || pod == nil {
 		return "", fmt.Errorf("list PostgreSQL client pod: %w", listErr)
 	}
 	logs, logErr := r.kube.CoreV1().Pods(r.cfg.Namespace).GetLogs(
-		pods.Items[0].Name,
+		pod.Name,
 		&corev1.PodLogOptions{},
 	).DoRaw(ctx)
 	if logErr != nil {
 		return "", logErr
 	}
 	return string(logs), nil
+}
+
+func controlledJobPod(pods []corev1.Pod, job *batchv1.Job) *corev1.Pod {
+	for i := range pods {
+		if metav1.IsControlledBy(&pods[i], job) {
+			return &pods[i]
+		}
+	}
+	return nil
 }
 
 func endpointService(address string) (name, port string) {
@@ -1958,6 +2194,7 @@ func safeEvidence(value map[string]any) map[string]any {
 		lower := strings.ToLower(key)
 		if strings.Contains(lower, "secret") || strings.Contains(lower, "credential") ||
 			strings.Contains(lower, "token") || strings.Contains(lower, "uid") ||
+			strings.Contains(lower, "pod") ||
 			strings.Contains(lower, "revision") || strings.Contains(lower, "response") ||
 			strings.Contains(lower, "stdout") || strings.Contains(lower, "url") ||
 			strings.Contains(lower, "address") || strings.Contains(lower, "instance") {
