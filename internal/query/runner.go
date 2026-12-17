@@ -74,11 +74,12 @@ type StatementProgress struct {
 }
 
 type IncrementalProgress struct {
-	CheckpointKey    string `json:"checkpointKey"`
-	WatermarkColumn  string `json:"watermarkColumn"`
-	Schema           string `json:"schema"`
-	Table            string `json:"table"`
-	TieBreakerColumn string `json:"tieBreakerColumn"`
+	CheckpointKey    string   `json:"checkpointKey"`
+	WatermarkColumn  string   `json:"watermarkColumn"`
+	Schema           string   `json:"schema"`
+	Table            string   `json:"table"`
+	TieBreakerColumn string   `json:"tieBreakerColumn"`
+	MergeColumns     []string `json:"mergeColumns,omitempty"`
 }
 
 type HTTPSource struct {
@@ -408,6 +409,18 @@ func validateStatementProgress(progress *StatementProgress, incremental *Increme
 			strings.TrimSpace(incremental.CheckpointKey) == "") {
 		return fmt.Errorf("incremental checkpoint settings are invalid")
 	}
+	if incremental != nil {
+		seen := make(map[string]bool, len(incremental.MergeColumns))
+		if len(incremental.MergeColumns) > 16 {
+			return fmt.Errorf("incremental merge columns exceed the limit")
+		}
+		for _, column := range incremental.MergeColumns {
+			if !safeIdentifier.MatchString(column) || seen[column] {
+				return fmt.Errorf("incremental merge columns are invalid")
+			}
+			seen[column] = true
+		}
+	}
 	return nil
 }
 
@@ -461,9 +474,26 @@ func statementScript(
 			quoteSQLIdentifier(incremental.Table)
 		column := quoteSQLIdentifier(incremental.WatermarkColumn)
 		tie := quoteSQLIdentifier(incremental.TieBreakerColumn)
-		statements = append(statements,
-			"INSERT INTO "+destination+" SELECT * FROM __plugin_duckdb_import_batch;",
-		)
+		if len(incremental.MergeColumns) == 0 {
+			statements = append(statements,
+				"INSERT INTO "+destination+" SELECT * FROM __plugin_duckdb_import_batch;",
+			)
+		} else {
+			matches := make([]string, 0, len(incremental.MergeColumns))
+			for _, mergeColumn := range incremental.MergeColumns {
+				column := quoteSQLIdentifier(mergeColumn)
+				matches = append(matches, "target."+column+" = source."+column)
+			}
+			statements = append(statements,
+				"CREATE TABLE IF NOT EXISTS "+destination+
+					" AS SELECT * FROM __plugin_duckdb_import_batch LIMIT 0;",
+				"DELETE FROM "+destination+" AS target USING "+
+					"__plugin_duckdb_import_batch AS source WHERE "+
+					strings.Join(matches, " AND ")+";",
+				"INSERT INTO "+destination+
+					" SELECT * FROM __plugin_duckdb_import_batch;",
+			)
+		}
 		statements = append(statements,
 			"DELETE FROM "+incrementalTable(targetType)+
 				" WHERE checkpoint_key = "+sqlStringLiteral(incremental.CheckpointKey)+";",

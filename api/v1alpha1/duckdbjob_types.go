@@ -74,6 +74,7 @@ type DuckDBJobDestinationMode string
 const (
 	DuckDBJobDestinationCreate DuckDBJobDestinationMode = "Create"
 	DuckDBJobDestinationAppend DuckDBJobDestinationMode = "Append"
+	DuckDBJobDestinationMerge  DuckDBJobDestinationMode = "Merge"
 )
 
 type DuckDBJobConnector struct {
@@ -136,6 +137,12 @@ type PostgresIncremental struct {
 	// InitialValue is the exclusive lower bound for the first run.
 	InitialValue           string `json:"initialValue"`
 	InitialTieBreakerValue string `json:"initialTieBreakerValue"`
+	// MergeColumns identify the source and destination primary key for Merge
+	// mode. Composite keys are applied in the declared order.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=16
+	// +optional
+	MergeColumns []string `json:"mergeColumns,omitempty"`
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=100000
 	// +kubebuilder:default=100000
@@ -235,7 +242,7 @@ type DuckDBJobDestination struct {
 	Schema string `json:"schema,omitempty"`
 	Table  string `json:"table"`
 
-	// +kubebuilder:validation:Enum=Create;Append
+	// +kubebuilder:validation:Enum=Create;Append;Merge
 	// +kubebuilder:default=Create
 	// +optional
 	Mode DuckDBJobDestinationMode `json:"mode,omitempty"`

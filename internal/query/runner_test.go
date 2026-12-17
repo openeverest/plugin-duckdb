@@ -447,6 +447,44 @@ func TestIncrementalBatchCheckpointDoesNotReadDestinationGlobalState(t *testing.
 	}
 }
 
+func TestIncrementalMergeReplacesMatchingRowsInOneTransaction(t *testing.T) {
+	script := statementScript(
+		`SELECT * FROM source ORDER BY updated_at, id LIMIT 100`,
+		"merge-123",
+		"ducklake",
+		false,
+		&StatementProgress{Schema: "lake", Table: "accounts", Delta: true},
+		&IncrementalProgress{
+			CheckpointKey:    "accounts-watermark",
+			WatermarkColumn:  "updated_at",
+			TieBreakerColumn: "id",
+			Schema:           "lake",
+			Table:            "accounts",
+			MergeColumns:     []string{"tenant_id", "id"},
+		},
+	)
+	for _, required := range []string{
+		"CREATE TABLE IF NOT EXISTS \"lake\".\"accounts\" AS " +
+			"SELECT * FROM __plugin_duckdb_import_batch LIMIT 0",
+		"DELETE FROM \"lake\".\"accounts\" AS target USING " +
+			"__plugin_duckdb_import_batch AS source",
+		`target."tenant_id" = source."tenant_id"`,
+		`target."id" = source."id"`,
+		`INSERT INTO "lake"."accounts" SELECT * FROM __plugin_duckdb_import_batch`,
+		"INSERT INTO lake.__plugin_duckdb_import_checkpoints",
+		"UPDATE lake.__plugin_duckdb_job_checkpoints",
+		"COMMIT;",
+	} {
+		if !strings.Contains(script, required) {
+			t.Fatalf("incremental merge script missing %q: %q", required, script)
+		}
+	}
+	if strings.Index(script, `DELETE FROM "lake"."accounts"`) >
+		strings.Index(script, "INSERT INTO lake.__plugin_duckdb_import_checkpoints") {
+		t.Fatalf("merge is not applied before checkpoint: %q", script)
+	}
+}
+
 func TestIncrementalSeededBoundaryTieAdvancesOnlyExactTuple(t *testing.T) {
 	seed := []struct {
 		watermark string

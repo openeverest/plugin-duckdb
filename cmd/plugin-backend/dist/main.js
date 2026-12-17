@@ -15921,6 +15921,7 @@ var j0 = wo(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.4
 			watermarkType: "BigInt",
 			initialValue: "",
 			initialTieBreakerValue: "",
+			mergeColumns: "",
 			maxRows: "100000"
 		},
 		fields: ({ values: e, setValue: t }) => /* @__PURE__ */ p($, {
@@ -15966,15 +15967,22 @@ var j0 = wo(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.4
 					value: e.importMode ?? "full",
 					onChange: (e, n) => n && t("importMode", n),
 					"aria-label": "PostgreSQL import mode",
-					children: [/* @__PURE__ */ f(Z1, {
-						value: "full",
-						children: "Full table"
-					}), /* @__PURE__ */ f(Z1, {
-						value: "incremental",
-						children: "Incremental watermark"
-					})]
+					children: [
+						/* @__PURE__ */ f(Z1, {
+							value: "full",
+							children: "Full table"
+						}),
+						/* @__PURE__ */ f(Z1, {
+							value: "incremental",
+							children: "Incremental append"
+						}),
+						/* @__PURE__ */ f(Z1, {
+							value: "merge",
+							children: "Incremental merge"
+						})
+					]
 				}),
-				e.importMode === "incremental" && /* @__PURE__ */ p($, {
+				(e.importMode === "incremental" || e.importMode === "merge") && /* @__PURE__ */ p($, {
 					spacing: 2,
 					children: [
 						/* @__PURE__ */ p($, {
@@ -16060,6 +16068,13 @@ var j0 = wo(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.4
 							value: e.checkpointKey ?? "",
 							onChange: (e) => t("checkpointKey", e.target.value)
 						}),
+						e.importMode === "merge" && /* @__PURE__ */ f(U1, {
+							required: !0,
+							label: "Primary key columns",
+							helperText: "Comma-separated source columns; use the production primary key",
+							value: e.mergeColumns ?? "",
+							onChange: (e) => t("mergeColumns", e.target.value)
+						}),
 						/* @__PURE__ */ p($, {
 							direction: {
 								xs: "column",
@@ -16105,12 +16120,17 @@ var j0 = wo(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.4
 			if (!e.connectionKey?.trim()) return "Secret key is required.";
 			if (!M0.test(e.sourceSchema ?? "")) return "Source schema is invalid.";
 			if (!M0.test(e.sourceTable ?? "")) return "Source table is invalid.";
-			if (e.importMode === "incremental") {
+			if (e.importMode === "incremental" || e.importMode === "merge") {
 				if (!M0.test(e.watermarkColumn ?? "")) return "Watermark column is invalid.";
 				if (!M0.test(e.tieBreakerColumn ?? "")) return "Tie-breaker column is invalid.";
 				if (!e.checkpointKey?.trim()) return "Checkpoint key is required.";
 				if (!e.initialValue?.trim()) return "Initial watermark is required.";
 				if (!e.initialTieBreakerValue?.trim()) return "Initial tie-breaker is required.";
+				if (e.importMode === "merge") {
+					let t = (e.mergeColumns ?? "").split(",").map((e) => e.trim()).filter(Boolean);
+					if (!t.length || t.length > 16 || t.some((e) => !M0.test(e))) return "Primary key columns are invalid.";
+					if (new Set(t).size !== t.length) return "Primary key columns must be unique.";
+				}
 				let t = Number(e.maxRows);
 				if (!Number.isInteger(t) || t < 1 || t > 1e5) return "Rows per run must be between 1 and 100,000.";
 			}
@@ -16122,7 +16142,7 @@ var j0 = wo(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.4
 				connectionKey: e.connectionKey.trim(),
 				schema: e.sourceSchema.trim(),
 				table: e.sourceTable.trim(),
-				...e.importMode === "incremental" ? { incremental: {
+				...e.importMode === "incremental" || e.importMode === "merge" ? { incremental: {
 					watermarkColumn: e.watermarkColumn.trim(),
 					tieBreakerColumn: e.tieBreakerColumn.trim(),
 					tieBreakerType: e.tieBreakerType,
@@ -16130,12 +16150,13 @@ var j0 = wo(/*#__PURE__*/ f("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.4
 					watermarkType: e.watermarkType,
 					initialValue: e.initialValue.trim(),
 					initialTieBreakerValue: e.initialTieBreakerValue.trim(),
+					...e.importMode === "merge" ? { mergeColumns: e.mergeColumns.split(",").map((e) => e.trim()).filter(Boolean) } : {},
 					maxRows: Number(e.maxRows)
 				} } : {}
 			},
-			destination: e.importMode === "incremental" ? {
+			destination: e.importMode === "incremental" || e.importMode === "merge" ? {
 				...t,
-				mode: "Append"
+				mode: e.importMode === "merge" ? "Merge" : "Append"
 			} : t
 		})
 	},
@@ -16449,9 +16470,9 @@ function F0({ open: e, instance: t, writerEndpoint: n, activeJob: r, canImport: 
 	}, [h]), c(() => {
 		e || (D(void 0), C(""));
 	}, [e]), c(() => {
-		g.importMode === "incremental" && y((e) => ({
+		(g.importMode === "incremental" || g.importMode === "merge") && y((e) => ({
 			...e,
-			mode: "Append"
+			mode: g.importMode === "merge" ? "Merge" : "Append"
 		}));
 	}, [g.importMode]);
 	let k = (e) => {
@@ -16600,14 +16621,22 @@ function F0({ open: e, instance: t, writerEndpoint: n, activeJob: r, canImport: 
 								...t,
 								mode: e.target.value
 							})),
-							children: [/* @__PURE__ */ f(n_, {
-								value: "Create",
-								disabled: d === "Postgres" && g.importMode === "incremental",
-								children: "Create new table"
-							}), /* @__PURE__ */ f(n_, {
-								value: "Append",
-								children: "Append to existing table"
-							})]
+							children: [
+								/* @__PURE__ */ f(n_, {
+									value: "Create",
+									disabled: d === "Postgres" && (g.importMode === "incremental" || g.importMode === "merge"),
+									children: "Create new table"
+								}),
+								/* @__PURE__ */ f(n_, {
+									value: "Append",
+									children: "Append to existing table"
+								}),
+								/* @__PURE__ */ f(n_, {
+									value: "Merge",
+									disabled: d !== "Postgres" || g.importMode !== "merge",
+									children: "Merge by primary key"
+								})
+							]
 						})]
 					}),
 					/* @__PURE__ */ f(U1, {

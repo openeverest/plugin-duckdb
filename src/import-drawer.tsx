@@ -69,6 +69,7 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
       watermarkType: "BigInt",
       initialValue: "",
       initialTieBreakerValue: "",
+      mergeColumns: "",
       maxRows: "100000",
     },
     fields: ({ values, setValue }) => (
@@ -111,9 +112,10 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
           aria-label="PostgreSQL import mode"
         >
           <ToggleButton value="full">Full table</ToggleButton>
-          <ToggleButton value="incremental">Incremental watermark</ToggleButton>
+          <ToggleButton value="incremental">Incremental append</ToggleButton>
+          <ToggleButton value="merge">Incremental merge</ToggleButton>
         </ToggleButtonGroup>
-        {values.importMode === "incremental" && (
+        {(values.importMode === "incremental" || values.importMode === "merge") && (
           <Stack spacing={2}>
             <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
               <TextField
@@ -165,6 +167,15 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
               value={values.checkpointKey ?? ""}
               onChange={(event) => setValue("checkpointKey", event.target.value)}
             />
+            {values.importMode === "merge" && (
+              <TextField
+                required
+                label="Primary key columns"
+                helperText="Comma-separated source columns; use the production primary key"
+                value={values.mergeColumns ?? ""}
+                onChange={(event) => setValue("mergeColumns", event.target.value)}
+              />
+            )}
             <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
               <TextField
                 required
@@ -200,12 +211,22 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
       if (!values.connectionKey?.trim()) return "Secret key is required.";
       if (!SQL_IDENTIFIER.test(values.sourceSchema ?? "")) return "Source schema is invalid.";
       if (!SQL_IDENTIFIER.test(values.sourceTable ?? "")) return "Source table is invalid.";
-      if (values.importMode === "incremental") {
+      if (values.importMode === "incremental" || values.importMode === "merge") {
         if (!SQL_IDENTIFIER.test(values.watermarkColumn ?? "")) return "Watermark column is invalid.";
         if (!SQL_IDENTIFIER.test(values.tieBreakerColumn ?? "")) return "Tie-breaker column is invalid.";
         if (!values.checkpointKey?.trim()) return "Checkpoint key is required.";
         if (!values.initialValue?.trim()) return "Initial watermark is required.";
         if (!values.initialTieBreakerValue?.trim()) return "Initial tie-breaker is required.";
+        if (values.importMode === "merge") {
+          const columns = (values.mergeColumns ?? "")
+            .split(",")
+            .map((column) => column.trim())
+            .filter(Boolean);
+          if (!columns.length || columns.length > 16 || columns.some((column) => !SQL_IDENTIFIER.test(column))) {
+            return "Primary key columns are invalid.";
+          }
+          if (new Set(columns).size !== columns.length) return "Primary key columns must be unique.";
+        }
         const maxRows = Number(values.maxRows);
         if (!Number.isInteger(maxRows) || maxRows < 1 || maxRows > 100000) {
           return "Rows per run must be between 1 and 100,000.";
@@ -220,7 +241,7 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
         connectionKey: values.connectionKey.trim(),
         schema: values.sourceSchema.trim(),
         table: values.sourceTable.trim(),
-        ...(values.importMode === "incremental"
+        ...(values.importMode === "incremental" || values.importMode === "merge"
           ? {
               incremental: {
                 watermarkColumn: values.watermarkColumn.trim(),
@@ -233,14 +254,22 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
                   | "String",
                 initialValue: values.initialValue.trim(),
                 initialTieBreakerValue: values.initialTieBreakerValue.trim(),
+                ...(values.importMode === "merge"
+                  ? {
+                      mergeColumns: values.mergeColumns
+                        .split(",")
+                        .map((column) => column.trim())
+                        .filter(Boolean),
+                    }
+                  : {}),
                 maxRows: Number(values.maxRows),
               },
             }
           : {}),
       },
       destination:
-        values.importMode === "incremental"
-          ? { ...destination, mode: "Append" }
+        values.importMode === "incremental" || values.importMode === "merge"
+          ? { ...destination, mode: values.importMode === "merge" ? "Merge" : "Append" }
           : destination,
     }),
   },
@@ -588,8 +617,11 @@ export function ImportDataDrawer({
   }, [open]);
 
   useEffect(() => {
-    if (values.importMode === "incremental") {
-      setDestination((current) => ({ ...current, mode: "Append" }));
+    if (values.importMode === "incremental" || values.importMode === "merge") {
+      setDestination((current) => ({
+        ...current,
+        mode: values.importMode === "merge" ? "Merge" : "Append",
+      }));
     }
   }, [values.importMode]);
 
@@ -724,11 +756,22 @@ export function ImportDataDrawer({
             >
               <MenuItem
                 value="Create"
-                disabled={sourceID === "Postgres" && values.importMode === "incremental"}
+                disabled={
+                  sourceID === "Postgres" &&
+                  (values.importMode === "incremental" || values.importMode === "merge")
+                }
               >
                 Create new table
               </MenuItem>
               <MenuItem value="Append">Append to existing table</MenuItem>
+              <MenuItem
+                value="Merge"
+                disabled={
+                  sourceID !== "Postgres" || values.importMode !== "merge"
+                }
+              >
+                Merge by primary key
+              </MenuItem>
             </Select>
           </FormControl>
           <TextField

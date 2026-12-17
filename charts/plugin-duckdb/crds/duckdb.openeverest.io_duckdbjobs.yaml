@@ -115,6 +115,7 @@ spec:
                         enum:
                         - Create
                         - Append
+                        - Merge
                         type: string
                       schema:
                         default: main
@@ -251,6 +252,15 @@ spec:
                             maximum: 100000
                             minimum: 1
                             type: integer
+                          mergeColumns:
+                            description: |-
+                              MergeColumns identify the source and destination primary key for Merge
+                              mode. Composite keys are applied in the declared order.
+                            items:
+                              type: string
+                            maxItems: 16
+                            minItems: 1
+                            type: array
                           tieBreakerColumn:
                             description: |-
                               TieBreakerColumn provides a deterministic, unique order among rows that

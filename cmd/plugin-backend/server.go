@@ -670,7 +670,8 @@ func validateImportConnector(connector *duckdbv1alpha1.DuckDBJobConnector) error
 		return fmt.Errorf("connector destination uses an invalid SQL identifier")
 	}
 	if destination.Mode != duckdbv1alpha1.DuckDBJobDestinationCreate &&
-		destination.Mode != duckdbv1alpha1.DuckDBJobDestinationAppend {
+		destination.Mode != duckdbv1alpha1.DuckDBJobDestinationAppend &&
+		destination.Mode != duckdbv1alpha1.DuckDBJobDestinationMerge {
 		return fmt.Errorf("unsupported connector destination mode %q", destination.Mode)
 	}
 	switch connector.Type {
@@ -693,8 +694,13 @@ func validateImportConnector(connector *duckdbv1alpha1.DuckDBJobConnector) error
 			!importIdentifier.MatchString(connector.Postgres.Table) {
 			return fmt.Errorf("Postgres connector uses an invalid SQL identifier")
 		}
+		if destination.Mode == duckdbv1alpha1.DuckDBJobDestinationMerge &&
+			connector.Postgres.Incremental == nil {
+			return fmt.Errorf("Postgres Merge requires incremental settings")
+		}
 		if incremental := connector.Postgres.Incremental; incremental != nil {
-			if destination.Mode != duckdbv1alpha1.DuckDBJobDestinationAppend ||
+			if (destination.Mode != duckdbv1alpha1.DuckDBJobDestinationAppend &&
+				destination.Mode != duckdbv1alpha1.DuckDBJobDestinationMerge) ||
 				!importIdentifier.MatchString(incremental.WatermarkColumn) ||
 				!importIdentifier.MatchString(incremental.TieBreakerColumn) ||
 				strings.TrimSpace(incremental.CheckpointKey) == "" ||
@@ -704,6 +710,21 @@ func validateImportConnector(connector *duckdbv1alpha1.DuckDBJobConnector) error
 					incremental.WatermarkType != duckdbv1alpha1.DuckDBJobWatermarkTimestamp &&
 					incremental.WatermarkType != duckdbv1alpha1.DuckDBJobWatermarkString) {
 				return fmt.Errorf("Postgres incremental settings are invalid")
+			}
+			seenMergeColumns := make(map[string]bool, len(incremental.MergeColumns))
+			for _, column := range incremental.MergeColumns {
+				if !importIdentifier.MatchString(column) || seenMergeColumns[column] {
+					return fmt.Errorf("Postgres incremental merge columns are invalid")
+				}
+				seenMergeColumns[column] = true
+			}
+			if destination.Mode == duckdbv1alpha1.DuckDBJobDestinationMerge {
+				if len(incremental.MergeColumns) == 0 ||
+					len(incremental.MergeColumns) > 16 {
+					return fmt.Errorf("Postgres incremental Merge requires one to sixteen mergeColumns")
+				}
+			} else if len(incremental.MergeColumns) != 0 {
+				return fmt.Errorf("Postgres incremental mergeColumns require Merge mode")
 			}
 			if incremental.TieBreakerType != "" &&
 				incremental.TieBreakerType != duckdbv1alpha1.DuckDBJobWatermarkBigInt &&
@@ -716,6 +737,9 @@ func validateImportConnector(connector *duckdbv1alpha1.DuckDBJobConnector) error
 			}
 		}
 	case duckdbv1alpha1.DuckDBJobConnectorParquet:
+		if destination.Mode == duckdbv1alpha1.DuckDBJobDestinationMerge {
+			return fmt.Errorf("Parquet connector does not support Merge")
+		}
 		if connector.Parquet == nil || connector.Postgres != nil || connector.CSV != nil ||
 			connector.JSON != nil || connector.Export != nil ||
 			(connector.SecretRef == nil && strings.TrimSpace(connector.Parquet.URI) == "") ||
@@ -743,6 +767,9 @@ func validateImportConnector(connector *duckdbv1alpha1.DuckDBJobConnector) error
 			return fmt.Errorf("Parquet maxRows is invalid")
 		}
 	case duckdbv1alpha1.DuckDBJobConnectorCSV:
+		if destination.Mode == duckdbv1alpha1.DuckDBJobDestinationMerge {
+			return fmt.Errorf("CSV connector does not support Merge")
+		}
 		if connector.CSV == nil || connector.Postgres != nil || connector.Parquet != nil ||
 			connector.JSON != nil || connector.Export != nil {
 			return fmt.Errorf("CSV connector settings are required")
@@ -760,6 +787,9 @@ func validateImportConnector(connector *duckdbv1alpha1.DuckDBJobConnector) error
 			return fmt.Errorf("CSV maxRows is invalid")
 		}
 	case duckdbv1alpha1.DuckDBJobConnectorJSON:
+		if destination.Mode == duckdbv1alpha1.DuckDBJobDestinationMerge {
+			return fmt.Errorf("JSON connector does not support Merge")
+		}
 		if connector.JSON == nil || connector.Postgres != nil || connector.Parquet != nil ||
 			connector.CSV != nil || connector.Export != nil {
 			return fmt.Errorf("JSON connector settings are required")
