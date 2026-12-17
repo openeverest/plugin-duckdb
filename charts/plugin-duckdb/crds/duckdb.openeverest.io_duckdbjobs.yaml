@@ -348,7 +348,6 @@ spec:
               image:
                 type: string
               parameters:
-                type: object
                 x-kubernetes-preserve-unknown-fields: true
               resources:
                 description: ResourceRequirements describes the compute resource requirements.

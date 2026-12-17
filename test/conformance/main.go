@@ -475,7 +475,18 @@ func (r *runner) setEndpointReplicas(ctx context.Context, name string, replicas 
 	if err != nil {
 		return nil, fmt.Errorf("scale endpoint: %w", err)
 	}
-	return r.waitEndpoint(ctx, name, endpointReady)
+	if _, err := r.waitEndpoint(ctx, name, endpointReady); err != nil {
+		return nil, err
+	}
+	if err := poll(ctx, 2*time.Second, func() (bool, error) {
+		uids, err := r.endpointPodUIDs(ctx, name)
+		return err == nil && len(uids) == int(replicas), err
+	}); err != nil {
+		return nil, fmt.Errorf("wait for endpoint pod count: %w", err)
+	}
+	return r.dynamic.Resource(endpointGVR).Namespace(r.cfg.Namespace).Get(
+		ctx, name, metav1.GetOptions{},
+	)
 }
 
 func (r *runner) journeyPostgresClient(ctx context.Context) error {
@@ -600,9 +611,24 @@ func endpointReady(obj *unstructured.Unstructured) bool {
 
 func objectGeneration(obj *unstructured.Unstructured) int64 { return obj.GetGeneration() }
 
+func endpointWorkloadName(obj *unstructured.Unstructured, fallback string) string {
+	address, _, _ := unstructured.NestedString(obj.Object, "status", "endpoint")
+	name, _ := endpointService(address)
+	if name != "" {
+		return name
+	}
+	return fallback
+}
+
 func (r *runner) endpointPodUIDs(ctx context.Context, endpoint string) (map[string]struct{}, error) {
+	obj, err := r.dynamic.Resource(endpointGVR).Namespace(r.cfg.Namespace).Get(
+		ctx, endpoint, metav1.GetOptions{},
+	)
+	if err != nil {
+		return nil, err
+	}
 	pods, err := r.kube.CoreV1().Pods(r.cfg.Namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: "duckdb.openeverest.io/endpoint=" + endpoint,
+		LabelSelector: "duckdb.openeverest.io/endpoint=" + endpointWorkloadName(obj, endpoint),
 	})
 	if err != nil {
 		return nil, err
@@ -653,7 +679,7 @@ func freshPodSet(old, current map[string]struct{}) bool {
 }
 
 func (r *runner) journeyExternalClient(ctx context.Context) error {
-	ep, err := r.dynamic.Resource(endpointGVR).Namespace(r.cfg.Namespace).Get(ctx, r.cfg.EndpointName, metav1.GetOptions{})
+	ep, err := r.setEndpointReplicas(ctx, r.cfg.EndpointName, 1)
 	if err != nil {
 		return err
 	}
@@ -735,7 +761,7 @@ def call(name, sql):
     try:
         with urllib.request.urlopen(req,timeout=25) as response: statuses.append((name,response.status))
     except urllib.error.HTTPError as error: statuses.append((name,error.code))
-threads=[threading.Thread(target=call,args=("quota-slow","SELECT sum(i) FROM range(1000000000) t(i)"))]
+threads=[threading.Thread(target=call,args=("quota-slow","SELECT sum(sin(i)) FROM range(1000000000) t(i)"))]
 [thread.start() for thread in threads]
 deadline=time.time()+10
 while True:
@@ -810,9 +836,15 @@ func (r *runner) journeyDataMovement(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	if err := r.createPublicJobAndWait(ctx, writer, "import-exported-parquet", map[string]any{
+		"type": "Parquet", "parquet": map[string]any{"uri": r.cfg.ExportURI},
+		"destination": map[string]any{"schema": "lake", "table": "from_export", "mode": "Create"},
+	}); err != nil {
+		return err
+	}
 	rows, err := r.pluginQueryEndpoint(ctx, writer, "export-verify",
-		"SELECT count(*) AS n, sum(id) AS id_sum, min(label) AS first_label, max(label) AS last_label FROM read_parquet($1)",
-		[]any{r.cfg.ExportURI})
+		"SELECT count(*) AS n, sum(id) AS id_sum, min(label) AS first_label, max(label) AS last_label FROM lake.from_export",
+		nil)
 	if err != nil {
 		return err
 	}
@@ -872,17 +904,17 @@ func (r *runner) applyFixtureJob(ctx context.Context) error {
 			return false, err
 		}
 		if current.Status.Failed > 0 {
-			return false, errors.New("fixture seed Job failed")
+			return true, errors.New("fixture seed Job failed")
 		}
 		return current.Status.Succeeded == 1, nil
 	})
 }
 
 func (r *runner) journeyCancellation(ctx context.Context) error {
-	id := "cancellation-" + time.Now().Format("150405.000")
+	id := "cancellation-" + time.Now().Format("150405-000")
 	payload, _ := json.Marshal(map[string]any{
 		"namespace": r.cfg.Namespace, "endpoint": r.cfg.EndpointName, "id": id,
-		"sql": "SELECT sum(i) FROM range(10000000000) t(i)",
+		"sql": "SELECT sum(sin(i)) FROM range(1000000000000) t(i)",
 	})
 	type response struct {
 		status int
@@ -894,9 +926,17 @@ func (r *runner) journeyCancellation(ctx context.Context) error {
 			http.StatusOK, http.StatusConflict, http.StatusGatewayTimeout)
 		done <- response{status, err}
 	}()
-	time.Sleep(1500 * time.Millisecond)
+	statusPath := "/api/queries/" + url.PathEscape(r.cfg.Namespace) + "/" +
+		url.PathEscape(r.cfg.EndpointName) + "/" + url.PathEscape(id)
+	if err := poll(ctx, 100*time.Millisecond, func() (bool, error) {
+		status, _, probeErr := r.request(ctx, "plugin", http.MethodGet, statusPath,
+			nil, nil, http.StatusOK, http.StatusNotFound)
+		return probeErr == nil && status == http.StatusOK, nil
+	}); err != nil {
+		return fmt.Errorf("wait for active query registration: %w", err)
+	}
 	status, _, err := r.request(ctx, "plugin", http.MethodDelete,
-		"/api/queries/"+url.PathEscape(r.cfg.Namespace)+"/"+url.PathEscape(r.cfg.EndpointName)+"/"+url.PathEscape(id),
+		statusPath,
 		nil, nil, http.StatusAccepted)
 	if err != nil {
 		return err
@@ -1676,7 +1716,7 @@ func (r *runner) runPythonJob(ctx context.Context, name, script, querySecret str
 			return false, err
 		}
 		if current.Status.Failed > 0 {
-			return false, errors.New("Python client Job failed")
+			return true, errors.New("Python client Job failed")
 		}
 		return current.Status.Succeeded == 1, nil
 	})
@@ -1755,7 +1795,7 @@ func (r *runner) runPostgresJob(
 			return false, err
 		}
 		if current.Status.Failed > 0 {
-			return false, errors.New("PostgreSQL client Job failed")
+			return true, errors.New("PostgreSQL client Job failed")
 		}
 		return current.Status.Succeeded == 1, nil
 	})
@@ -1875,7 +1915,7 @@ func poll(ctx context.Context, interval time.Duration, check func() (bool, error
 	for {
 		ok, err := check()
 		if ok {
-			return nil
+			return err
 		}
 		// Most waits cross transient API and resource states. The last error is
 		// surfaced only if the enclosing context expires.
@@ -2048,7 +2088,13 @@ func hasFields(actual any, expected map[string]any) bool {
 }
 
 func sameRows(got, expected []map[string]any) bool {
-	left, _ := json.Marshal(got)
-	right, _ := json.Marshal(expected)
-	return bytes.Equal(left, right)
+	if len(got) != len(expected) {
+		return false
+	}
+	for i := range got {
+		if !hasFields(got[i], expected[i]) {
+			return false
+		}
+	}
+	return true
 }

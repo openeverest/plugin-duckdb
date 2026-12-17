@@ -120,6 +120,29 @@ func TestRunSubmitsConnectorStatement(t *testing.T) {
 	}
 }
 
+func TestLoadConfigMarksRawSQLAsStatement(t *testing.T) {
+	tokenPath := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenPath, []byte("token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DUCKDB_AUTH_TOKEN_FILE", tokenPath)
+	t.Setenv("DUCKDB_JOB_TIMEOUT", "1m")
+	t.Setenv("DUCKDB_JOB_PARAMETERS", "[]")
+	t.Setenv("DUCKDB_JOB_SQL", "CREATE TABLE events (id BIGINT)")
+	t.Setenv("DUCKDB_JOB_IDEMPOTENCY_KEY", "create-events")
+	t.Setenv("DUCKDB_JOB_RUN", "1")
+	t.Setenv("DUCKDB_ENDPOINT_URL", "http://duckdb")
+	t.Setenv("DUCKDB_JOB_CONNECTOR", "")
+
+	got, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.statement {
+		t.Fatal("raw DuckDBJob SQL must execute as a statement")
+	}
+}
+
 func TestRunRetriesRetryableQuotaResponse(t *testing.T) {
 	submissions := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

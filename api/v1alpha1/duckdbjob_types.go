@@ -23,6 +23,7 @@ type DuckDBJobSpec struct {
 	// omitted.
 	SQL string `json:"sql,omitempty"`
 	// +kubebuilder:pruning:PreserveUnknownFields
+	// +kubebuilder:validation:Schemaless
 	// +optional
 	Parameters *runtime.RawExtension `json:"parameters,omitempty"`
 

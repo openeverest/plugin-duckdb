@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
@@ -64,6 +67,20 @@ func TestEndpointServicePreservesNamespaceAndPort(t *testing.T) {
 	}
 }
 
+func TestEndpointWorkloadNameUsesPublishedService(t *testing.T) {
+	endpoint := &unstructured.Unstructured{Object: map[string]any{
+		"status": map[string]any{
+			"endpoint": "lakehouse-read-duckdb.analytics.svc:8080",
+		},
+	}}
+	if got := endpointWorkloadName(endpoint, "lakehouse-read"); got != "lakehouse-read-duckdb" {
+		t.Fatalf("endpointWorkloadName() = %q, want generated workload name", got)
+	}
+	if got := endpointWorkloadName(&unstructured.Unstructured{}, "lakehouse-read"); got != "lakehouse-read" {
+		t.Fatalf("endpointWorkloadName() fallback = %q", got)
+	}
+}
+
 func TestFreshPodsRejectReusedUIDs(t *testing.T) {
 	old := map[string]struct{}{"old-a": {}, "old-b": {}}
 	if freshPodSet(old, map[string]struct{}{"old-a": {}, "new-b": {}}) {
@@ -115,8 +132,22 @@ func TestSameRowsDetectsDataDrift(t *testing.T) {
 	if !sameRows(got, expected) {
 		t.Fatal("equivalent query rows should match")
 	}
+	got[0]["answer"] = "42"
+	if !sameRows(got, expected) {
+		t.Fatal("safe serialized DuckDB numbers should match numeric expectations")
+	}
 	expected[0]["answer"] = float64(41)
 	if sameRows(got, expected) {
 		t.Fatal("changed query result must fail conformance")
+	}
+}
+
+func TestPollReturnsTerminalError(t *testing.T) {
+	want := errors.New("terminal failure")
+	err := poll(context.Background(), time.Millisecond, func() (bool, error) {
+		return true, want
+	})
+	if !errors.Is(err, want) {
+		t.Fatalf("poll() = %v, want terminal error", err)
 	}
 }

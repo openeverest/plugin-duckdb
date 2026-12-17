@@ -225,6 +225,10 @@ func loadConfig() (config, error) {
 		remoteFilesystem = plan.remoteFilesystem
 	} else if strings.TrimSpace(sql) == "" {
 		return config{}, fmt.Errorf("DUCKDB_JOB_SQL is required when no connector is configured")
+	} else {
+		// Raw job SQL is an executable statement. Preparing it as a query fails
+		// for DDL and DML, which are valid DuckDBJob operations.
+		statement = true
 	}
 	key, queryID := jobkey.Operation(required("DUCKDB_JOB_IDEMPOTENCY_KEY"), os.Getenv("DUCKDB_JOB_RUN"))
 	if export != nil {
