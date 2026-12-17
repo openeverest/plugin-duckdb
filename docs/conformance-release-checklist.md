@@ -45,6 +45,13 @@
 - [ ] A failure was reproduced by mutating at least one behavior in each new
       implementation branch's focused unit or integration test.
 
+## Candidate evidence
+
+`test/conformance/evidence/2026-12-17-provider-0.1.1-candidate.json` is the
+sanitized Phase 1 evidence for PR #76. It has 27 checks, all 16 journeys, and
+`passed: true`. It is not a release sign-off: rerun the workflow against the
+published plugin chart after the PR lands.
+
 ## Suggested stack shape
 
 1. DuckLake provider/backend lifecycle and recovery.
