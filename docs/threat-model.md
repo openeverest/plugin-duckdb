@@ -142,3 +142,11 @@ external client protocol, exposure mode or network destination is added.
 Security-sensitive behavior needs a negative test: the forbidden operation must
 fail when the control is present and the test must fail when the control is
 removed.
+
+## Evidence
+
+`test/conformance/evidence/2026-12-18-phase2-negative.json` records a live
+Phase 2 endpoint run. It verifies the egress policy and proves that a mounted
+Secret path, an unapproved extension load and a metadata-network URL are all
+rejected. Unit mutation checks separately remove Landlock denial, extension
+rejection and external target rules and verify the tests fail.
