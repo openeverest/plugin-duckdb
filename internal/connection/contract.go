@@ -39,6 +39,12 @@ type ResolvedConnection struct {
 	SecretResourceVersion string
 	Startup               StartupConfig
 	SecretMount           SecretMountReference
+	EgressTargets         []NetworkTarget
+}
+
+type NetworkTarget struct {
+	Host string
+	Port int32
 }
 
 func resolveCommon(secret *corev1.Secret, endpoint *duckdbv1alpha1.DuckDBEndpoint) (ResolvedConnection, error) {

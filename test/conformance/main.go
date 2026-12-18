@@ -24,6 +24,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -727,6 +728,52 @@ print(json.dumps({"answer":value["rows"][0]["answer"],"queryId":value["queryId"]
 	}
 	r.check("external-python-client", "runtime metrics exposed the successful query outcome",
 		map[string]any{"metric": "duckdb_queries_total", "outcome": "succeeded"})
+	policy, err := r.kube.NetworkingV1().NetworkPolicies(r.cfg.Namespace).Get(
+		ctx, service+"-egress", metav1.GetOptions{},
+	)
+	if err != nil {
+		return fmt.Errorf("get endpoint network policy: %w", err)
+	}
+	if len(policy.Spec.PolicyTypes) != 1 ||
+		policy.Spec.PolicyTypes[0] != networkingv1.PolicyTypeEgress ||
+		len(policy.Spec.Egress) < 2 {
+		return fmt.Errorf("endpoint network policy is incomplete: %#v", policy.Spec)
+	}
+	r.check("external-python-client", "endpoint egress policy was enforced",
+		map[string]any{"egressRules": len(policy.Spec.Egress)})
+	negative := []struct {
+		name string
+		sql  string
+	}{
+		{"secret-file-read", "SELECT * FROM read_text('/var/run/plugin-duckdb/auth/token')"},
+		{"extension-load", "LOAD unapproved_security_extension"},
+		{"metadata-network-read", "SELECT http_get('http://169.254.169.254/latest/meta-data')"},
+	}
+	for _, item := range negative {
+		if err := r.expectRejectedQuery(ctx, "sandbox-"+item.name, item.sql); err != nil {
+			return err
+		}
+		r.check("external-python-client", item.name+" was blocked by runtime policy",
+			map[string]any{"blocked": true})
+	}
+	return nil
+}
+
+func (r *runner) expectRejectedQuery(ctx context.Context, id, sql string) error {
+	payload, _ := json.Marshal(map[string]any{
+		"namespace": r.cfg.Namespace, "endpoint": r.cfg.EndpointName, "id": id,
+		"sql": sql,
+	})
+	status, body, err := r.request(
+		ctx, "plugin", http.MethodPost, "/api/query", payload, nil,
+		http.StatusBadRequest, http.StatusUnprocessableEntity,
+	)
+	if err != nil {
+		return fmt.Errorf("%s: %w", id, err)
+	}
+	if status == 0 || !bytes.Contains(body, []byte(`"error"`)) {
+		return fmt.Errorf("%s did not return a structured rejection", id)
+	}
 	return nil
 }
 

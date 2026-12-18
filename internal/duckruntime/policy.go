@@ -24,6 +24,7 @@ type Config struct {
 	MaxSpillBytes   int64
 	MaxQueries      int32
 	MaxJobs         int32
+	EgressTargets   []connection.NetworkTarget
 	StartupSQL      string
 	SecretMountName string
 	SecretRevision  string
@@ -111,6 +112,7 @@ func Resolve(
 		MaxSpillBytes:   maxSpillBytes,
 		MaxQueries:      maxQueries,
 		MaxJobs:         maxJobs,
+		EgressTargets:   append([]connection.NetworkTarget(nil), resolved.EgressTargets...),
 		StartupSQL:      resolved.Startup.SQL,
 		SecretMountName: resolved.SecretMount.Name,
 		SecretRevision:  secretRevision,

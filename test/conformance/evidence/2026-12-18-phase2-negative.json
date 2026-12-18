@@ -1,0 +1,82 @@
+{
+  "startedAt": "2026-12-18T14:09:35.557332139Z",
+  "finishedAt": "2026-12-18T14:09:59.297012575Z",
+  "passed": true,
+  "checks": [
+    {
+      "journey": "create-and-grant",
+      "passedAt": "2026-12-18T14:09:36.031218113Z",
+      "assertion": "DuckLake instance was accepted by OpenEverest",
+      "observed": {
+        "httpStatus": 409
+      }
+    },
+    {
+      "journey": "create-and-grant",
+      "passedAt": "2026-12-18T14:09:37.320855284Z",
+      "assertion": "grant authorized the analyst to discover the DuckLake instance",
+      "observed": {
+        "connectionSecret": "sha256:b8a27e665d4c3291",
+        "instance": "sha256:6c2c1dd8731df232"
+      }
+    },
+    {
+      "journey": "create-and-grant",
+      "passedAt": "2026-12-18T14:09:38.572656594Z",
+      "assertion": "read-only endpoint became ready",
+      "observed": {
+        "readyReplicas": 3
+      }
+    },
+    {
+      "journey": "external-python-client",
+      "passedAt": "2026-12-18T14:09:52.367913176Z",
+      "assertion": "stock Python client queried DuckDB through the endpoint",
+      "observed": {
+        "answer": 42,
+        "clientOutputHash": "sha256:227833469ae4564d"
+      }
+    },
+    {
+      "journey": "external-python-client",
+      "passedAt": "2026-12-18T14:09:52.532172788Z",
+      "assertion": "runtime metrics exposed the successful query outcome",
+      "observed": {
+        "metric": "duckdb_queries_total",
+        "outcome": "succeeded"
+      }
+    },
+    {
+      "journey": "external-python-client",
+      "passedAt": "2026-12-18T14:09:52.67750075Z",
+      "assertion": "endpoint egress policy was enforced",
+      "observed": {
+        "egressRules": 3
+      }
+    },
+    {
+      "journey": "external-python-client",
+      "passedAt": "2026-12-18T14:09:53.697270943Z",
+      "assertion": "secret-file-read was blocked by runtime policy",
+      "observed": {
+        "blocked": true
+      }
+    },
+    {
+      "journey": "external-python-client",
+      "passedAt": "2026-12-18T14:09:56.498377883Z",
+      "assertion": "extension-load was blocked by runtime policy",
+      "observed": {
+        "blocked": true
+      }
+    },
+    {
+      "journey": "external-python-client",
+      "passedAt": "2026-12-18T14:09:59.296999535Z",
+      "assertion": "metadata-network-read was blocked by runtime policy",
+      "observed": {
+        "blocked": true
+      }
+    }
+  ]
+}

@@ -33,6 +33,9 @@ var remoteFunctions = map[string]bool{
 var lookupHost = net.DefaultResolver.LookupIP
 
 func validateRemoteAccess(ctx context.Context, request Request, parameters []string) error {
+	if command := firstExtensionCommand(request.SQL); command != "" {
+		return fmt.Errorf("extension command %s is not available to client or job queries", command)
+	}
 	if request.Connector != "" {
 		if !request.TrustedJob {
 			return fmt.Errorf("connector capability requires the job workload")
@@ -55,6 +58,17 @@ func validateRemoteAccess(ctx context.Context, request Request, parameters []str
 		return fmt.Errorf("remote connector capability requires one statement and a source parameter")
 	}
 	return validateApprovedConnector(ctx, request.SQL, request.Parameters)
+}
+
+func firstExtensionCommand(sql string) string {
+	tokens := sqlTokens(sql)
+	for _, token := range tokens {
+		switch strings.ToUpper(token) {
+		case "LOAD", "INSTALL":
+			return strings.ToUpper(token)
+		}
+	}
+	return ""
 }
 
 func validateExpandedConnector(ctx context.Context, request Request) error {

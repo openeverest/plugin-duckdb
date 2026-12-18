@@ -121,8 +121,10 @@ func TestResourceLimitSQL(t *testing.T) {
 }
 
 func TestSanitizeDuckDBError(t *testing.T) {
-	input := `Invalid Input Error: secret 'hunter2' and path "/tmp/private" failed`
-	want := `Invalid Input Error: secret <redacted> and path <redacted> failed`
+	input := `Invalid Input Error: secret 'hunter2' and path "/tmp/private" failed: ` +
+		`password=hunter2 uri=postgres://alice:hunter2@db/internal`
+	want := `Invalid Input Error: secret <redacted> and path <redacted> failed: ` +
+		`password=<redacted> uri=<redacted>`
 	if got := sanitizeDuckDBError(input); got != want {
 		t.Fatalf("sanitized error = %q, want %q", got, want)
 	}
@@ -178,6 +180,9 @@ func TestClientSQLCannotReadAttachedCredentialsOrRemoteURLs(t *testing.T) {
 		"SELECT * FROM duckdb_variables()",
 		"SELECT * FROM duckdb_secrets()",
 		"SELECT * FROM duckdb_databases()",
+		"SELECT content FROM read_text('/var/run/plugin-duckdb/auth/token')",
+		"SELECT * FROM read_csv('/var/run/secrets/kubernetes.io/serviceaccount/token')",
+		"LOAD unapproved_extension",
 		"SELECT * FROM read_parquet('http://169.254.169.254/latest/meta-data')",
 		"SELECT * FROM read_parquet('https://' || 'example.test/data.parquet')",
 		"SELECT * FROM postgres_scan('postgresql://db:5432/internal', 'public', 'users')",

@@ -10,6 +10,7 @@ import (
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -94,6 +95,21 @@ func TestReconcileResolvesValidConnectionContract(t *testing.T) {
 			"auth Secret item mode = %#v",
 			deployment.Spec.Template.Spec.Volumes[1].Secret.Items,
 		)
+	}
+	policy := &networkingv1.NetworkPolicy{}
+	if err := kubeClient.Get(t.Context(), client.ObjectKey{
+		Namespace: endpoint.Namespace,
+		Name:      endpointNetworkPolicyName(endpoint.Name),
+	}, policy); err != nil {
+		t.Fatal(err)
+	}
+	if len(policy.Spec.PolicyTypes) != 1 ||
+		policy.Spec.PolicyTypes[0] != networkingv1.PolicyTypeEgress ||
+		len(policy.Spec.Egress) < 2 {
+		t.Fatalf("endpoint network policy = %#v", policy.Spec)
+	}
+	if !metav1.IsControlledBy(policy, updated) {
+		t.Fatalf("network policy owner references = %#v", policy.OwnerReferences)
 	}
 	queryLimits := map[string]string{
 		"DUCKDB_MAX_RESULT_BYTES": "4194304",
@@ -952,6 +968,7 @@ func TestReconcileContinuesAtMinimumWhenHPAAPIIsUnavailable(t *testing.T) {
 		corev1.AddToScheme,
 		appsv1.AddToScheme,
 		coordinationv1.AddToScheme,
+		networkingv1.AddToScheme,
 		duckdbv1alpha1.AddToScheme,
 	} {
 		if err := add(scheme); err != nil {
@@ -1237,6 +1254,9 @@ func testReconciler(
 		t.Fatal(err)
 	}
 	if err := coordinationv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := networkingv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	if err := duckdbv1alpha1.AddToScheme(scheme); err != nil {
