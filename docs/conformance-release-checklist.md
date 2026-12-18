@@ -69,3 +69,9 @@ sanitized Phase 1 evidence for PR #78. It has 27 checks, all 16 journeys, and
 upgrade, controller-restart quota recovery, writer crash, and restore without a
 provider restart. It is not a released-chart sign-off: rerun after v0.1.4 is
 published.
+
+`test/conformance/evidence/2026-12-18-provider-0.1.2-plugin-0.1.4.json` is the
+published-release sign-off. It records 27 checks, all 16 journeys, and
+`passed: true` for `provider-ducklake` 0.1.2 plus `plugin-duckdb` 0.1.4,
+including live chart upgrades, CRD migration, controller-restart quota
+recovery, writer crash, and restore-to-new-Instance.
