@@ -6,11 +6,14 @@ import (
 	"net"
 	"sort"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
@@ -29,7 +32,11 @@ func (r *EndpointReconciler) reconcileEndpointNetworkPolicy(
 	policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
 		Name: endpointNetworkPolicyName(endpoint.Name), Namespace: endpoint.Namespace,
 	}}
-	egress, err := endpointEgressRules(ctx, runtime.EgressTargets)
+	targets, err := r.externalEgressTargets(ctx, endpoint, runtime.EgressTargets)
+	if err != nil {
+		return fmt.Errorf("classify endpoint egress targets: %w", err)
+	}
+	egress, err := endpointEgressRules(ctx, targets)
 	if err != nil {
 		return fmt.Errorf("resolve endpoint egress policy: %w", err)
 	}
@@ -51,6 +58,39 @@ func (r *EndpointReconciler) reconcileEndpointNetworkPolicy(
 		return nil
 	})
 	return err
+}
+
+func (r *EndpointReconciler) externalEgressTargets(
+	ctx context.Context,
+	endpoint *duckdbv1alpha1.DuckDBEndpoint,
+	targets []connection.NetworkTarget,
+) ([]connection.NetworkTarget, error) {
+	external := make([]connection.NetworkTarget, 0, len(targets))
+	for _, target := range targets {
+		if net.ParseIP(target.Host) != nil || strings.Contains(target.Host, ".") {
+			external = append(external, target)
+			continue
+		}
+		service := &corev1.Service{}
+		err := r.Get(ctx, client.ObjectKey{
+			Namespace: endpoint.Namespace,
+			Name:      target.Host,
+		}, service)
+		switch {
+		case err == nil:
+			// The same-namespace pod rule covers Service traffic without
+			// relying on a mutable ClusterIP.
+			continue
+		case apierrors.IsNotFound(err):
+			external = append(external, connection.NetworkTarget{
+				Host: target.Host + "." + endpoint.Namespace + ".svc",
+				Port: target.Port,
+			})
+		default:
+			return nil, err
+		}
+	}
+	return external, nil
 }
 
 func endpointNetworkPolicyName(endpointName string) string {

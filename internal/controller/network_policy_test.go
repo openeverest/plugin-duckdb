@@ -5,8 +5,13 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
 	"github.com/openeverest/plugin-duckdb/internal/connection"
 )
 
@@ -67,5 +72,30 @@ func TestEndpointEgressRulesRejectUnresolvableTarget(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("unresolvable egress target was accepted")
+	}
+}
+
+func TestExternalEgressTargetsSkipSameNamespaceService(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+		Name: "minio", Namespace: "data",
+	}}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(service).Build()
+	reconciler := &EndpointReconciler{Client: kube, Scheme: scheme}
+	endpoint := &duckdbv1alpha1.DuckDBEndpoint{ObjectMeta: metav1.ObjectMeta{
+		Name: "analytics", Namespace: "data",
+	}}
+	targets, err := reconciler.externalEgressTargets(t.Context(), endpoint, []connection.NetworkTarget{
+		{Host: "minio", Port: 9000},
+		{Host: "s3.example.test", Port: 443},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 1 || targets[0].Host != "s3.example.test" {
+		t.Fatalf("external targets = %#v", targets)
 	}
 }
