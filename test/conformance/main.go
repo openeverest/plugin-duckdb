@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1592,7 +1593,6 @@ func (r *runner) journeyMaintenance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	beforeVersion := before.GetResourceVersion()
 	dryRun, err := r.runOperation(ctx, "maintenance-safety", "dry run", r.cfg.MaintenanceDryRun)
 	if err != nil {
 		return err
@@ -1601,7 +1601,7 @@ func (r *runner) journeyMaintenance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if afterDryRun.GetResourceVersion() != beforeVersion {
+	if !sameInstanceWriteState(before, afterDryRun) {
 		return errors.New("maintenance dry-run mutated the Instance")
 	}
 	destructive, err := r.runOperation(ctx, "maintenance-safety", "destructive safety", r.cfg.MaintenanceDestructive)
@@ -1634,6 +1634,13 @@ func (r *runner) journeyMaintenance(ctx context.Context) error {
 		map[string]any{"dryRun": dryRun, "destructive": destructive,
 			"requested": requested, "effective": effective, "state": state})
 	return nil
+}
+
+func sameInstanceWriteState(before, after *unstructured.Unstructured) bool {
+	beforeSpec, _, _ := unstructured.NestedMap(before.Object, "spec")
+	afterSpec, _, _ := unstructured.NestedMap(after.Object, "spec")
+	return before.GetGeneration() == after.GetGeneration() &&
+		reflect.DeepEqual(beforeSpec, afterSpec)
 }
 
 func (r *runner) runOperation(ctx context.Context, journey, label string, op *apiOperation) (map[string]any, error) {

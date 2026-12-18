@@ -187,3 +187,21 @@ func TestControlledJobPodIgnoresPreservedPods(t *testing.T) {
 		t.Fatalf("controlledJobPod() = %#v", got)
 	}
 }
+
+func TestSameInstanceWriteStateIgnoresStatusReconcile(t *testing.T) {
+	before := &unstructured.Unstructured{Object: map[string]any{
+		"metadata": map[string]any{"generation": int64(1), "resourceVersion": "10"},
+		"spec":     map[string]any{"parameters": map[string]any{"retainData": true}},
+		"status":   map[string]any{"phase": "Pending"},
+	}}
+	after := before.DeepCopy()
+	after.SetResourceVersion("11")
+	after.Object["status"] = map[string]any{"phase": "Provisioned"}
+	if !sameInstanceWriteState(before, after) {
+		t.Fatal("status-only reconcile must not make a dry-run look mutating")
+	}
+	_ = unstructured.SetNestedField(after.Object, false, "spec", "parameters", "retainData")
+	if sameInstanceWriteState(before, after) {
+		t.Fatal("spec change must fail dry-run")
+	}
+}
