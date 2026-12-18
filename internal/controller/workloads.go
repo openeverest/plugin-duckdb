@@ -11,6 +11,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -424,6 +425,9 @@ func (r *EndpointReconciler) reconcileWorkloads(
 	if err := r.reconcilePodMonitor(ctx, endpoint); err != nil {
 		return nil, err
 	}
+	if err := r.reconcileEndpointNetworkPolicy(ctx, endpoint, runtime); err != nil {
+		return nil, err
+	}
 
 	return deployment, nil
 }
@@ -489,6 +493,9 @@ func (r *EndpointReconciler) deleteManagedWorkloads(
 		}},
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{
 			Name: peerServiceName(endpoint.Name), Namespace: endpoint.Namespace,
+		}},
+		&networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
+			Name: endpointNetworkPolicyName(endpoint.Name), Namespace: endpoint.Namespace,
 		}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 			Name:      queryAuthSecretName(endpoint.Name),

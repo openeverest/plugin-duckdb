@@ -2,6 +2,7 @@ package connection
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -167,6 +168,13 @@ func TestResolveDuckLakeConnection(t *testing.T) {
 	if resolved.SecretMount.Name != secret.Name {
 		t.Fatalf("Secret mount = %q", resolved.SecretMount.Name)
 	}
+	wantTargets := []NetworkTarget{
+		{Host: "catalog.data.svc", Port: 5432},
+		{Host: "seaweedfs", Port: 8333},
+	}
+	if !reflect.DeepEqual(resolved.EgressTargets, wantTargets) {
+		t.Fatalf("egress targets = %#v, want %#v", resolved.EgressTargets, wantTargets)
+	}
 }
 
 func TestResolveDuckLakeRejectsIncompleteOrUnhealthyContract(t *testing.T) {
@@ -202,6 +210,13 @@ func TestResolveDuckLakeRejectsIncompleteOrUnhealthyContract(t *testing.T) {
 				secret.Data["healthObservedAt"] = []byte("yesterday")
 			},
 			want: "invalid healthObservedAt",
+		},
+		{
+			name: "unsafe storage endpoint",
+			mutate: func(secret *corev1.Secret) {
+				secret.Data["storageEndpoint"] = []byte("169.254.169.254:80")
+			},
+			want: "not an allowed remote target",
 		},
 		{
 			name: "embedded provider credential",

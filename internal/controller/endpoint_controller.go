@@ -10,6 +10,7 @@ import (
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -71,6 +72,7 @@ type EndpointReconciler struct {
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=monitoring.coreos.com,resources=podmonitors,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
 
 func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
@@ -368,6 +370,10 @@ func (r *EndpointReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		result.RequeueAfter = 5 * time.Second
 	} else if scaling != nil {
 		result.RequeueAfter = 15 * time.Second
+	} else {
+		// Refresh externally resolved egress CIDRs for stable endpoints without
+		// coupling policy changes to a user mutation.
+		result.RequeueAfter = 5 * time.Minute
 	}
 	return result, r.statusPatch(ctx, original, endpoint)
 }
@@ -408,6 +414,7 @@ func (r *EndpointReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&duckdbv1alpha1.DuckDBEndpoint{}).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
+		Owns(&networkingv1.NetworkPolicy{}).
 		Watches(
 			&coordinationv1.Lease{},
 			handler.EnqueueRequestsFromMapFunc(r.endpointsForWriterLease),

@@ -35,9 +35,13 @@ const (
 )
 
 var (
-	ErrCanceled    = errors.New("query canceled")
-	ErrUnavailable = errors.New("query runtime unavailable")
-	safeIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	ErrCanceled          = errors.New("query canceled")
+	ErrUnavailable       = errors.New("query runtime unavailable")
+	safeIdentifier       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	credentialAssignment = regexp.MustCompile(
+		`(?i)\b(password|token|secret|access_key|secret_access|key|uri)\s*=\s*[^\s,;]+`,
+	)
+	credentialURL = regexp.MustCompile(`(?i)\b(?:postgres(?:ql)?|mysql|https?|s3)://[^\s]+`)
 )
 
 type Request struct {
@@ -1212,8 +1216,10 @@ func sanitizeDuckDBError(line string) string {
 		}
 		result.WriteByte(current)
 	}
-	if result.Len() > 512 {
-		return result.String()[:512] + "..."
+	redacted := credentialAssignment.ReplaceAllString(result.String(), "$1=<redacted>")
+	redacted = credentialURL.ReplaceAllString(redacted, "<redacted>")
+	if len(redacted) > 512 {
+		return redacted[:512] + "..."
 	}
-	return result.String()
+	return redacted
 }
