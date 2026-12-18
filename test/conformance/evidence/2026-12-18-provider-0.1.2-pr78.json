@@ -1,0 +1,255 @@
+{
+  "startedAt": "2026-12-18T10:18:43.641793073Z",
+  "finishedAt": "2026-12-18T10:24:06.668610539Z",
+  "passed": true,
+  "checks": [
+    {
+      "journey": "create-and-grant",
+      "passedAt": "2026-12-18T10:18:44.159675333Z",
+      "assertion": "DuckLake instance was accepted by OpenEverest",
+      "observed": {
+        "httpStatus": 409
+      }
+    },
+    {
+      "journey": "create-and-grant",
+      "passedAt": "2026-12-18T10:18:45.499798748Z",
+      "assertion": "grant authorized the analyst to discover the DuckLake instance",
+      "observed": {
+        "connectionSecret": "sha256:b8a27e665d4c3291",
+        "instance": "sha256:6c2c1dd8731df232"
+      }
+    },
+    {
+      "journey": "create-and-grant",
+      "passedAt": "2026-12-18T10:18:46.70942261Z",
+      "assertion": "read-only endpoint became ready",
+      "observed": {
+        "readyReplicas": 3
+      }
+    },
+    {
+      "journey": "external-python-client",
+      "passedAt": "2026-12-18T10:18:56.642724771Z",
+      "assertion": "stock Python client queried DuckDB through the endpoint",
+      "observed": {
+        "answer": 42,
+        "clientOutputHash": "sha256:cfd18abc7b7d27d4"
+      }
+    },
+    {
+      "journey": "external-python-client",
+      "passedAt": "2026-12-18T10:18:56.803332259Z",
+      "assertion": "runtime metrics exposed the successful query outcome",
+      "observed": {
+        "metric": "duckdb_queries_total",
+        "outcome": "succeeded"
+      }
+    },
+    {
+      "journey": "postgres-wire-client",
+      "passedAt": "2026-12-18T10:19:02.107743009Z",
+      "assertion": "psql connected, authenticated, and executed DuckDB SQL",
+      "observed": {
+        "address": "sha256:04c8d58c125ad165",
+        "result": 42,
+        "username": "openeverest"
+      }
+    },
+    {
+      "journey": "legacy-object-upgrade",
+      "passedAt": "2026-12-18T10:19:23.417478066Z",
+      "assertion": "legacy endpoint remained ready and rolled onto candidate",
+      "observed": {
+        "legacyGeneration": 3,
+        "observedGeneration": 4
+      }
+    },
+    {
+      "journey": "read-scaling",
+      "passedAt": "2026-12-18T10:19:37.459533154Z",
+      "assertion": "read-only endpoint scaled and remained queryable",
+      "observed": {
+        "readyReplicas": 3
+      }
+    },
+    {
+      "journey": "quota-rejection-retry",
+      "passedAt": "2026-12-18T10:20:14.202439721Z",
+      "assertion": "endpoint rejected concurrent work and accepted the retry",
+      "observed": {
+        "stdout": "sha256:0036c5679d9dcf91"
+      }
+    },
+    {
+      "journey": "imports-and-export",
+      "passedAt": "2026-12-18T10:20:27.828422282Z",
+      "assertion": "import-postgres produced the seeded count and values",
+      "observed": {
+        "idSum": 6,
+        "rowCount": 3
+      }
+    },
+    {
+      "journey": "imports-and-export",
+      "passedAt": "2026-12-18T10:20:34.82790178Z",
+      "assertion": "import-parquet produced the seeded count and values",
+      "observed": {
+        "idSum": 6,
+        "rowCount": 3
+      }
+    },
+    {
+      "journey": "imports-and-export",
+      "passedAt": "2026-12-18T10:20:48.382453476Z",
+      "assertion": "export preserved the exact source rows",
+      "observed": {
+        "idSum": 6,
+        "rowCount": 3
+      }
+    },
+    {
+      "journey": "query-cancellation",
+      "passedAt": "2026-12-18T10:20:53.303569588Z",
+      "assertion": "active query was canceled and released",
+      "observed": {
+        "cancelStatus": 202,
+        "queryStatus": 409
+      }
+    },
+    {
+      "journey": "job-restart-idempotency",
+      "passedAt": "2026-12-18T10:21:20.581692931Z",
+      "assertion": "restarted job preserved exactly-once effects",
+      "observed": {
+        "interruptedPod": "sha256:82abbdba528619fa",
+        "result": "sha256:4db87f7c2465d70a"
+      }
+    },
+    {
+      "journey": "writer-crash-recovery",
+      "passedAt": "2026-12-18T10:22:09.13718663Z",
+      "assertion": "writer crash preserved atomicity and fresh writes resumed",
+      "observed": {
+        "oldPod": "sha256:ceadfdd8c859752c",
+        "requestStatus": 503,
+        "requestTerminated": false,
+        "rowsAfterCrash": 3,
+        "rowsAfterRecovery": 4,
+        "rowsBefore": 3
+      }
+    },
+    {
+      "journey": "credential-rotation",
+      "passedAt": "2026-12-18T10:22:31.327372977Z",
+      "assertion": "rotated Secret caused a ready rollout and successful query",
+      "observed": {
+        "rolloutChanged": true,
+        "secretChanged": "sha256:96e8ecddd68cdea0"
+      }
+    },
+    {
+      "journey": "endpoint-upgrade-controller-restart",
+      "passedAt": "2026-12-18T10:22:46.948810203Z",
+      "assertion": "endpoint upgraded and controller restart preserved service",
+      "observed": {
+        "controllerPods": "sha256:8c3d74716721c1df",
+        "runtimeUpgraded": true
+      }
+    },
+    {
+      "journey": "scale-to-zero-activation",
+      "passedAt": "2026-12-18T10:23:01.395889785Z",
+      "assertion": "idle endpoint reached zero DuckDB workers",
+      "observed": {
+        "state": "Sleeping",
+        "workerReplicas": 0
+      }
+    },
+    {
+      "journey": "scale-to-zero-activation",
+      "passedAt": "2026-12-18T10:23:18.73609281Z",
+      "assertion": "first PostgreSQL query woke a worker and completed through the stable endpoint",
+      "observed": {
+        "result": 42,
+        "state": "Ready"
+      }
+    },
+    {
+      "journey": "scale-to-zero-activation",
+      "passedAt": "2026-12-18T10:23:45.025900686Z",
+      "assertion": "idle warehouse returned to zero workers without changing its endpoint",
+      "observed": {
+        "address": "sha256:04c8d58c125ad165",
+        "state": "Sleeping"
+      }
+    },
+    {
+      "journey": "backup-pitr-restore",
+      "passedAt": "2026-12-18T10:23:53.026633702Z",
+      "assertion": "backup operation matched its behavioral contract",
+      "observed": {
+        "httpStatus": 409,
+        "terminal": true
+      }
+    },
+    {
+      "journey": "backup-pitr-restore",
+      "passedAt": "2026-12-18T10:23:59.301834636Z",
+      "assertion": "pitr restore operation matched its behavioral contract",
+      "observed": {
+        "httpStatus": 409,
+        "terminal": true
+      }
+    },
+    {
+      "journey": "backup-pitr-restore",
+      "passedAt": "2026-12-18T10:24:04.545101268Z",
+      "assertion": "provider backup and point-in-time restore returned readable data",
+      "observed": {
+        "httpStatus": 409,
+        "restoreCompleted": true,
+        "terminal": true
+      }
+    },
+    {
+      "journey": "inventory-freshness",
+      "passedAt": "2026-12-18T10:24:05.376237424Z",
+      "assertion": "OpenEverest inventory reflected the current instance state",
+      "observed": {
+        "instancePresent": "sha256:96e8ecddd68cdea0",
+        "metric": "ducklake_instance_last_verified_unix",
+        "metricPresent": true,
+        "metricValue": 1797583892
+      }
+    },
+    {
+      "journey": "maintenance-safety",
+      "passedAt": "2026-12-18T10:24:06.027511037Z",
+      "assertion": "dry run operation matched its behavioral contract",
+      "observed": {
+        "httpStatus": 200
+      }
+    },
+    {
+      "journey": "maintenance-safety",
+      "passedAt": "2026-12-18T10:24:06.347418578Z",
+      "assertion": "destructive safety operation matched its behavioral contract",
+      "observed": {
+        "httpStatus": 200
+      }
+    },
+    {
+      "journey": "maintenance-safety",
+      "passedAt": "2026-12-18T10:24:06.668570154Z",
+      "assertion": "dry-run was side-effect-free and unsafe destructive work stayed report-only",
+      "observed": {
+        "destructive": "sha256:137bfa2a4362427d",
+        "dryRun": "sha256:137bfa2a4362427d",
+        "effective": "report",
+        "requested": "destructive",
+        "state": "blocked"
+      }
+    }
+  ]
+}

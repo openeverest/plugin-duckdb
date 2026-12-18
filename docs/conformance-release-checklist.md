@@ -62,3 +62,10 @@ published plugin chart after the PR lands.
 6. This conformance suite, based on the resulting plugin tip.
 
 This is dependency order, not a claim that any branch already exists.
+
+`test/conformance/evidence/2026-12-18-provider-0.1.2-pr78.json` is the
+sanitized Phase 1 evidence for PR #78. It has 27 checks, all 16 journeys, and
+`passed: true`, including a 0.1.2 -> candidate endpoint upgrade, a live CRD
+upgrade, controller-restart quota recovery, writer crash, and restore without a
+provider restart. It is not a released-chart sign-off: rerun after v0.1.4 is
+published.
