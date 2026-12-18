@@ -31,8 +31,6 @@ spec:
         - name: seed-parquet
           image: duckdb/duckdb:1.5.6
           env:
-            - name: PARQUET_URI
-              value: __PARQUET_URI__
             - name: STORAGE_ENDPOINT
               value: __STORAGE_ENDPOINT__
             - name: AWS_ACCESS_KEY_ID
@@ -45,15 +43,17 @@ spec:
                 secretKeyRef:
                   name: __STORAGE_SECRET__
                   key: AWS_SECRET_ACCESS_KEY
-          command:
-            - sh
-            - -ec
+          command: [/duckdb]
+          args:
+            - -batch
+            - -c
             - |
-              duckdb -c "INSTALL httpfs; LOAD httpfs;
-                CREATE SECRET (TYPE s3, KEY_ID getenv('AWS_ACCESS_KEY_ID'),
-                  SECRET getenv('AWS_SECRET_ACCESS_KEY'),
-                  ENDPOINT getenv('STORAGE_ENDPOINT'),
-                  URL_STYLE 'path', USE_SSL false);
-                COPY (SELECT * FROM VALUES
-                  (1, 'alpha'), (2, 'beta'), (3, 'gamma')) t(id, label))
-                  TO '$PARQUET_URI' (FORMAT PARQUET, OVERWRITE_OR_IGNORE);"
+              INSTALL httpfs;
+              LOAD httpfs;
+              CREATE SECRET (TYPE s3, KEY_ID getenv('AWS_ACCESS_KEY_ID'),
+                SECRET getenv('AWS_SECRET_ACCESS_KEY'),
+                ENDPOINT getenv('STORAGE_ENDPOINT'),
+                URL_STYLE 'path', USE_SSL false);
+              COPY (SELECT * FROM (VALUES
+                (1, 'alpha'), (2, 'beta'), (3, 'gamma')) t(id, label))
+                TO '__PARQUET_URI__' (FORMAT PARQUET, OVERWRITE_OR_IGNORE);

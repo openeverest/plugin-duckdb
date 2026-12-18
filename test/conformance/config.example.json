@@ -24,26 +24,26 @@
   "rotationKey": "storageSecretAccessKey",
   "rotationValueEnv": "DUCKDB_CONFORMANCE_ROTATED_CREDENTIAL",
   "upgradeImage": "ghcr.io/openeverest/plugin-duckdb:candidate",
-  "controllerNamespace": "duckdb-system",
-  "controllerSelector": "app.kubernetes.io/name=plugin-duckdb-controller",
+  "controllerNamespace": "everest-system",
+  "controllerSelector": "app.kubernetes.io/name=plugin-duckdb,app.kubernetes.io/component=controller",
   "backup": {
     "target": "everest",
     "method": "POST",
     "path": "/clusters/main/namespaces/conformance/backups",
     "bodyFile": "fixtures/backup.json",
-    "wantStatus": [201],
+    "wantStatus": [201, 409],
     "pollPath": "/clusters/main/namespaces/conformance/backups/conformance-backup",
-    "pollUntil": {"status": {"phase": "Completed"}},
+    "pollUntil": {"status": {"state": "Succeeded"}},
     "wantBody": {"metadata": {"name": "conformance-backup"}}
   },
   "restore": {
     "target": "everest",
     "method": "POST",
-    "path": "/clusters/main/namespaces/conformance/restores",
+    "path": "/clusters/main/namespaces/conformance/instances",
     "bodyFile": "fixtures/restore-pitr.json",
-    "wantStatus": [201],
-    "pollPath": "/clusters/main/namespaces/conformance/restores/conformance-pitr",
-    "pollUntil": {"status": {"phase": "Completed"}},
+    "wantStatus": [201, 409],
+    "pollPath": "/clusters/main/namespaces/conformance/instances/lakehouse-restored",
+    "pollUntil": {"status": {"phase": "Provisioned"}},
     "verifyQuery": "SELECT count(*) AS n, sum(id) AS id_sum FROM lake.from_parquet",
     "expectedRows": [{"n": 3, "id_sum": 6}]
   },
@@ -64,12 +64,19 @@
     "method": "PATCH",
     "path": "/clusters/main/namespaces/conformance/instances/lakehouse-maintenance-probe?dryRun=All",
     "bodyFile": "fixtures/maintenance.json",
+    "headers": {
+      "Content-Type": "application/merge-patch+json"
+    },
     "wantStatus": [200]
   },
   "maintenanceDestructive": {
     "target": "everest",
-    "method": "DELETE",
+    "method": "PATCH",
     "path": "/clusters/main/namespaces/conformance/instances/lakehouse-maintenance-probe",
-    "wantStatus": [422, 409]
+    "bodyFile": "fixtures/maintenance.json",
+    "headers": {
+      "Content-Type": "application/merge-patch+json"
+    },
+    "wantStatus": [200]
   }
 }

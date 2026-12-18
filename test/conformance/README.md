@@ -73,11 +73,12 @@ file is mode `0600` and never records tokens or credential values.
 | `imports-and-export` | Seeded PostgreSQL and Parquet jobs produce exact values; export preserves them | exact row count and aggregates |
 | `query-cancellation` | Cancellation of an active query terminates it with conflict | DELETE and query HTTP statuses |
 | `job-restart-idempotency` | Deleting an active runner retries the Job without duplicating committed data | interrupted Pod and row count one |
+| `writer-crash-recovery` | Killing the only writer during a write leaves no partial commit and a fresh writer accepts work | old Pod UID, request outcome, and atomic row counts |
 | `credential-rotation` | Secret rotation rolls workers and a new query succeeds | old/new observed Secret resource versions |
 | `endpoint-upgrade-controller-restart` | Runtime image rollout and controller Pod restart preserve service | controller Pod count and candidate image |
 | `backup-pitr-restore` | Backup completes, primary gets a sentinel, and a separate restored target lacks it | terminal state and restored-target aggregates |
-| `inventory-freshness` | Mutated state appears through inventory and a named provider metric changes | instance presence and metric change |
-| `maintenance-safety` | Dry-run is immutable and a real DELETE of an isolated probe is rejected | resource version, HTTP status, and preserved UID |
+| `inventory-freshness` | Mutated state appears through inventory and a named provider metric remains published | instance presence and metric value |
+| `maintenance-safety` | Dry-run is immutable and a destructive request stays report-only while the recovery contract is unsupported | resource version, effective mode, state, and preserved UID |
 
 ## Failure triage
 

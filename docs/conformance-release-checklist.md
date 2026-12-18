@@ -25,15 +25,16 @@
 - [ ] Read-only scale, quota rejection, and successful retry.
 - [ ] PostgreSQL import, Parquet import/export, and query cancellation.
 - [ ] Interrupted job runner and committed idempotency proof.
+- [ ] Writer process crash during an active write, atomic result, and fresh-writer recovery.
 - [ ] Connection credential rotation and observed worker rollout.
 - [ ] Endpoint runtime upgrade and controller restart.
 - [ ] Provider backup/PITR restore with restored data query.
-- [ ] Inventory freshness and maintenance dry-run/destructive safety.
+- [ ] Inventory freshness and maintenance dry-run/report-first safety.
 
 ## Evidence and sign-off
 
 - [ ] `conformance-evidence.json` has `passed: true`.
-- [ ] All 15 named journeys have at least one `checks` entry.
+- [ ] All 16 named journeys have at least one `checks` entry.
 - [ ] Evidence includes no token, password, URI credential, cloud identifier,
       or response body containing connection data.
 - [ ] An old release can create/read its original DuckLake and endpoint objects
@@ -43,6 +44,13 @@
       accepted the uploaded evidence.
 - [ ] A failure was reproduced by mutating at least one behavior in each new
       implementation branch's focused unit or integration test.
+
+## Candidate evidence
+
+`test/conformance/evidence/2026-12-17-provider-0.1.1-candidate.json` is the
+sanitized Phase 1 evidence for PR #76. It has 27 checks, all 16 journeys, and
+`passed: true`. It is not a release sign-off: rerun the workflow against the
+published plugin chart after the PR lands.
 
 ## Suggested stack shape
 

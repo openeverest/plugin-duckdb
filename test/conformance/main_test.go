@@ -1,10 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"testing"
+	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 func TestAccessGrantNameMatchesBackendContract(t *testing.T) {
@@ -64,6 +71,20 @@ func TestEndpointServicePreservesNamespaceAndPort(t *testing.T) {
 	}
 }
 
+func TestEndpointWorkloadNameUsesPublishedService(t *testing.T) {
+	endpoint := &unstructured.Unstructured{Object: map[string]any{
+		"status": map[string]any{
+			"endpoint": "lakehouse-read-duckdb.analytics.svc:8080",
+		},
+	}}
+	if got := endpointWorkloadName(endpoint, "lakehouse-read"); got != "lakehouse-read-duckdb" {
+		t.Fatalf("endpointWorkloadName() = %q, want generated workload name", got)
+	}
+	if got := endpointWorkloadName(&unstructured.Unstructured{}, "lakehouse-read"); got != "lakehouse-read" {
+		t.Fatalf("endpointWorkloadName() fallback = %q", got)
+	}
+}
+
 func TestFreshPodsRejectReusedUIDs(t *testing.T) {
 	old := map[string]struct{}{"old-a": {}, "old-b": {}}
 	if freshPodSet(old, map[string]struct{}{"old-a": {}, "new-b": {}}) {
@@ -115,8 +136,54 @@ func TestSameRowsDetectsDataDrift(t *testing.T) {
 	if !sameRows(got, expected) {
 		t.Fatal("equivalent query rows should match")
 	}
+	got[0]["answer"] = "42"
+	if !sameRows(got, expected) {
+		t.Fatal("safe serialized DuckDB numbers should match numeric expectations")
+	}
 	expected[0]["answer"] = float64(41)
 	if sameRows(got, expected) {
 		t.Fatal("changed query result must fail conformance")
+	}
+}
+
+func TestPollReturnsTerminalError(t *testing.T) {
+	want := errors.New("terminal failure")
+	err := poll(context.Background(), time.Millisecond, func() (bool, error) {
+		return true, want
+	})
+	if !errors.Is(err, want) {
+		t.Fatalf("poll() = %v, want terminal error", err)
+	}
+}
+
+func TestRowCountValueAcceptsSafeNumericEncoding(t *testing.T) {
+	for _, value := range []any{float64(2), json.Number("2"), "2"} {
+		got, err := rowCountValue([]map[string]any{{"n": value}})
+		if err != nil || got != 2 {
+			t.Fatalf("rowCountValue(%T) = %d, %v", value, got, err)
+		}
+	}
+
+	if _, err := rowCountValue(nil); err == nil {
+		t.Fatal("missing row count must fail")
+	}
+}
+
+func TestControlledJobPodIgnoresPreservedPods(t *testing.T) {
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Name: "client", UID: types.UID("current"),
+	}}
+	controller := true
+	pods := []corev1.Pod{
+		{ObjectMeta: metav1.ObjectMeta{Name: "old", OwnerReferences: []metav1.OwnerReference{{
+			UID: types.UID("old"), Controller: &controller,
+		}}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "current", OwnerReferences: []metav1.OwnerReference{{
+			UID: job.UID, Controller: &controller,
+		}}}},
+	}
+	got := controlledJobPod(pods, job)
+	if got == nil || got.Name != "current" {
+		t.Fatalf("controlledJobPod() = %#v", got)
 	}
 }

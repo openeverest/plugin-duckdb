@@ -1,7 +1,17 @@
 {
   "spec": {
-    "maintenance": {
-      "autoApproveUpTo": "NonDisruptive"
+    "parameters": {
+      "operations": {
+        "maintenance": {
+          "mode": "destructive",
+          "schedule": "0 3 * * *",
+          "expireSnapshots": true,
+          "compact": true,
+          "cleanupOrphans": true,
+          "retentionSeconds": 2592000,
+          "orphanGraceSeconds": 604800
+        }
+      }
     }
   }
 }
