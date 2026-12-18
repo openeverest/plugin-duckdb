@@ -5,6 +5,20 @@ image:
   tag: ""
   pullPolicy: IfNotPresent
 
+crdUpgrade:
+  enabled: true
+  image:
+    repository: alpine/k8s
+    tag: "1.36.0"
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 25m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 128Mi
+
 controller:
   resources:
     requests:

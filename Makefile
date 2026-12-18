@@ -78,6 +78,10 @@ helm-template: generate ## Render the chart in standalone and OpenEverest modes.
 		grep -A1 'resources: \["duckdbendpoints/finalizers", "duckdbjobs/finalizers"\]' $$manifest | \
 			grep -q 'verbs: \["update"\]' || \
 			{ echo "controller finalizer RBAC is incomplete in $$manifest"; exit 1; }; \
+		grep -q 'field-manager=plugin-duckdb-crds' $$manifest || \
+			{ echo "chart does not reconcile CRDs on upgrade in $$manifest"; exit 1; }; \
+		grep -q 'duckdbjobs.yaml: |' $$manifest || \
+			{ echo "chart does not embed the DuckDBJob CRD in $$manifest"; exit 1; }; \
 	done
 	@grep -q '^USER 65532:65532$$' Dockerfile || \
 		{ echo "plugin image must declare a non-root user"; exit 1; }
