@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -203,5 +205,32 @@ func TestSameInstanceWriteStateIgnoresStatusReconcile(t *testing.T) {
 	_ = unstructured.SetNestedField(after.Object, false, "spec", "parameters", "retainData")
 	if sameInstanceWriteState(before, after) {
 		t.Fatal("spec change must fail dry-run")
+	}
+}
+
+func TestRequestOperationRetriesPatchConflict(t *testing.T) {
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts++
+		if attempts < 2 {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	r := &runner{
+		cfg:  config{EverestURL: server.URL},
+		http: server.Client(),
+	}
+	status, _, err := r.requestOperation(t.Context(), &apiOperation{
+		Target: "everest", Method: http.MethodPatch, Path: "/instance",
+		WantStatus: []int{http.StatusOK},
+	}, []byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusOK || attempts != 2 {
+		t.Fatalf("status = %d, attempts = %d", status, attempts)
 	}
 }

@@ -56,6 +56,11 @@ retention, or cleanup of data referenced by an endpoint.
 The Kubernetes API is the source of truth in both modes. The UI is optional
 convenience and never stores authoritative endpoint desired state.
 
+The Helm chart keeps `DuckDBEndpoint` and `DuckDBJob` CRDs current on both
+install and upgrade through a pre-install/pre-upgrade hook. Set
+`crdUpgrade.enabled=false` only when another system owns and applies those
+CRDs.
+
 ## Phase 1B status
 
 The controller resolves and validates connection Secrets, then reconciles one

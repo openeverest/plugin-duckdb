@@ -113,12 +113,18 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	}
 
 	if job.Spec.Schedule == "" && !job.Spec.Suspend {
-		_, held, err := r.reserveJobRun(ctx, job, endpoint, oneShotJobName(job))
+		terminal, err := r.oneShotRunTerminal(ctx, job)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if !held {
-			return r.jobQuotaBlocked(ctx, original, job)
+		if !terminal {
+			_, held, err := r.reserveJobRun(ctx, job, endpoint, oneShotJobName(job))
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if !held {
+				return r.jobQuotaBlocked(ctx, original, job)
+			}
 		}
 	}
 
@@ -248,6 +254,24 @@ func endpointReadyForJobs(endpoint *duckdbv1alpha1.DuckDBEndpoint) bool {
 		condition.ObservedGeneration == endpoint.Generation &&
 		endpoint.Status.ReadyReplicas >= endpoint.Status.DesiredReplicas &&
 		endpoint.Status.ReadyReplicas > 0
+}
+
+func (r *JobReconciler) oneShotRunTerminal(
+	ctx context.Context,
+	job *duckdbv1alpha1.DuckDBJob,
+) (bool, error) {
+	run := &batchv1.Job{}
+	err := r.Get(ctx, client.ObjectKey{
+		Namespace: job.Namespace,
+		Name:      oneShotJobName(job),
+	}, run)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return jobComplete(run) || jobFailed(run), nil
 }
 
 func (r *JobReconciler) reserveJobRun(

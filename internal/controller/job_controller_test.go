@@ -115,6 +115,74 @@ func TestJobReconcilerDoesNotMutateTerminalRunAndReleasesQuota(t *testing.T) {
 	}
 }
 
+func TestJobReconcilerReleasesStaleQuotaBeforeOneShotReservation(t *testing.T) {
+	job, endpoint := testJobObjects()
+	job.Generation = 2
+	endpoint.Spec.Quotas.MaxConcurrentJobs = 1
+	reconciler, kube := testJobReconciler(t, job, endpoint)
+
+	oldRun := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Name:      workloadLikeName(job.Name, "-run-1"),
+		Namespace: job.Namespace,
+		Labels: map[string]string{
+			jobLabel: job.Name,
+		},
+	}}
+	oldRun.Status.Conditions = []batchv1.JobCondition{{
+		Type: batchv1.JobComplete, Status: corev1.ConditionTrue,
+	}}
+	currentRun := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Name:      oneShotJobName(job),
+		Namespace: job.Namespace,
+		Labels: map[string]string{
+			jobLabel: job.Name,
+		},
+	}}
+	currentRun.Status.Conditions = oldRun.Status.Conditions
+	if err := kube.Create(t.Context(), oldRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.Create(t.Context(), currentRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.Status().Update(t.Context(), oldRun); err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.Status().Update(t.Context(), currentRun); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, held, err := reconciler.reserveJobRun(
+		t.Context(), job, endpoint, oldRun.Name,
+	); err != nil {
+		t.Fatal(err)
+	} else if !held {
+		t.Fatal("old completed run did not occupy the quota slot")
+	}
+
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)}
+	for range 2 {
+		if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	updated := &duckdbv1alpha1.DuckDBJob{}
+	if err := kube.Get(t.Context(), request.NamespacedName, updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status.Phase != duckdbv1alpha1.DuckDBJobSucceeded {
+		t.Fatalf("terminal job phase = %q, message = %q",
+			updated.Status.Phase, updated.Status.Message)
+	}
+	leases := &coordinationv1.LeaseList{}
+	if err := kube.List(t.Context(), leases, client.InNamespace(job.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+	if len(leases.Items) != 0 {
+		t.Fatalf("completed runs retained %d quota leases", len(leases.Items))
+	}
+}
+
 func TestJobReconcilerCreatesScheduledForbidConcurrentCronJob(t *testing.T) {
 	job, endpoint := testJobObjects()
 	job.Spec.Schedule = "*/15 * * * *"

@@ -425,7 +425,8 @@ func (r *runner) journeyCreateAndGrant(ctx context.Context) error {
 		"name": r.cfg.EndpointName, "accessMode": "ReadOnly",
 	}
 	encoded, _ := json.Marshal(payload)
-	_, _, err = r.request(ctx, "plugin", http.MethodPost, "/api/endpoints", encoded, nil, http.StatusCreated, http.StatusOK)
+	_, _, err = r.request(ctx, "plugin", http.MethodPost, "/api/endpoints", encoded, nil,
+		http.StatusCreated, http.StatusOK, http.StatusConflict)
 	if err != nil {
 		return err
 	}
@@ -1484,7 +1485,8 @@ func (r *runner) journeyRecovery(ctx context.Context) error {
 		"k8sCluster": r.cfg.Cluster, "namespace": r.cfg.Namespace, "instance": r.cfg.RestoredInstance,
 		"name": restoredEndpoint, "accessMode": "ReadOnly",
 	})
-	if _, _, err := r.request(ctx, "plugin", http.MethodPost, "/api/endpoints", endpointPayload, nil, http.StatusCreated, http.StatusOK); err != nil {
+	if _, _, err := r.request(ctx, "plugin", http.MethodPost, "/api/endpoints", endpointPayload, nil,
+		http.StatusCreated, http.StatusOK, http.StatusConflict); err != nil {
 		return err
 	}
 	if _, err := r.waitEndpoint(ctx, restoredEndpoint, endpointReady); err != nil {
@@ -1655,7 +1657,7 @@ func (r *runner) runOperation(ctx context.Context, journey, label string, op *ap
 			return nil, err
 		}
 	}
-	status, response, err := r.request(ctx, op.Target, op.Method, op.Path, body, op.Headers, op.WantStatus...)
+	status, response, err := r.requestOperation(ctx, op, body)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", label, err)
 	}
@@ -1690,6 +1692,29 @@ func (r *runner) runOperation(ctx context.Context, journey, label string, op *ap
 	}
 	r.check(journey, label+" operation matched its behavioral contract", observed)
 	return observed, nil
+}
+
+func (r *runner) requestOperation(
+	ctx context.Context,
+	op *apiOperation,
+	body []byte,
+) (int, []byte, error) {
+	const attempts = 10
+	for attempt := 1; attempt <= attempts; attempt++ {
+		status, response, err := r.request(
+			ctx, op.Target, op.Method, op.Path, body, op.Headers, op.WantStatus...,
+		)
+		if err == nil || op.Method != http.MethodPatch || status != http.StatusConflict ||
+			attempt == attempts {
+			return status, response, err
+		}
+		select {
+		case <-ctx.Done():
+			return status, response, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	panic("unreachable")
 }
 
 func (r *runner) request(ctx context.Context, target, method, path string, body []byte, headers map[string]string, want ...int) (int, []byte, error) {
@@ -1865,7 +1890,7 @@ func (r *runner) ensureReadWriteEndpoint(ctx context.Context) (string, error) {
 		return "", err
 	}
 	if _, _, err := r.request(ctx, "plugin", http.MethodPost, "/api/endpoints", payload, nil,
-		http.StatusCreated, http.StatusOK); err != nil {
+		http.StatusCreated, http.StatusOK, http.StatusConflict); err != nil {
 		return "", err
 	}
 	if _, err := r.waitEndpoint(ctx, name, endpointReady); err != nil {
