@@ -24,6 +24,7 @@
   "rotationKey": "storageSecretAccessKey",
   "rotationValueEnv": "DUCKDB_CONFORMANCE_ROTATED_CREDENTIAL",
   "upgradeImage": "ghcr.io/openeverest/plugin-duckdb:candidate",
+  "rollbackImage": "ghcr.io/openeverest/plugin-duckdb:0.1.4",
   "controllerNamespace": "everest-system",
   "controllerSelector": "app.kubernetes.io/name=plugin-duckdb,app.kubernetes.io/component=controller",
   "backup": {

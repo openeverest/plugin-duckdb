@@ -22,6 +22,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Validate release configuration
+        env:
+          CONFORMANCE_CONFIG: ${{ inputs.config }}
+        run: go run ./test/conformance -validate-only -config "${CONFORMANCE_CONFIG}"
       - name: Run release journeys
         env:
           DUCKDB_CONFORMANCE_TOKEN: ${{ secrets.DUCKDB_CONFORMANCE_TOKEN }}

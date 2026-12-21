@@ -83,6 +83,10 @@ type config struct {
 	RotationKey    string `json:"rotationKey,omitempty"`
 	RotationValue  string `json:"rotationValueEnv,omitempty"`
 	UpgradeImage   string `json:"upgradeImage,omitempty"`
+	RollbackImage  string `json:"rollbackImage,omitempty"`
+	// PreviousRuntimeImage is accepted as an explicit alias for
+	// rollbackImage for release configurations that name the source role.
+	PreviousRuntimeImage string `json:"previousRuntimeImage,omitempty"`
 
 	ControllerNamespace string `json:"controllerNamespace,omitempty"`
 	ControllerSelector  string `json:"controllerSelector,omitempty"`
@@ -233,20 +237,36 @@ func validateEvidenceFile(path string) error {
 	if err := json.Unmarshal(raw, &got); err != nil {
 		return err
 	}
+	return validateEvidence(got)
+}
+
+var releaseJourneys = []string{
+	"create-and-grant",
+	"external-python-client",
+	"postgres-wire-client",
+	"scale-to-zero-activation",
+	"legacy-object-upgrade",
+	"read-scaling",
+	"quota-rejection-retry",
+	"imports-and-export",
+	"query-cancellation",
+	"job-restart-idempotency",
+	"writer-crash-recovery",
+	"credential-rotation",
+	"endpoint-upgrade-controller-restart",
+	"plugin-runtime-upgrade-rollback",
+	"backup-pitr-restore",
+	"inventory-freshness",
+	"maintenance-safety",
+}
+
+func validateEvidence(got report) error {
 	if !got.Passed {
 		return errors.New("evidence reports a failed run")
 	}
-	required := map[string]bool{
-		"create-and-grant": false, "external-python-client": false,
-		"postgres-wire-client":     false,
-		"scale-to-zero-activation": false,
-		"legacy-object-upgrade":    false, "read-scaling": false,
-		"quota-rejection-retry": false, "imports-and-export": false,
-		"query-cancellation": false, "job-restart-idempotency": false,
-		"writer-crash-recovery": false,
-		"credential-rotation":   false, "endpoint-upgrade-controller-restart": false,
-		"backup-pitr-restore": false, "inventory-freshness": false,
-		"maintenance-safety": false,
+	required := make(map[string]bool, len(releaseJourneys))
+	for _, journey := range releaseJourneys {
+		required[journey] = false
 	}
 	for _, check := range got.Checks {
 		if _, ok := required[check.Journey]; ok {
@@ -328,10 +348,45 @@ func (c config) validate() error {
 	if c.EndpointReplicas == 0 {
 		return errors.New("config endpointReplicas must be positive")
 	}
+	if c.selected("endpoint-upgrade-controller-restart") && strings.TrimSpace(c.UpgradeImage) == "" {
+		return errors.New("config upgradeImage is required for endpoint-upgrade-controller-restart")
+	}
+	if c.selected("plugin-runtime-upgrade-rollback") {
+		upgrade := strings.TrimSpace(c.UpgradeImage)
+		rollback, err := c.previousRuntimeImage()
+		if err != nil {
+			return err
+		}
+		if upgrade == "" {
+			return errors.New("config upgradeImage is required for plugin-runtime-upgrade-rollback")
+		}
+		if rollback == "" {
+			return errors.New("config rollbackImage (or previousRuntimeImage) is required for plugin-runtime-upgrade-rollback")
+		}
+		if upgrade == rollback {
+			return errors.New("config upgradeImage and rollbackImage must be distinct runtime images")
+		}
+	}
 	if c.PythonImage == "" {
 		c.PythonImage = "python:3.14-alpine"
 	}
 	return nil
+}
+
+func (c config) selected(name string) bool {
+	return len(c.Journeys) == 0 || slices.Contains(c.Journeys, name)
+}
+
+func (c config) previousRuntimeImage() (string, error) {
+	rollback := strings.TrimSpace(c.RollbackImage)
+	previous := strings.TrimSpace(c.PreviousRuntimeImage)
+	if rollback != "" && previous != "" && rollback != previous {
+		return "", errors.New("config rollbackImage and previousRuntimeImage must identify the same runtime image")
+	}
+	if rollback != "" {
+		return rollback, nil
+	}
+	return previous, nil
 }
 
 func kubeConfig() (*rest.Config, error) {
@@ -362,6 +417,7 @@ func (r *runner) run(ctx context.Context) error {
 		{"writer-crash-recovery", r.journeyWriterCrash},
 		{"credential-rotation", r.journeyCredentialRotation},
 		{"endpoint-upgrade-controller-restart", r.journeyUpgradeRestart},
+		{"plugin-runtime-upgrade-rollback", r.journeyPluginRuntimeUpgradeRollback},
 		{"scale-to-zero-activation", r.journeyScaleToZeroActivation},
 		{"backup-pitr-restore", r.journeyRecovery},
 		{"inventory-freshness", r.journeyInventory},
@@ -379,7 +435,7 @@ func (r *runner) run(ctx context.Context) error {
 }
 
 func (r *runner) selected(name string) bool {
-	return len(r.cfg.Journeys) == 0 || slices.Contains(r.cfg.Journeys, name)
+	return r.cfg.selected(name)
 }
 
 func (r *runner) journeyCreateAndGrant(ctx context.Context) error {
@@ -1365,6 +1421,115 @@ func (r *runner) journeyUpgradeRestart(ctx context.Context) error {
 	r.check("endpoint-upgrade-controller-restart", "endpoint upgraded and controller restart preserved service",
 		map[string]any{"controllerPods": len(pods.Items), "runtimeUpgraded": true})
 	return nil
+}
+
+func (r *runner) journeyPluginRuntimeUpgradeRollback(ctx context.Context) error {
+	candidateImage := strings.TrimSpace(r.cfg.UpgradeImage)
+	rollbackImage, err := r.cfg.previousRuntimeImage()
+	if err != nil {
+		return err
+	}
+	if candidateImage == "" || rollbackImage == "" {
+		return errors.New("upgradeImage and rollbackImage (or previousRuntimeImage) are required")
+	}
+	if candidateImage == rollbackImage {
+		return errors.New("upgradeImage and rollbackImage must be distinct runtime images")
+	}
+
+	previousRows, err := r.rolloutRuntimeImageAndReadLake(ctx, rollbackImage, "runtime-upgrade-before")
+	if err != nil {
+		return fmt.Errorf("establish previous runtime: %w", err)
+	}
+	candidateRows, err := r.rolloutRuntimeImageAndReadLake(ctx, candidateImage, "runtime-upgrade-candidate")
+	if err != nil {
+		return fmt.Errorf("upgrade to candidate runtime: %w", err)
+	}
+	if !sameRows(candidateRows, previousRows) {
+		return fmt.Errorf("lake read changed after candidate upgrade: before=%v candidate=%v", previousRows, candidateRows)
+	}
+	r.check("plugin-runtime-upgrade-rollback", "candidate runtime preserved reads from the existing lake",
+		map[string]any{"rows": candidateRows, "runtimeImageHash": shortHash(candidateImage)})
+
+	rolledBackRows, err := r.rolloutRuntimeImageAndReadLake(ctx, rollbackImage, "runtime-upgrade-rollback")
+	if err != nil {
+		return fmt.Errorf("roll back to previous runtime: %w", err)
+	}
+	if !sameRows(rolledBackRows, previousRows) {
+		return fmt.Errorf("lake read changed after rollback: before=%v rollback=%v", previousRows, rolledBackRows)
+	}
+	r.check("plugin-runtime-upgrade-rollback", "rollback runtime preserved the same lake reads",
+		map[string]any{"rows": rolledBackRows, "runtimeImageHash": shortHash(rollbackImage)})
+	return nil
+}
+
+func (r *runner) rolloutRuntimeImageAndReadLake(
+	ctx context.Context,
+	image string,
+	probe string,
+) ([]map[string]any, error) {
+	oldPods, err := r.endpointPodUIDs(ctx, r.cfg.EndpointName)
+	if err != nil {
+		return nil, err
+	}
+	patch, err := json.Marshal(map[string]any{
+		"spec": map[string]any{"runtime": map[string]any{"image": image}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := r.dynamic.Resource(endpointGVR).Namespace(r.cfg.Namespace).Patch(
+		ctx, r.cfg.EndpointName, types.MergePatchType, patch, metav1.PatchOptions{},
+	); err != nil {
+		return nil, fmt.Errorf("set runtime image: %w", err)
+	}
+	if _, err := r.waitEndpoint(ctx, r.cfg.EndpointName, func(*unstructured.Unstructured) bool {
+		uids, uidErr := r.endpointPodUIDs(ctx, r.cfg.EndpointName)
+		images, imageErr := r.endpointRuntimeImages(ctx, r.cfg.EndpointName)
+		return uidErr == nil && imageErr == nil && freshPodSet(oldPods, uids) &&
+			len(images) == len(uids) &&
+			runtimeImagesEqual(images, image)
+	}); err != nil {
+		return nil, err
+	}
+	return r.pluginQuery(ctx, probe,
+		"SELECT count(*) AS n, sum(id) AS id_sum FROM lake.from_parquet", nil)
+}
+
+func (r *runner) endpointRuntimeImages(ctx context.Context, endpoint string) ([]string, error) {
+	obj, err := r.dynamic.Resource(endpointGVR).Namespace(r.cfg.Namespace).Get(
+		ctx, endpoint, metav1.GetOptions{},
+	)
+	if err != nil {
+		return nil, err
+	}
+	pods, err := r.kube.CoreV1().Pods(r.cfg.Namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: "duckdb.openeverest.io/endpoint=" + endpointWorkloadName(obj, endpoint),
+	})
+	if err != nil {
+		return nil, err
+	}
+	images := make([]string, 0, len(pods.Items))
+	for i := range pods.Items {
+		for j := range pods.Items[i].Spec.Containers {
+			if pods.Items[i].Spec.Containers[j].Name == "runtime" {
+				images = append(images, pods.Items[i].Spec.Containers[j].Image)
+				break
+			}
+		}
+	}
+	return images, nil
+}
+
+func runtimeImagesEqual(images []string, want string) bool {
+	if len(images) == 0 {
+		return false
+	}
+	for _, image := range images {
+		if image != want {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *runner) journeyScaleToZeroActivation(ctx context.Context) error {
