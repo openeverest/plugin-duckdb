@@ -36,6 +36,7 @@ Secrets.
 | `PATCH /api/jobs/{namespace}/{job}` | Pause or resume a scheduled job; `readWrite` |
 | `DELETE /api/jobs/{namespace}/{job}` | Delete a job, keeping imported data; `readWrite` |
 | `POST /api/query` | Submit a bounded endpoint query |
+| `POST /api/endpoints/{namespace}/{endpoint}/upload?table=&format=` | Create a table from a file up to 100 MiB; `readWrite` |
 | `POST /api/ducklake/explorer` | Submit one reviewed, bounded DuckLake metadata query |
 | `GET /api/queries/{namespace}/{endpoint}/{id}` | Read query status/result |
 | `DELETE /api/queries/{namespace}/{endpoint}/{id}` | Cancel an active query |

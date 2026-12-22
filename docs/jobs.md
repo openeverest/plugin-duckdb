@@ -23,6 +23,13 @@ filters the sample and generates a quoted table query in the SQL editor. None of
 these browser interactions runs a hidden or additional query. The connector
 shape and source credentials remain out of the job summary returned to the UI.
 
+## Upload a file
+
+**Upload file** in the Explorer creates a new lakehouse table from a CSV, JSON,
+or Parquet file of up to 100 MiB. The file goes to a write endpoint, is loaded,
+and is deleted. Uploads need `readWrite` access and do not create a job; use a
+connector job for larger files or repeated loads.
+
 ## PostgreSQL connector example
 
 ```yaml
