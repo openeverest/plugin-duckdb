@@ -259,6 +259,11 @@ export async function uploadTable(
   });
 }
 
+export async function fetchClientURL(): Promise<string> {
+  const data = (await apiFetch("/v1/info")) as { clientURL?: string };
+  return data.clientURL ?? "";
+}
+
 export function instanceKey(instance: DuckLakeInstance): string {
   return `${instance.k8sCluster}/${instance.namespace}/${instance.name}`;
 }

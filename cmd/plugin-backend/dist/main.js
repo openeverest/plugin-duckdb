@@ -16804,25 +16804,28 @@ async function J0(e, t, n, r) {
 		body: r
 	});
 }
-function Y0(e) {
-	return `${e.k8sCluster}/${e.namespace}/${e.name}`;
+async function Y0() {
+	return (await U0("/v1/info")).clientURL ?? "";
 }
 function X0(e) {
+	return `${e.k8sCluster}/${e.namespace}/${e.name}`;
+}
+function Z0(e) {
 	return `${e.namespace}/${e.name}`;
 }
-async function Z0() {
+async function Q0() {
 	return (await U0("/instances")).instances ?? [];
 }
-async function Q0() {
+async function $0() {
 	return await U0("/setup/discovery");
 }
-async function $0(e) {
+async function ev(e) {
 	return (await U0(`/sources/postgres?${new URLSearchParams({ namespace: e })}`)).instances ?? [];
 }
-async function ev(e, t) {
+async function tv(e, t) {
 	return await U0(`/sources/postgres/${encodeURIComponent(e)}/${encodeURIComponent(t)}/tables`);
 }
-async function tv(e, t, n, r) {
+async function nv(e, t, n, r) {
 	return (await U0("/setup", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -16834,28 +16837,28 @@ async function tv(e, t, n, r) {
 		})
 	})).instance;
 }
-async function nv() {
+async function rv() {
 	return (await U0("/endpoints")).endpoints ?? [];
 }
-async function rv(e) {
+async function iv(e) {
 	return (await U0(`/jobs?${new URLSearchParams({
 		namespace: e.namespace,
 		endpoint: e.name
 	})}`)).jobs ?? [];
 }
-async function iv(e, t) {
-	return sv(e, "ReadOnly", void 0, t);
+async function av(e, t) {
+	return cv(e, "ReadOnly", void 0, t);
 }
-async function av(e) {
-	return sv(e, "ReadWrite", `${e.name.slice(0, 49)}-duckdb-writer`);
+async function ov(e) {
+	return cv(e, "ReadWrite", `${e.name.slice(0, 49)}-duckdb-writer`);
 }
-async function ov(e, t = 12e4) {
-	let n = X0(e), r = Date.now() + t, i = e;
-	for (; i.readyReplicas === 0 && i.activation === void 0 && Date.now() < r;) await new Promise((e) => window.setTimeout(e, 2e3)), i = (await nv()).find((e) => X0(e) === n) ?? i;
+async function sv(e, t = 12e4) {
+	let n = Z0(e), r = Date.now() + t, i = e;
+	for (; i.readyReplicas === 0 && i.activation === void 0 && Date.now() < r;) await new Promise((e) => window.setTimeout(e, 2e3)), i = (await rv()).find((e) => Z0(e) === n) ?? i;
 	if (i.readyReplicas === 0 && (i.activation === void 0 || i.activation.state === "Unavailable")) throw Error(`Endpoint ${e.name} did not become ready in time.`);
 	return i;
 }
-async function sv(e, t, n, r) {
+async function cv(e, t, n, r) {
 	return await U0("/endpoints", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -16869,14 +16872,14 @@ async function sv(e, t, n, r) {
 		})
 	});
 }
-async function cv(e) {
+async function lv(e) {
 	return await U0("/jobs", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify(e)
 	});
 }
-async function lv(e, t, n = [], r = crypto.randomUUID()) {
+async function uv(e, t, n = [], r = crypto.randomUUID()) {
 	let i = await U0("/query", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -16893,10 +16896,10 @@ async function lv(e, t, n = [], r = crypto.randomUUID()) {
 		id: i.queryId || r
 	};
 }
-async function uv(e, t) {
+async function dv(e, t) {
 	await U0(`/queries/${encodeURIComponent(e.namespace)}/${encodeURIComponent(e.name)}/${encodeURIComponent(t)}`, { method: "DELETE" });
 }
-async function dv(e, t, n = crypto.randomUUID()) {
+async function fv(e, t, n = crypto.randomUUID()) {
 	let r = await U0("/ducklake/explorer", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -16912,21 +16915,21 @@ async function dv(e, t, n = crypto.randomUUID()) {
 		id: r.queryId || n
 	};
 }
-function fv(e) {
+function pv(e) {
 	return `"${e.replaceAll("\"", "\"\"")}"`;
 }
-function pv(e) {
+function mv(e) {
 	return typeof e == "number" && Number.isFinite(e) ? String(e) : typeof e == "boolean" ? e ? "TRUE" : "FALSE" : `'${(typeof e == "object" ? JSON.stringify(e) : String(e)).replaceAll("'", "''")}'`;
 }
-function mv(e, t, n, r = 100) {
+function hv(e, t, n, r = 100) {
 	return `SELECT * FROM ${[
 		e.catalog,
 		e.schema,
 		e.name
-	].map(fv).join(".")} WHERE ${n == null ? `${fv(t)} IS NULL` : `${fv(t)} = ${pv(n)}`} LIMIT ${r}`;
+	].map(pv).join(".")} WHERE ${n == null ? `${pv(t)} IS NULL` : `${pv(t)} = ${mv(n)}`} LIMIT ${r}`;
 }
-async function hv(e) {
-	let { query: t } = await lv(e, "SELECT table_catalog, table_schema, table_name, table_type\n     FROM information_schema.tables\n     WHERE table_schema NOT IN ('information_schema', 'pg_catalog')\n     ORDER BY table_catalog, table_schema, table_name");
+async function gv(e) {
+	let { query: t } = await uv(e, "SELECT table_catalog, table_schema, table_name, table_type\n     FROM information_schema.tables\n     WHERE table_schema NOT IN ('information_schema', 'pg_catalog')\n     ORDER BY table_catalog, table_schema, table_name");
 	return t.rows.map((e) => ({
 		catalog: String(e.table_catalog ?? ""),
 		schema: String(e.table_schema ?? ""),
@@ -16934,8 +16937,8 @@ async function hv(e) {
 		type: String(e.table_type ?? "")
 	}));
 }
-async function gv(e, t) {
-	let { query: n } = await lv(e, "SELECT ordinal_position, column_name, data_type, is_nullable\n     FROM information_schema.columns\n     WHERE table_catalog = $1 AND table_schema = $2 AND table_name = $3\n     ORDER BY ordinal_position", [
+async function _v(e, t) {
+	let { query: n } = await uv(e, "SELECT ordinal_position, column_name, data_type, is_nullable\n     FROM information_schema.columns\n     WHERE table_catalog = $1 AND table_schema = $2 AND table_name = $3\n     ORDER BY ordinal_position", [
 		t.catalog,
 		t.schema,
 		t.name
@@ -16947,23 +16950,81 @@ async function gv(e, t) {
 		nullable: String(e.is_nullable ?? "").toUpperCase() === "YES"
 	}));
 }
-async function _v(e, t, n = 100) {
-	let r = `SELECT * FROM ${fv(t.catalog)}.${fv(t.schema)}.${fv(t.name)} LIMIT ${n}`;
+async function vv(e, t, n = 100) {
+	let r = `SELECT * FROM ${pv(t.catalog)}.${pv(t.schema)}.${pv(t.name)} LIMIT ${n}`;
 	return {
-		query: (await lv(e, r)).query,
+		query: (await uv(e, r)).query,
 		sql: r
 	};
 }
+// src/connect.tsx
+function yv(e, t, n) {
+	return `export KEY='oe_duckdb_...'   # your access key
+TOKEN=$(curl -fsS ${e}/sessions -H "Authorization: Bearer $KEY" \\
+  -H 'Content-Type: application/json' \\
+  -d '{"namespace":"${t}","endpoint":"${n}"}' | jq -r .accessToken)
+curl -fsS ${e}/endpoints/${t}/${n}/queries \\
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \\
+  -d '{"sql":"SELECT 42 AS answer"}'`;
+}
+function bv({ endpoint: e }) {
+	let [t, n] = d(!1), [r, i] = d(), a = r ? yv(r, e.namespace, e.name) : "";
+	return /* @__PURE__ */ m(f, { children: [/* @__PURE__ */ p(gp, {
+		size: "small",
+		onClick: () => {
+			n(!0), Y0().then(i).catch(() => i(""));
+		},
+		children: "Connect"
+	}), /* @__PURE__ */ m(hm, {
+		open: t,
+		onClose: () => n(!1),
+		fullWidth: !0,
+		maxWidth: "sm",
+		children: [
+			/* @__PURE__ */ m(Om, { children: ["Connect to ", e.name] }),
+			/* @__PURE__ */ m(Tm, { children: [r === "" && /* @__PURE__ */ m(ml, {
+				severity: "info",
+				children: [
+					"External access is off. Ask your administrator to enable the client API ingress (",
+					/* @__PURE__ */ p("code", { children: "openeverest.externalClient.ingress" }),
+					")."
+				]
+			}), r && /* @__PURE__ */ m(Z_, {
+				spacing: 2,
+				children: [/* @__PURE__ */ p($, {
+					variant: "body2",
+					children: "Query this endpoint over HTTPS. Your access key is issued with your access to the lakehouse; see the lakehouse's Access tab."
+				}), /* @__PURE__ */ p(ip, {
+					component: "pre",
+					sx: {
+						m: 0,
+						p: 1.5,
+						overflow: "auto",
+						bgcolor: "action.hover"
+					},
+					children: a
+				})]
+			})] }),
+			/* @__PURE__ */ m(ym, { children: [r && /* @__PURE__ */ p(gp, {
+				onClick: () => void navigator.clipboard.writeText(a),
+				children: "Copy"
+			}), /* @__PURE__ */ p(gp, {
+				onClick: () => n(!1),
+				children: "Close"
+			})] })
+		]
+	})] });
+}
 // node_modules/@mui/icons-material/esm/ExpandMore.js
-var vv = wo(/*#__PURE__*/ p("path", { d: "M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z" }), "ExpandMore");
+var xv = wo(/*#__PURE__*/ p("path", { d: "M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z" }), "ExpandMore");
 // src/endpoint-state.ts
-function yv(e) {
+function Sv(e) {
 	return e.activation?.state ? e.activation.state === "Unavailable" ? "Unavailable" : e.activation.state === "Sleeping" ? "Sleeping" : e.activation.state === "Starting" ? "Starting" : "Ready" : e.readyReplicas > 0 ? "Ready" : "Starting";
 }
-function bv(e) {
-	return yv(e) !== "Unavailable" && (e.activation !== void 0 || e.readyReplicas > 0);
+function Cv(e) {
+	return Sv(e) !== "Unavailable" && (e.activation !== void 0 || e.readyReplicas > 0);
 }
-function xv({ maxReplicas: e, idleMinutes: t, startupMinutes: n, targetConcurrency: r }) {
+function wv({ maxReplicas: e, idleMinutes: t, startupMinutes: n, targetConcurrency: r }) {
 	return {
 		minReplicas: 1,
 		maxReplicas: e,
@@ -16976,9 +17037,9 @@ function xv({ maxReplicas: e, idleMinutes: t, startupMinutes: n, targetConcurren
 	};
 }
 // src/endpoint-dialog.tsx
-function Sv({ open: e, creating: t, onClose: n, onCreate: r }) {
+function Tv({ open: e, creating: t, onClose: n, onCreate: r }) {
 	let [i, a] = d(!1), [o, s] = d(10), [c, l] = d(5), [u, h] = d(2), [g, _] = d(4), v = async () => {
-		await r(i ? { ...xv({
+		await r(i ? { ...wv({
 			maxReplicas: o,
 			idleMinutes: c,
 			startupMinutes: u,
@@ -17020,7 +17081,7 @@ function Sv({ open: e, creating: t, onClose: n, onCreate: r }) {
 						elevation: 0,
 						variant: "outlined",
 						children: [/* @__PURE__ */ p(Nc, {
-							expandIcon: /* @__PURE__ */ p(vv, {}),
+							expandIcon: /* @__PURE__ */ p(xv, {}),
 							children: /* @__PURE__ */ p($, { children: "Advanced" })
 						}), /* @__PURE__ */ p(sc, { children: /* @__PURE__ */ m(Z_, {
 							spacing: 2,
@@ -17089,7 +17150,7 @@ function Sv({ open: e, creating: t, onClose: n, onCreate: r }) {
 	});
 }
 // src/manage.tsx
-function Cv(e, t) {
+function Ev(e, t) {
 	let [n, r] = d(!1);
 	return [n, async (n) => {
 		r(!0);
@@ -17102,8 +17163,8 @@ function Cv(e, t) {
 		}
 	}];
 }
-function wv({ endpoint: e, onChanged: t, onError: n }) {
-	let [r, i] = Cv(t, n);
+function Dv({ endpoint: e, onChanged: t, onError: n }) {
+	let [r, i] = Ev(t, n);
 	return /* @__PURE__ */ m(Z_, {
 		spacing: 1,
 		children: [/* @__PURE__ */ m(E0, {
@@ -17139,8 +17200,8 @@ function wv({ endpoint: e, onChanged: t, onError: n }) {
 		})]
 	});
 }
-function Tv({ job: e, onChanged: t, onError: n }) {
-	let [r, i] = Cv(t, n), a = e.phase === "Suspended";
+function Ov({ job: e, onChanged: t, onError: n }) {
+	let [r, i] = Ev(t, n), a = e.phase === "Suspended";
 	return /* @__PURE__ */ m(Z_, {
 		direction: "row",
 		justifyContent: "flex-end",
@@ -17161,13 +17222,13 @@ function Tv({ job: e, onChanged: t, onError: n }) {
 	});
 }
 // node_modules/@mui/icons-material/esm/Close.js
-var Ev = wo(/*#__PURE__*/ p("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" }), "Close");
+var kv = wo(/*#__PURE__*/ p("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" }), "Close");
 // src/postgres-picker.tsx
-function Dv({ namespace: e, values: t, setValue: n }) {
+function Av({ namespace: e, values: t, setValue: n }) {
 	let [r, i] = d([]), [a, o] = d([]), [s, l] = d(!1), [u, h] = d(""), g = t.sourceInstance ?? "";
 	c(() => {
 		let t = !0;
-		return $0(e).then((e) => t && i(e)).catch(() => t && i([])), () => {
+		return ev(e).then((e) => t && i(e)).catch(() => t && i([])), () => {
 			t = !1;
 		};
 	}, [e]);
@@ -17177,7 +17238,7 @@ function Dv({ namespace: e, values: t, setValue: n }) {
 	return c(() => {
 		if (o([]), h(""), !g) return;
 		let t = !0;
-		return l(!0), ev(e, g).then((e) => {
+		return l(!0), tv(e, g).then((e) => {
 			t && (o(e.tables), n("secretName", e.secretName), n("connectionKey", e.connectionKey));
 		}).catch((e) => {
 			t && h(e instanceof Error ? e.message : String(e));
@@ -17222,7 +17283,7 @@ function Dv({ namespace: e, values: t, setValue: n }) {
 	] });
 }
 // src/import-drawer.tsx
-var Ov = /^[A-Za-z_][A-Za-z0-9_]*$/, kv = [
+var jv = /^[A-Za-z_][A-Za-z0-9_]*$/, Mv = [
 	{
 		id: "Postgres",
 		label: "PostgreSQL",
@@ -17246,7 +17307,7 @@ var Ov = /^[A-Za-z_][A-Za-z0-9_]*$/, kv = [
 		fields: ({ values: e, setValue: t, namespace: n }) => /* @__PURE__ */ m(Z_, {
 			spacing: 2,
 			children: [
-				n && /* @__PURE__ */ p(Dv, {
+				n && /* @__PURE__ */ p(Av, {
 					namespace: n,
 					values: e,
 					setValue: t
@@ -17444,17 +17505,17 @@ var Ov = /^[A-Za-z_][A-Za-z0-9_]*$/, kv = [
 		validate: (e) => {
 			if (!e.secretName?.trim()) return "Connection Secret is required.";
 			if (!e.connectionKey?.trim()) return "Secret key is required.";
-			if (!Ov.test(e.sourceSchema ?? "")) return "Source schema is invalid.";
-			if (!Ov.test(e.sourceTable ?? "")) return "Source table is invalid.";
+			if (!jv.test(e.sourceSchema ?? "")) return "Source schema is invalid.";
+			if (!jv.test(e.sourceTable ?? "")) return "Source table is invalid.";
 			if (e.importMode === "incremental" || e.importMode === "merge") {
-				if (!Ov.test(e.watermarkColumn ?? "")) return "Watermark column is invalid.";
-				if (!Ov.test(e.tieBreakerColumn ?? "")) return "Tie-breaker column is invalid.";
+				if (!jv.test(e.watermarkColumn ?? "")) return "Watermark column is invalid.";
+				if (!jv.test(e.tieBreakerColumn ?? "")) return "Tie-breaker column is invalid.";
 				if (!e.checkpointKey?.trim()) return "Checkpoint key is required.";
 				if (!e.initialValue?.trim()) return "Initial watermark is required.";
 				if (!e.initialTieBreakerValue?.trim()) return "Initial tie-breaker is required.";
 				if (e.importMode === "merge") {
 					let t = (e.mergeColumns ?? "").split(",").map((e) => e.trim()).filter(Boolean);
-					if (!t.length || t.length > 16 || t.some((e) => !Ov.test(e))) return "Primary key columns are invalid.";
+					if (!t.length || t.length > 16 || t.some((e) => !jv.test(e))) return "Primary key columns are invalid.";
 					if (new Set(t).size !== t.length) return "Primary key columns must be unique.";
 				}
 				let t = Number(e.maxRows);
@@ -17711,7 +17772,7 @@ var Ov = /^[A-Za-z_][A-Za-z0-9_]*$/, kv = [
 		}
 	}))
 ];
-function Av({ job: e }) {
+function Nv({ job: e }) {
 	let t = e.phase ?? "Pending";
 	return /* @__PURE__ */ m(Z_, {
 		spacing: 2,
@@ -17785,7 +17846,7 @@ function Av({ job: e }) {
 		]
 	});
 }
-function jv({ open: e, instance: t, writerEndpoint: n, activeJob: r, canImport: i, sourceAdapters: a = kv, onClose: o, onCreate: s }) {
+function Pv({ open: e, instance: t, writerEndpoint: n, activeJob: r, canImport: i, sourceAdapters: a = Mv, onClose: o, onCreate: s }) {
 	let [f, h] = d(a[0].id), g = l(() => a.find((e) => e.id === f) ?? a[0], [a, f]), [_, v] = d({ ...g.defaults }), [y, b] = d({
 		schema: "lake",
 		table: "",
@@ -17815,7 +17876,7 @@ function jv({ open: e, instance: t, writerEndpoint: n, activeJob: r, canImport: 
 		...n,
 		[e]: t
 	})), N = async () => {
-		let e = g.validate(_) ?? (Ov.test(y.schema) ? Ov.test(y.table) ? void 0 : "Destination table is invalid." : "Destination schema is invalid.");
+		let e = g.validate(_) ?? (jv.test(y.schema) ? jv.test(y.table) ? void 0 : "Destination table is invalid." : "Destination schema is invalid.");
 		if (e) w(e);
 		else {
 			E(!0), w("");
@@ -17855,11 +17916,11 @@ function jv({ open: e, instance: t, writerEndpoint: n, activeJob: r, canImport: 
 					"aria-label": "Close import drawer",
 					onClick: o,
 					disabled: T,
-					children: /* @__PURE__ */ p(Ev, {})
+					children: /* @__PURE__ */ p(kv, {})
 				})]
 			}),
 			/* @__PURE__ */ p(Pm, { sx: { my: 2 } }),
-			k ? /* @__PURE__ */ p(Av, { job: k }) : /* @__PURE__ */ m(Z_, {
+			k ? /* @__PURE__ */ p(Nv, { job: k }) : /* @__PURE__ */ m(Z_, {
 				spacing: 3,
 				children: [
 					!i && /* @__PURE__ */ p(ml, {
@@ -17998,45 +18059,45 @@ function jv({ open: e, instance: t, writerEndpoint: n, activeJob: r, canImport: 
 	});
 }
 // node_modules/@mui/icons-material/esm/BarChart.js
-var Mv = wo(/*#__PURE__*/ p("path", { d: "M4 9h4v11H4zm12 4h4v7h-4zm-6-9h4v16h-4z" }), "BarChart"), Nv = wo(/*#__PURE__*/ p("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" }), "Clear"), Pv = wo(/*#__PURE__*/ p("path", { d: "M5 20h14v-2H5zM19 9h-4V3H9v6H5l7 7z" }), "Download"), Fv = wo(/*#__PURE__*/ p("path", { d: "M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14" }), "Search"), Iv = wo(/*#__PURE__*/ p("path", { d: "m3.5 18.49 6-6.01 4 4L22 6.92l-1.41-1.41-7.09 7.97-4-4L2 16.99z" }), "ShowChart"), Lv = wo(/*#__PURE__*/ p("path", { d: "M21 8H3V4h18zm0 2H3v4h18zm0 6H3v4h18z" }), "TableRows");
+var Fv = wo(/*#__PURE__*/ p("path", { d: "M4 9h4v11H4zm12 4h4v7h-4zm-6-9h4v16h-4z" }), "BarChart"), Iv = wo(/*#__PURE__*/ p("path", { d: "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" }), "Clear"), Lv = wo(/*#__PURE__*/ p("path", { d: "M5 20h14v-2H5zM19 9h-4V3H9v6H5l7 7z" }), "Download"), Rv = wo(/*#__PURE__*/ p("path", { d: "M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14" }), "Search"), zv = wo(/*#__PURE__*/ p("path", { d: "m3.5 18.49 6-6.01 4 4L22 6.92l-1.41-1.41-7.09 7.97-4-4L2 16.99z" }), "ShowChart"), Bv = wo(/*#__PURE__*/ p("path", { d: "M21 8H3V4h18zm0 2H3v4h18zm0 6H3v4h18z" }), "TableRows");
 // src/result-utils.ts
-function Rv(e) {
+function Vv(e) {
 	if (typeof e != "object" || !e) return !1;
 	let t = e;
 	return t.$duckdbType === "number" && typeof t.value == "string" && /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(t.value);
 }
-function zv(e) {
+function Hv(e) {
 	if (typeof e == "number") return Number.isFinite(e) ? e : void 0;
-	if (!Rv(e)) return;
+	if (!Vv(e)) return;
 	let t = Number(e.value);
 	return Number.isFinite(t) && Math.abs(t) <= 2 ** 53 - 1 ? t : void 0;
 }
-function Bv(e) {
+function Uv(e) {
 	return `"${e.replaceAll("\"", "\"\"")}"`;
 }
-function Vv(e) {
-	return Rv(e) ? Bv(e.value) : Bv(e === void 0 ? "null" : JSON.stringify(e));
-}
-function Hv(e) {
-	return [e.columns.map(Bv).join(","), ...e.rows.map((t) => e.columns.map((e) => Vv(t[e])).join(","))].join("\r\n");
-}
-function Uv(e, t = 0) {
-	let n = "  ".repeat(t), r = "  ".repeat(t + 1);
-	if (Rv(e)) return e.value;
-	if (typeof e != "object" || !e) return JSON.stringify(e);
-	if (Array.isArray(e)) return e.length === 0 ? "[]" : `[\n${e.map((e) => `${r}${Uv(e, t + 1)}`).join(",\n")}\n${n}]`;
-	let i = Object.entries(e).filter(([, e]) => e !== void 0);
-	return i.length === 0 ? "{}" : `{\n${i.map(([e, n]) => `${r}${JSON.stringify(e)}: ${Uv(n, t + 1)}`).join(",\n")}\n${n}}`;
-}
 function Wv(e) {
-	return Uv({
+	return Vv(e) ? Uv(e.value) : Uv(e === void 0 ? "null" : JSON.stringify(e));
+}
+function Gv(e) {
+	return [e.columns.map(Uv).join(","), ...e.rows.map((t) => e.columns.map((e) => Wv(t[e])).join(","))].join("\r\n");
+}
+function Kv(e, t = 0) {
+	let n = "  ".repeat(t), r = "  ".repeat(t + 1);
+	if (Vv(e)) return e.value;
+	if (typeof e != "object" || !e) return JSON.stringify(e);
+	if (Array.isArray(e)) return e.length === 0 ? "[]" : `[\n${e.map((e) => `${r}${Kv(e, t + 1)}`).join(",\n")}\n${n}]`;
+	let i = Object.entries(e).filter(([, e]) => e !== void 0);
+	return i.length === 0 ? "{}" : `{\n${i.map(([e, n]) => `${r}${JSON.stringify(e)}: ${Kv(n, t + 1)}`).join(",\n")}\n${n}}`;
+}
+function qv(e) {
+	return Kv({
 		columns: e.columns,
 		rows: e.rows,
 		rowCount: e.rowCount,
 		truncated: e.truncated
 	});
 }
-function Gv(e) {
+function Jv(e) {
 	let t = "", n = 0;
 	for (; n < e.length;) {
 		if (e.startsWith("--", n)) {
@@ -18075,36 +18136,36 @@ function Gv(e) {
 	}
 	return t.replace(/\s+$/g, "");
 }
-function Kv(e) {
-	return new TextEncoder().encode(Uv(e.rows)).length;
+function Yv(e) {
+	return new TextEncoder().encode(Kv(e.rows)).length;
 }
-function qv(e) {
+function Xv(e) {
 	let t = e.target?.capabilities ?? e.capabilities ?? [];
 	return e.adapter === "ducklake" && e.target?.type === "ducklake" && t.includes("read");
 }
-function Jv(e) {
+function Zv(e) {
 	return e === "snapshots" ? "SELECT snapshot_id, schema_version, changes\nFROM ducklake_snapshots('lake')\nORDER BY snapshot_id DESC\nLIMIT 100" : "SELECT table_name, file_count, file_size_bytes\nFROM ducklake_table_info('lake')\nORDER BY table_name\nLIMIT 100";
 }
 // src/result-explorer.tsx
-function Yv(e) {
-	return e == null ? "NULL" : Rv(e) ? e.value : typeof e == "object" ? JSON.stringify(e) : String(e);
+function Qv(e) {
+	return e == null ? "NULL" : Vv(e) ? e.value : typeof e == "object" ? JSON.stringify(e) : String(e);
 }
-function Xv(e, t) {
-	return e == null ? t == null : t == null ? !1 : typeof e == "object" || typeof t == "object" ? Rv(e) && Rv(t) ? e.value === t.value : JSON.stringify(e) === JSON.stringify(t) : e === t;
+function $v(e, t) {
+	return e == null ? t == null : t == null ? !1 : typeof e == "object" || typeof t == "object" ? Vv(e) && Vv(t) ? e.value === t.value : JSON.stringify(e) === JSON.stringify(t) : e === t;
 }
-function Zv(e, t) {
-	return e == null ? 1 : t == null ? -1 : typeof e == "number" && typeof t == "number" ? e - t : Yv(e).localeCompare(Yv(t), void 0, {
+function ey(e, t) {
+	return e == null ? 1 : t == null ? -1 : typeof e == "number" && typeof t == "number" ? e - t : Qv(e).localeCompare(Qv(t), void 0, {
 		numeric: !0,
 		sensitivity: "base"
 	});
 }
-function Qv({ result: e, sampleFilter: t, clearSampleFilter: n }) {
+function ty({ result: e, sampleFilter: t, clearSampleFilter: n }) {
 	let [r, i] = d(""), [a, o] = d(), s = l(() => {
 		let n = e.rows;
-		t && (n = n.filter((e) => Xv(e[t.column], t.value)));
+		t && (n = n.filter((e) => $v(e[t.column], t.value)));
 		let i = r.trim().toLocaleLowerCase();
-		return i && (n = n.filter((t) => e.columns.some((e) => Yv(t[e]).toLocaleLowerCase().includes(i)))), a && (n = [...n].sort((e, t) => {
-			let n = Zv(e[a.column], t[a.column]);
+		return i && (n = n.filter((t) => e.columns.some((e) => Qv(t[e]).toLocaleLowerCase().includes(i)))), a && (n = [...n].sort((e, t) => {
+			let n = ey(e[a.column], t[a.column]);
 			return a.direction === "asc" ? n : -n;
 		})), n;
 	}, [
@@ -18133,7 +18194,7 @@ function Qv({ result: e, sampleFilter: t, clearSampleFilter: n }) {
 				InputProps: {
 					startAdornment: /* @__PURE__ */ p(Ih, {
 						position: "start",
-						children: /* @__PURE__ */ p(Fv, { fontSize: "small" })
+						children: /* @__PURE__ */ p(Rv, { fontSize: "small" })
 					}),
 					endAdornment: r ? /* @__PURE__ */ p(Ih, {
 						position: "end",
@@ -18141,7 +18202,7 @@ function Qv({ result: e, sampleFilter: t, clearSampleFilter: n }) {
 							size: "small",
 							"aria-label": "Clear row search",
 							onClick: () => i(""),
-							children: /* @__PURE__ */ p(Nv, { fontSize: "small" })
+							children: /* @__PURE__ */ p(Iv, { fontSize: "small" })
 						})
 					}) : void 0
 				}
@@ -18173,7 +18234,7 @@ function Qv({ result: e, sampleFilter: t, clearSampleFilter: n }) {
 							whiteSpace: "pre-wrap",
 							wordBreak: "break-word"
 						},
-						children: Yv(t[e])
+						children: Qv(t[e])
 					})
 				}, e)) }, n)), s.length === 0 && /* @__PURE__ */ p(K1, { children: /* @__PURE__ */ p(O1, {
 					colSpan: Math.max(e.columns.length, 1),
@@ -18203,10 +18264,10 @@ function Qv({ result: e, sampleFilter: t, clearSampleFilter: n }) {
 		})
 	] });
 }
-function $v(e, t) {
+function ny(e, t) {
 	return e.columns.map((n) => {
-		let r = e.rows.map((e) => e[n]), i = r.filter((e) => e != null), a = i.map(Yv), o = i.flatMap((e) => {
-			let t = zv(e);
+		let r = e.rows.map((e) => e[n]), i = r.filter((e) => e != null), a = i.map(Qv), o = i.flatMap((e) => {
+			let t = Hv(e);
 			return t === void 0 ? [] : [t];
 		}), s = o.reduce((e, t) => ({
 			min: e ? Math.min(e.min, t) : t,
@@ -18228,10 +18289,10 @@ function $v(e, t) {
 		};
 	});
 }
-function ey(e) {
+function ry(e) {
 	let t = /* @__PURE__ */ new Map();
 	for (let n of e.values) {
-		let e = Yv(n), r = t.get(e);
+		let e = Qv(n), r = t.get(e);
 		t.set(e, {
 			count: (r?.count ?? 0) + 1,
 			value: n
@@ -18243,7 +18304,7 @@ function ey(e) {
 		filterable: !0
 	}));
 }
-function ty(e) {
+function iy(e) {
 	if (e.numericValues.length === 0 || e.numericValues.length < 2 || new Set(e.numericValues).size <= 8) return;
 	let t = e.numericValues.reduce((e, t) => Math.min(e, t)), n = e.numericValues.reduce((e, t) => Math.max(e, t));
 	if (t === n) return;
@@ -18258,8 +18319,8 @@ function ty(e) {
 	}
 	return a;
 }
-function ny({ profile: e, onSampleFilter: t }) {
-	let n = ty(e), r = n ?? ey(e), i = Math.max(...r.map((e) => e.count), 1);
+function ay({ profile: e, onSampleFilter: t }) {
+	let n = iy(e), r = n ?? ry(e), i = Math.max(...r.map((e) => e.count), 1);
 	return /* @__PURE__ */ m(Z_, {
 		spacing: 1.25,
 		children: [/* @__PURE__ */ m(Z_, {
@@ -18308,28 +18369,28 @@ function ny({ profile: e, onSampleFilter: t }) {
 		}) }, n.label))]
 	});
 }
-function ry(e, t) {
-	let n = t === "csv" ? Hv(e) : Wv(e), r = new Blob([n], { type: t === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8" }), i = URL.createObjectURL(r), a = document.createElement("a"), o = e.queryId.replace(/[^A-Za-z0-9_-]/g, "-") || "duckdb-result";
+function oy(e, t) {
+	let n = t === "csv" ? Gv(e) : qv(e), r = new Blob([n], { type: t === "csv" ? "text/csv;charset=utf-8" : "application/json;charset=utf-8" }), i = URL.createObjectURL(r), a = document.createElement("a"), o = e.queryId.replace(/[^A-Za-z0-9_-]/g, "-") || "duckdb-result";
 	a.href = i, a.download = `${o}.${t}`, document.body.append(a), a.click(), a.remove(), URL.revokeObjectURL(i);
 }
-function iy({ result: e }) {
+function sy({ result: e }) {
 	return /* @__PURE__ */ m(Z_, {
 		direction: "row",
 		spacing: 1,
 		children: [/* @__PURE__ */ p(gp, {
 			size: "small",
-			startIcon: /* @__PURE__ */ p(Pv, {}),
-			onClick: () => ry(e, "csv"),
+			startIcon: /* @__PURE__ */ p(Lv, {}),
+			onClick: () => oy(e, "csv"),
 			children: "CSV"
 		}), /* @__PURE__ */ p(gp, {
 			size: "small",
-			startIcon: /* @__PURE__ */ p(Pv, {}),
-			onClick: () => ry(e, "json"),
+			startIcon: /* @__PURE__ */ p(Lv, {}),
+			onClick: () => oy(e, "json"),
 			children: "JSON"
 		})]
 	});
 }
-function ay({ title: e, points: t, bars: n }) {
+function cy({ title: e, points: t, bars: n }) {
 	if (n) {
 		let t = Math.max(...n.map((e) => e.value), 1), r = 576 / Math.max(n.length, 1);
 		return /* @__PURE__ */ m(f, { children: [/* @__PURE__ */ m("svg", {
@@ -18436,8 +18497,8 @@ function ay({ title: e, points: t, bars: n }) {
 		]
 	})] });
 }
-function oy({ result: e, columns: t }) {
-	let n = l(() => $v(e, t), [e, t]), r = n.filter((e) => e.numericValues.length > 0), [i, a] = d(r.length >= 2 ? "line" : "bar"), [o, s] = d(r[0]?.name ?? n[0]?.name ?? ""), [u, f] = d(r[1]?.name ?? r[0]?.name ?? ""), h = n.find((e) => e.name === o), g = [
+function ly({ result: e, columns: t }) {
+	let n = l(() => ny(e, t), [e, t]), r = n.filter((e) => e.numericValues.length > 0), [i, a] = d(r.length >= 2 ? "line" : "bar"), [o, s] = d(r[0]?.name ?? n[0]?.name ?? ""), [u, f] = d(r[1]?.name ?? r[0]?.name ?? ""), h = n.find((e) => e.name === o), g = [
 		"bar",
 		...h?.numericValues.length ? ["histogram"] : [],
 		...r.length >= 2 ? ["line", "scatter"] : []
@@ -18454,8 +18515,8 @@ function oy({ result: e, columns: t }) {
 	}, [g, i]);
 	let _;
 	if (i === "bar" || i === "histogram") {
-		let e = (i === "histogram" && h ? ty(h) : void 0) ?? (h ? ey(h) : []);
-		_ = /* @__PURE__ */ p(ay, {
+		let e = (i === "histogram" && h ? iy(h) : void 0) ?? (h ? ry(h) : []);
+		_ = /* @__PURE__ */ p(cy, {
 			title: `${i === "histogram" ? "Histogram" : "Bar"} of ${o}`,
 			bars: e.slice(0, 10).map((e) => ({
 				label: e.label,
@@ -18464,14 +18525,14 @@ function oy({ result: e, columns: t }) {
 		});
 	} else {
 		let t = e.rows.flatMap((e, t) => {
-			let n = zv(e[o]), r = zv(e[u]);
+			let n = Hv(e[o]), r = Hv(e[u]);
 			return n !== void 0 && r !== void 0 ? [{
 				label: `Row ${t + 1}`,
 				x: n,
 				y: r
 			}] : [];
 		});
-		_ = /* @__PURE__ */ p(ay, {
+		_ = /* @__PURE__ */ p(cy, {
 			title: `${i === "line" ? "Line" : "Scatter"} chart: ${o} by ${u}`,
 			points: t
 		});
@@ -18546,8 +18607,8 @@ function oy({ result: e, columns: t }) {
 		]
 	});
 }
-function sy({ result: e, columns: t, sampleFilter: n, onSampleFilter: r, clearSampleFilter: i, canGenerateFilter: a }) {
-	let o = l(() => $v(e, t), [e, t]), [s, u] = d(o[0]?.name);
+function uy({ result: e, columns: t, sampleFilter: n, onSampleFilter: r, clearSampleFilter: i, canGenerateFilter: a }) {
+	let o = l(() => ny(e, t), [e, t]), [s, u] = d(o[0]?.name);
 	c(() => {
 		o.some((e) => e.name === s) || u(o[0]?.name);
 	}, [o, s]);
@@ -18690,7 +18751,7 @@ function sy({ result: e, columns: t, sampleFilter: n, onSampleFilter: r, clearSa
 						},
 						flexShrink: 0
 					},
-					children: /* @__PURE__ */ p(Tp, { children: /* @__PURE__ */ p(ny, {
+					children: /* @__PURE__ */ p(Tp, { children: /* @__PURE__ */ p(ay, {
 						profile: f,
 						onSampleFilter: r
 					}) })
@@ -18699,27 +18760,27 @@ function sy({ result: e, columns: t, sampleFilter: n, onSampleFilter: r, clearSa
 		]
 	});
 }
-var cy = [
+var dy = [
 	{
 		id: "data",
 		label: "Data",
-		icon: /* @__PURE__ */ p(Lv, {}),
-		render: (e) => /* @__PURE__ */ p(Qv, { ...e })
+		icon: /* @__PURE__ */ p(Bv, {}),
+		render: (e) => /* @__PURE__ */ p(ty, { ...e })
 	},
 	{
 		id: "profile",
 		label: "Column Explorer",
-		icon: /* @__PURE__ */ p(Mv, {}),
-		render: (e) => /* @__PURE__ */ p(sy, { ...e })
+		icon: /* @__PURE__ */ p(Fv, {}),
+		render: (e) => /* @__PURE__ */ p(uy, { ...e })
 	},
 	{
 		id: "visualize",
 		label: "Visualize",
-		icon: /* @__PURE__ */ p(Iv, {}),
-		render: (e) => /* @__PURE__ */ p(oy, { ...e })
+		icon: /* @__PURE__ */ p(zv, {}),
+		render: (e) => /* @__PURE__ */ p(ly, { ...e })
 	}
 ];
-function ly({ result: e, columns: t, activeView: n, onViewChange: r, onGenerateFilter: i, views: a = cy }) {
+function fy({ result: e, columns: t, activeView: n, onViewChange: r, onGenerateFilter: i, views: a = dy }) {
 	let [o, s] = d();
 	c(() => s(void 0), [e.queryId]);
 	let l = a.find((e) => e.id === n) ?? a[0];
@@ -18736,7 +18797,7 @@ function ly({ result: e, columns: t, activeView: n, onViewChange: r, onGenerateF
 				" rows returned by the endpoint are available for search, profiling, visualization, or export; it is not the full result set."
 			]
 		}),
-		!e.truncated && (e.rowCount >= 500 || Kv(e) >= 1e6) && /* @__PURE__ */ p(ml, {
+		!e.truncated && (e.rowCount >= 500 || Yv(e) >= 1e6) && /* @__PURE__ */ p(ml, {
 			severity: "info",
 			sx: {
 				m: 2,
@@ -18771,7 +18832,7 @@ function ly({ result: e, columns: t, activeView: n, onViewChange: r, onGenerateF
 					iconPosition: "start",
 					label: e.label
 				}, e.id))
-			}), /* @__PURE__ */ p(iy, { result: e })]
+			}), /* @__PURE__ */ p(sy, { result: e })]
 		}),
 		l.render({
 			result: e,
@@ -18781,7 +18842,7 @@ function ly({ result: e, columns: t, activeView: n, onViewChange: r, onGenerateF
 				s({
 					column: e,
 					value: t,
-					label: Yv(t)
+					label: Qv(t)
 				}), i?.(e, t);
 			},
 			clearSampleFilter: () => s(void 0),
@@ -18790,16 +18851,16 @@ function ly({ result: e, columns: t, activeView: n, onViewChange: r, onGenerateF
 	] });
 }
 // src/setup-state.ts
-function uy(e, t) {
+function py(e, t) {
 	if (t) return e.find((e) => e.namespace === t.namespace && e.name === t.name);
 }
 // src/setup-wizard.tsx
-function dy({ onReady: e }) {
+function my({ onReady: e }) {
 	let [t, n] = d(), [r, i] = d(""), [a, s] = d(""), [u, h] = d(""), [g, _] = d(), [v, y] = d("lake"), [b, x] = d(!1), [S, C] = d(!0), [w, T] = d(""), E = o(async () => {
 		try {
-			let e = await Q0();
+			let e = await $0();
 			n(e);
-			let t = uy(e.lakes, g);
+			let t = py(e.lakes, g);
 			if (t && _(t), !r) {
 				let t = e.namespaces.find((e) => e.catalogs.length > 0 && e.storages.length > 0);
 				t && (i(t.namespace), s(t.catalogs[0]?.name ?? ""), h(t.storages[0]?.name ?? ""));
@@ -18823,7 +18884,7 @@ function dy({ onReady: e }) {
 	}, A = async () => {
 		C(!0), T("");
 		try {
-			_(await tv(r, a, u, v.trim()));
+			_(await nv(r, a, u, v.trim()));
 		} catch (e) {
 			T(e instanceof Error ? e.message : String(e));
 		} finally {
@@ -18986,27 +19047,27 @@ function dy({ onReady: e }) {
 	});
 }
 // src/upload-dialog.tsx
-var fy = {
+var hy = {
 	csv: "csv",
 	json: "json",
 	jsonl: "json",
 	ndjson: "json",
 	parquet: "parquet"
-}, py = 0x6400000;
-function my(e) {
-	return fy[e.split(".").pop()?.toLowerCase() ?? ""];
+}, gy = 0x6400000;
+function _y(e) {
+	return hy[e.split(".").pop()?.toLowerCase() ?? ""];
 }
-function hy(e) {
+function vy(e) {
 	let t = e.replace(/\.[^.]*$/, "").replace(/[^A-Za-z0-9_]+/g, "_");
 	return /^[0-9]/.test(t) ? `t_${t}` : t;
 }
-function gy({ open: e, onClose: t, onUpload: n }) {
+function yy({ open: e, onClose: t, onUpload: n }) {
 	let [r, i] = d(), [a, o] = d(""), [s, c] = d(""), [l, u] = d(!1), f = () => {
 		l || (i(void 0), o(""), c(""), t());
 	}, h = async () => {
-		let e = r && my(r.name);
+		let e = r && _y(r.name);
 		if (!r || !e) return c("Choose a CSV, JSON or Parquet file.");
-		if (r.size > py) return c("Files can be at most 100 MiB.");
+		if (r.size > gy) return c("Files can be at most 100 MiB.");
 		if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(a)) return c("Table name is invalid.");
 		u(!0), c("");
 		try {
@@ -19042,7 +19103,7 @@ function gy({ open: e, onClose: t, onUpload: n }) {
 							accept: ".csv,.json,.jsonl,.ndjson,.parquet",
 							onChange: (e) => {
 								let t = e.target.files?.[0];
-								i(t), t && o(hy(t.name)), c("");
+								i(t), t && o(vy(t.name)), c("");
 							}
 						})]
 					}),
@@ -19072,24 +19133,24 @@ function gy({ open: e, onClose: t, onUpload: n }) {
 	});
 }
 // src/explorer.tsx
-var _y = "SELECT 1 AS value";
-function vy(e) {
+var by = "SELECT 1 AS value";
+function xy(e) {
 	return `${e.catalog}.${e.schema}.${e.name}`;
 }
-function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) {
-	let [r, i] = d([]), [a, s] = d([]), [u, f] = d(e ?? ""), [h, g] = d(""), [_, v] = d([]), [y, b] = d([]), [x, S] = d(), [C, w] = d([]), [T, E] = d(_y), [D, O] = d(), [k, A] = d(""), [j, M] = d(!0), [N, P] = d(!1), [F, ee] = d(!1), [te, I] = d(!1), [L, ne] = d(!1), [R, re] = d(""), [z, ie] = d(!1), [ae, B] = d(!1), [oe, se] = d("data"), [ce, le] = d(!1), [ue, de] = d([]), [fe, V] = d(), H = l(() => a.find((e) => X0(e) === h), [a, h]), U = l(() => r.find((e) => Y0(e) === u), [r, u]), W = l(() => a.filter((e) => e.k8sCluster === U?.k8sCluster && e.namespace === U?.namespace && e.instance === U?.name), [a, U]), pe = l(() => W.find((e) => e.accessMode === "ReadWrite"), [W]), G = l(() => !!(U?.grantedRoles?.some((e) => e === "readWrite" || e === "admin") || W.some((e) => e.grantedRoles?.some((e) => e === "readWrite" || e === "admin"))), [U, W]), me = l(() => fe ? y.find((e) => e.name === fe.job.name) ?? fe.job : void 0, [y, fe]), he = !!(H && qv(H)), ge = H ? L && H.activation?.state === "Sleeping" ? "Starting" : yv(H) : void 0, _e = H ? bv(H) : !1, ve = (e, t, n) => {
+function Sy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) {
+	let [r, i] = d([]), [a, s] = d([]), [u, f] = d(e ?? ""), [h, g] = d(""), [_, v] = d([]), [y, b] = d([]), [x, S] = d(), [C, w] = d([]), [T, E] = d(by), [D, O] = d(), [k, A] = d(""), [j, M] = d(!0), [N, P] = d(!1), [F, ee] = d(!1), [te, I] = d(!1), [L, ne] = d(!1), [R, re] = d(""), [z, ie] = d(!1), [ae, B] = d(!1), [oe, se] = d("data"), [ce, le] = d(!1), [ue, de] = d([]), [fe, V] = d(), H = l(() => a.find((e) => Z0(e) === h), [a, h]), U = l(() => r.find((e) => X0(e) === u), [r, u]), W = l(() => a.filter((e) => e.k8sCluster === U?.k8sCluster && e.namespace === U?.namespace && e.instance === U?.name), [a, U]), pe = l(() => W.find((e) => e.accessMode === "ReadWrite"), [W]), G = l(() => !!(U?.grantedRoles?.some((e) => e === "readWrite" || e === "admin") || W.some((e) => e.grantedRoles?.some((e) => e === "readWrite" || e === "admin"))), [U, W]), me = l(() => fe ? y.find((e) => e.name === fe.job.name) ?? fe.job : void 0, [y, fe]), he = !!(H && Xv(H)), ge = H ? L && H.activation?.state === "Sleeping" ? "Starting" : Sv(H) : void 0, _e = H ? Cv(H) : !1, ve = (e, t, n) => {
 		ce && de((r) => [{
 			id: e,
 			at: (/* @__PURE__ */ new Date()).toLocaleTimeString(),
 			status: t,
-			sql: Gv(T),
+			sql: Jv(T),
 			rowCount: n
 		}, ...r].slice(0, 12));
 	}, ye = o(async () => {
 		M(!0), A("");
 		try {
-			let [e, t] = await Promise.all([Z0(), nv()]);
-			i(e), s(t), f((t) => t && e.some((e) => Y0(e) === t) ? t : e[0] ? Y0(e[0]) : "");
+			let [e, t] = await Promise.all([Q0(), rv()]);
+			i(e), s(t), f((t) => t && e.some((e) => X0(e) === t) ? t : e[0] ? X0(e[0]) : "");
 		} catch (e) {
 			A(e instanceof Error ? e.message : String(e));
 		} finally {
@@ -19100,18 +19161,18 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 		ye();
 	}, [ye]), c(() => {
 		g((e) => {
-			if (W.some((t) => X0(t) === e)) return e;
+			if (W.some((t) => Z0(t) === e)) return e;
 			let t = W.find((e) => e.accessMode === "ReadOnly") ?? W[0];
-			return t ? X0(t) : "";
+			return t ? Z0(t) : "";
 		});
 	}, [W]), c(() => {
 		I(!1), O(void 0);
 	}, [h]);
 	let be = o(async (e) => {
-		if (v([]), w([]), S(void 0), e && bv(e)) {
+		if (v([]), w([]), S(void 0), e && Cv(e)) {
 			M(!0), A("");
 			try {
-				v(await hv(e));
+				v(await gv(e));
 			} catch (e) {
 				A(e instanceof Error ? e.message : String(e));
 			} finally {
@@ -19127,7 +19188,7 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 		let e = !1, t = async () => {
 			if (!H) e || b([]);
 			else try {
-				let t = await rv(H);
+				let t = await iv(H);
 				e || b(t);
 			} catch (t) {
 				e || A(t instanceof Error ? t.message : String(t));
@@ -19143,8 +19204,8 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 		if (U) {
 			P(!0), A("");
 			try {
-				let e = await av(U);
-				await ov(e), await ye(), g(X0(e));
+				let e = await ov(U);
+				await sv(e), await ye(), g(Z0(e));
 			} catch (e) {
 				A(e instanceof Error ? e.message : String(e));
 			} finally {
@@ -19155,8 +19216,8 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 		if (U) {
 			P(!0), A("");
 			try {
-				let t = await iv(U, e);
-				s((e) => [...e.filter((e) => X0(e) !== X0(t)), t]), g(X0(t)), ee(!1), await ye();
+				let t = await av(U, e);
+				s((e) => [...e.filter((e) => Z0(e) !== Z0(t)), t]), g(Z0(t)), ee(!1), await ye();
 			} catch (e) {
 				A(e instanceof Error ? e.message : String(e));
 			} finally {
@@ -19169,7 +19230,7 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 		let t = crypto.randomUUID();
 		re(t), ne(!0), A("");
 		try {
-			let n = await lv(H, e, [], t);
+			let n = await uv(H, e, [], t);
 			O(n.query), I(!0), ve(t, "succeeded", n.query.rowCount), S(void 0), w([]), se("data");
 		} catch (e) {
 			A(e instanceof Error ? e.message : String(e)), ve(t, "failed");
@@ -19178,10 +19239,10 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 		}
 	}, Ee = async (e) => {
 		if (!H || !he) return;
-		let t = crypto.randomUUID(), n = Jv(e);
+		let t = crypto.randomUUID(), n = Zv(e);
 		re(t), ne(!0), A(""), E(n);
 		try {
-			let r = await dv(H, e, t);
+			let r = await fv(H, e, t);
 			O(r.query), S(void 0), w([]), se("data"), ce && de((e) => [{
 				id: t,
 				at: (/* @__PURE__ */ new Date()).toLocaleTimeString(),
@@ -19201,7 +19262,7 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 		}
 	}, De = async () => {
 		if (H && R) try {
-			await uv(H, R);
+			await dv(H, R);
 		} catch (e) {
 			A(e instanceof Error ? e.message : String(e));
 		}
@@ -19209,7 +19270,7 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 		if (H) {
 			S(e), M(!0), A("");
 			try {
-				let t = await gv(H, e), n = await _v(H, e);
+				let t = await _v(H, e), n = await vv(H, e);
 				w(t), O(n.query), E(n.sql), se("data");
 			} catch (e) {
 				A(e instanceof Error ? e.message : String(e));
@@ -19228,38 +19289,38 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 		if (!U || !G) throw Error("A write-enabled DuckDB grant is required.");
 		let e = pe;
 		if (!e) {
-			let t = await av(U);
-			e = t, s((e) => [...e.filter((e) => X0(e) !== X0(t)), t]);
+			let t = await ov(U);
+			e = t, s((e) => [...e.filter((e) => Z0(e) !== Z0(t)), t]);
 		}
-		let t = await ov(e);
-		return s((e) => [...e.filter((e) => X0(e) !== X0(t)), t]), t;
+		let t = await sv(e);
+		return s((e) => [...e.filter((e) => Z0(e) !== Z0(t)), t]), t;
 	}, je = async (e, t, n) => {
 		let r = await Ae();
-		await J0(r, t, n, e), g(X0(r)), E(`SELECT * FROM lake."${t}" LIMIT 100`), v(await hv(r));
+		await J0(r, t, n, e), g(Z0(r)), E(`SELECT * FROM lake."${t}" LIMIT 100`), v(await gv(r));
 	}, Me = async (e, t) => {
-		let n = await Ae(), r = await cv({
+		let n = await Ae(), r = await lv({
 			namespace: n.namespace,
 			endpoint: n.name,
 			connector: e,
 			schedule: t || void 0
 		});
-		return g(X0(n)), b((e) => [...e.filter((e) => e.name !== r.name), r]), V({
+		return g(Z0(n)), b((e) => [...e.filter((e) => e.name !== r.name), r]), V({
 			job: r,
 			destination: r.destination ?? e.destination,
-			endpointKey: X0(n)
+			endpointKey: Z0(n)
 		}), r;
 	}, Ne = o(async (e) => {
-		let t = a.find((t) => X0(t) === e.endpointKey), n = e.destination;
+		let t = a.find((t) => Z0(t) === e.endpointKey), n = e.destination;
 		if (!t || !n) A("The import finished, but its destination metadata is unavailable.");
 		else {
 			M(!0), A("");
 			try {
-				let e = await hv(t);
+				let e = await gv(t);
 				v(e);
 				let r = e.find((e) => e.name === n.table && (e.schema === n.schema || e.catalog === n.schema));
 				if (!r) throw Error(`Import succeeded, but ${n.schema}.${n.table} is not visible yet.`);
-				S(r), w(await gv(t, r));
-				let i = await _v(t, r);
+				S(r), w(await _v(t, r));
+				let i = await vv(t, r);
 				O(i.query), E(i.sql), se("profile"), ie(!1), V(void 0);
 			} catch (e) {
 				A(e instanceof Error ? e.message : String(e));
@@ -19274,7 +19335,7 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 		me?.phase,
 		Ne,
 		fe
-	]), !j && r.length === 0 ? /* @__PURE__ */ p(dy, { onReady: ye }) : /* @__PURE__ */ m(ip, {
+	]), !j && r.length === 0 ? /* @__PURE__ */ p(my, { onReady: ye }) : /* @__PURE__ */ m(ip, {
 		sx: {
 			height: "100%",
 			minHeight: 640,
@@ -19312,13 +19373,13 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 										value: u,
 										onChange: (e) => f(e.target.value),
 										children: r.map((e) => /* @__PURE__ */ m(R_, {
-											value: Y0(e),
+											value: X0(e),
 											children: [
 												e.namespace,
 												"/",
 												e.name
 											]
-										}, Y0(e)))
+										}, X0(e)))
 									})]
 								}),
 								W.length > 1 && /* @__PURE__ */ m(rh, {
@@ -19333,9 +19394,9 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 										value: h,
 										onChange: (e) => g(e.target.value),
 										children: W.map((e) => /* @__PURE__ */ p(R_, {
-											value: X0(e),
+											value: Z0(e),
 											children: e.name
-										}, X0(e)))
+										}, Z0(e)))
 									})]
 								}),
 								U && W.length === 0 && /* @__PURE__ */ p(gp, {
@@ -19359,6 +19420,7 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 										label: H.accessMode
 									})]
 								}),
+								H && /* @__PURE__ */ p(bv, { endpoint: H }),
 								U && G && !pe && /* @__PURE__ */ p(gp, {
 									size: "small",
 									variant: "outlined",
@@ -19366,7 +19428,7 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 									onClick: () => void Ce(),
 									children: "Create write endpoint"
 								}),
-								H?.grantedRoles?.includes("admin") && /* @__PURE__ */ p(wv, {
+								H?.grantedRoles?.includes("admin") && /* @__PURE__ */ p(Dv, {
 									endpoint: H,
 									onChanged: () => void ye(),
 									onError: A
@@ -19417,14 +19479,14 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 							sx: { lineHeight: 3 },
 							children: e
 						}), t.map((e) => /* @__PURE__ */ p(yg, {
-							selected: x ? vy(x) === vy(e) : !1,
+							selected: x ? xy(x) === xy(e) : !1,
 							onClick: () => void Oe(e),
 							children: /* @__PURE__ */ p(Tg, {
 								primary: e.name,
 								secondary: e.type,
 								primaryTypographyProps: { noWrap: !0 }
 							})
-						}, vy(e)))] }, e)), !j && H && ke.length === 0 && /* @__PURE__ */ p($, {
+						}, xy(e)))] }, e)), !j && H && ke.length === 0 && /* @__PURE__ */ p($, {
 							color: "text.secondary",
 							sx: { p: 2 },
 							children: "No user tables found."
@@ -19504,7 +19566,7 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 											variant: "outlined",
 											startIcon: /* @__PURE__ */ p(Go, {}),
 											disabled: !_e || L,
-											onClick: () => void Te(_y),
+											onClick: () => void Te(by),
 											children: "Run sample query"
 										}),
 										L && /* @__PURE__ */ p(gp, {
@@ -19725,7 +19787,7 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 										}) }),
 										/* @__PURE__ */ p(O1, {
 											align: "right",
-											children: G && /* @__PURE__ */ p(Tv, {
+											children: G && /* @__PURE__ */ p(Ov, {
 												job: e,
 												onChanged: () => Se((e) => e + 1),
 												onError: A
@@ -19770,12 +19832,12 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 								})]
 							}),
 							/* @__PURE__ */ p(Pm, {}),
-							D ? /* @__PURE__ */ p(ly, {
+							D ? /* @__PURE__ */ p(fy, {
 								result: D,
 								columns: C,
 								activeView: oe,
 								onViewChange: se,
-								onGenerateFilter: x ? (e, t) => E(mv(x, e, t)) : void 0,
+								onGenerateFilter: x ? (e, t) => E(hv(x, e, t)) : void 0,
 								views: t
 							}) : /* @__PURE__ */ p($, {
 								color: "text.secondary",
@@ -19786,7 +19848,7 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 					})
 				]
 			}),
-			/* @__PURE__ */ p(jv, {
+			/* @__PURE__ */ p(Pv, {
 				open: z,
 				instance: U,
 				writerEndpoint: pe,
@@ -19798,12 +19860,12 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 				},
 				onCreate: Me
 			}),
-			/* @__PURE__ */ p(gy, {
+			/* @__PURE__ */ p(yy, {
 				open: ae,
 				onClose: () => B(!1),
 				onUpload: je
 			}),
-			/* @__PURE__ */ p(Sv, {
+			/* @__PURE__ */ p(Tv, {
 				open: F,
 				creating: N,
 				onClose: () => ee(!1),
@@ -19813,33 +19875,33 @@ function yy({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 	});
 }
 // node_modules/@openeverest/plugin-theme/dist/esm/index.js
-var by = "data-everest-color-scheme";
-function xy(e) {
+var Cy = "data-everest-color-scheme";
+function wy(e) {
 	return typeof document > "u" ? "" : getComputedStyle(document.documentElement).getPropertyValue(e).trim();
 }
-function Sy(e) {
-	let t = xy(`--everest-color-${e}-main`);
+function Ty(e) {
+	let t = wy(`--everest-color-${e}-main`);
 	if (!t) return;
-	let n = { main: t }, r = xy(`--everest-color-${e}-dark`), i = xy(`--everest-color-${e}-light`);
+	let n = { main: t }, r = wy(`--everest-color-${e}-dark`), i = wy(`--everest-color-${e}-light`);
 	return r && (n.dark = r), i && (n.light = i), n;
 }
-function Cy(e) {
-	let t = { mode: e }, n = Sy("primary"), r = Sy("secondary"), i = Sy("error"), a = Sy("warning"), o = Sy("info"), s = Sy("success");
+function Ey(e) {
+	let t = { mode: e }, n = Ty("primary"), r = Ty("secondary"), i = Ty("error"), a = Ty("warning"), o = Ty("info"), s = Ty("success");
 	n && (t.primary = n), r && (t.secondary = r), i && (t.error = i), a && (t.warning = a), o && (t.info = o), s && (t.success = s);
-	let c = xy("--everest-color-text-primary");
+	let c = wy("--everest-color-text-primary");
 	if (c) {
-		let e = xy("--everest-color-text-secondary"), n = xy("--everest-color-text-disabled");
+		let e = wy("--everest-color-text-secondary"), n = wy("--everest-color-text-disabled");
 		t.text = Object.assign(Object.assign({ primary: c }, e && { secondary: e }), n && { disabled: n });
 	}
-	let l = xy("--everest-color-background-default");
+	let l = wy("--everest-color-background-default");
 	if (l) {
-		let e = xy("--everest-color-background-paper");
+		let e = wy("--everest-color-background-paper");
 		t.background = Object.assign({ default: l }, e && { paper: e });
 	}
-	let u = xy("--everest-color-divider");
+	let u = wy("--everest-color-divider");
 	return u && (t.divider = u), t;
 }
-var wy = [
+var Dy = [
 	"h1",
 	"h2",
 	"h3",
@@ -19853,66 +19915,66 @@ var wy = [
 	"button",
 	"caption",
 	"overline"
-], Ty = [
+], Oy = [
 	"none",
 	"capitalize",
 	"uppercase",
 	"lowercase"
 ];
-function Ey(e) {
-	let t = {}, n = xy(`--everest-font-${e}-family`);
+function ky(e) {
+	let t = {}, n = wy(`--everest-font-${e}-family`);
 	n && (t.fontFamily = n);
-	let r = xy(`--everest-font-${e}-size`);
+	let r = wy(`--everest-font-${e}-size`);
 	r && (t.fontSize = r);
-	let i = xy(`--everest-font-${e}-weight`);
+	let i = wy(`--everest-font-${e}-weight`);
 	if (i) {
 		let e = Number(i);
 		t.fontWeight = Number.isNaN(e) ? i : e;
 	}
-	let a = xy(`--everest-font-${e}-line-height`);
+	let a = wy(`--everest-font-${e}-line-height`);
 	a && (t.lineHeight = a);
-	let o = xy(`--everest-font-${e}-letter-spacing`);
+	let o = wy(`--everest-font-${e}-letter-spacing`);
 	o && (t.letterSpacing = o);
-	let s = xy(`--everest-font-${e}-transform`);
+	let s = wy(`--everest-font-${e}-transform`);
 	var c = s;
-	return Ty.includes(c) && (t.textTransform = s), Object.keys(t).length ? t : void 0;
+	return Oy.includes(c) && (t.textTransform = s), Object.keys(t).length ? t : void 0;
 }
-var Dy = /* @__PURE__ */ new Map();
-function Oy() {
-	return typeof document > "u" ? "light" : document.documentElement.getAttribute(by) === "dark" ? "dark" : "light";
+var Ay = /* @__PURE__ */ new Map();
+function jy() {
+	return typeof document > "u" ? "light" : document.documentElement.getAttribute(Cy) === "dark" ? "dark" : "light";
 }
-function ky() {
-	let [e, t] = d(Oy);
+function My() {
+	let [e, t] = d(jy);
 	return c((() => {
-		let e = document.documentElement, n = new MutationObserver((() => t(Oy())));
+		let e = document.documentElement, n = new MutationObserver((() => t(jy())));
 		return n.observe(e, {
 			attributes: !0,
-			attributeFilter: [by]
-		}), t(Oy()), () => n.disconnect();
+			attributeFilter: [Cy]
+		}), t(jy()), () => n.disconnect();
 	}), []), e;
 }
-var Ay = ({ children: e, cacheKey: t, nonce: n }) => {
-	let r = ky(), i = function(e, t) {
-		let n = `${e}:${t ?? ""}`, r = Dy.get(n);
+var Ny = ({ children: e, cacheKey: t, nonce: n }) => {
+	let r = My(), i = function(e, t) {
+		let n = `${e}:${t ?? ""}`, r = Ay.get(n);
 		return r || (r = pn({
 			key: e,
 			nonce: t,
 			prepend: !0
-		}), Dy.set(n, r)), r;
+		}), Ay.set(n, r)), r;
 	}(t, n), a = l((() => {
 		let e = function() {
 			let e = {};
-			for (let t of wy) {
-				let n = Ey(t);
+			for (let t of Dy) {
+				let n = ky(t);
 				n && (e[t] = n);
 			}
 			let t = e.body1?.fontFamily;
 			return t && (e.fontFamily = t), Object.keys(e).length ? e : void 0;
 		}(), t = function() {
-			let e = parseFloat(xy("--everest-radius"));
+			let e = parseFloat(wy("--everest-radius"));
 			return Number.isFinite(e) ? { borderRadius: e } : void 0;
 		}();
-		return uo(Object.assign(Object.assign({ palette: Cy(r) }, e ? { typography: e } : {}), t ? { shape: t } : {}));
+		return uo(Object.assign(Object.assign({ palette: Ey(r) }, e ? { typography: e } : {}), t ? { shape: t } : {}));
 	}), [r]);
 	return p(Rn, {
 		value: i,
@@ -19923,34 +19985,34 @@ var Ay = ({ children: e, cacheKey: t, nonce: n }) => {
 	});
 };
 // src/plugin-root.tsx
-function jy({ children: e }) {
-	return /* @__PURE__ */ p(Ay, {
+function Py({ children: e }) {
+	return /* @__PURE__ */ p(Ny, {
 		cacheKey: "duckdb-explorer",
 		nonce: V0,
 		children: e
 	});
 }
 // src/explorer-tab.tsx
-function My(e) {
+function Fy(e) {
 	return typeof e == "object" && e ? e : void 0;
 }
-function Ny(e) {
-	let t = My(e.cluster), n = My(t?.spec), r = `${typeof t?.clusterName == "string" && t.clusterName || typeof n?.clusterName == "string" && n.clusterName || "main"}/${e.namespace}/${e.instanceName}`;
-	return /* @__PURE__ */ p(jy, { children: /* @__PURE__ */ p(yy, { initialInstanceKey: r }) });
+function Iy(e) {
+	let t = Fy(e.cluster), n = Fy(t?.spec), r = `${typeof t?.clusterName == "string" && t.clusterName || typeof n?.clusterName == "string" && n.clusterName || "main"}/${e.namespace}/${e.instanceName}`;
+	return /* @__PURE__ */ p(Py, { children: /* @__PURE__ */ p(Sy, { initialInstanceKey: r }) });
 }
 // src/main.tsx
-function Py() {
-	return /* @__PURE__ */ p(jy, { children: /* @__PURE__ */ p(yy, {}) });
+function Ly() {
+	return /* @__PURE__ */ p(Py, { children: /* @__PURE__ */ p(Sy, {}) });
 }
-function Fy({ cluster: e, namespace: t }) {
+function Ry({ cluster: e, namespace: t }) {
 	let n = typeof e == "object" && e ? e : void 0, r = typeof n?.metadata == "object" && n.metadata !== null ? n.metadata : void 0, i = typeof n?.spec == "object" && n.spec !== null ? n.spec : void 0, a = typeof n?.clusterName == "string" && n.clusterName || typeof i?.clusterName == "string" && i.clusterName || "main", o = typeof r?.name == "string" ? r.name : "";
-	return /* @__PURE__ */ p(jy, { children: /* @__PURE__ */ p(yy, { initialInstanceKey: `${a}/${t}/${o}` }) });
+	return /* @__PURE__ */ p(Py, { children: /* @__PURE__ */ p(Sy, { initialInstanceKey: `${a}/${t}/${o}` }) });
 }
-var Iy = (e) => {
+var zy = (e) => {
 	H0(e), e.registerExtension({
 		type: "route",
 		label: "DuckDB Explorer",
-		component: Py
+		component: Ly
 	}), e.registerExtension({
 		type: "sidebarItem",
 		label: "DuckDB Explorer"
@@ -19959,12 +20021,12 @@ var Iy = (e) => {
 		label: "DuckDB Explorer",
 		path: "duckdb-explorer",
 		providers: ["ducklake", "provider-ducklake"],
-		component: Ny
+		component: Iy
 	}), e.registerExtension({
 		type: "clusterAction",
 		label: "Open DuckDB Explorer",
 		providers: ["ducklake", "provider-ducklake"],
-		component: Fy
+		component: Ry
 	});
 };
-export { Iy as default };
+export { zy as default };

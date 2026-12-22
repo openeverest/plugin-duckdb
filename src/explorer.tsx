@@ -61,6 +61,7 @@ import {
   type QueryResult,
   type TableRef,
 } from "./api";
+import { ConnectButton } from "./connect";
 import { CreateEndpointDialog } from "./endpoint-dialog";
 import { endpointAcceptsQueries, endpointState } from "./endpoint-state";
 import { EndpointActions, JobActions } from "./manage";
@@ -606,6 +607,7 @@ export function DuckDBExplorer({
                 <Chip size="small" label={endpoint.accessMode} />
               </Stack>
             )}
+            {endpoint && <ConnectButton endpoint={endpoint} />}
             {instance && canImport && !writerEndpoint && (
               <Button size="small" variant="outlined" disabled={creating} onClick={() => void createWriter()}>
                 Create write endpoint

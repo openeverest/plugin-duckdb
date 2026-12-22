@@ -196,6 +196,7 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 			"name":       "plugin-duckdb",
 			"phase":      "2",
 			"k8sCluster": server.k8sCluster,
+			"clientURL":  os.Getenv("EXTERNAL_CLIENT_URL"),
 		})
 	})
 	mux.HandleFunc("GET /api/endpoints", server.handleListEndpoints)
