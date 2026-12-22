@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -197,6 +198,81 @@ func TestSetupDiscoveryAndCreateAreRBACBackedAndIdempotent(t *testing.T) {
 	if catalog["instanceRef"] != "catalog" || storage["name"] != "lake-data" ||
 		spec["version"] != nil || spec["components"] != nil {
 		t.Fatalf("created Instance = %#v", created)
+	}
+}
+
+func TestSetupDiscoveryReturnsEmptyArrays(t *testing.T) {
+	everest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/clusters/main/namespaces":
+			_, _ = w.Write([]byte(`["catalog-only","storage-only"]`))
+		case "/v1/clusters/main/namespaces/catalog-only/instances":
+			_, _ = w.Write([]byte(`{"items":[{
+				"metadata":{"name":"catalog"},
+				"spec":{"providerRef":{"name":"provider-cloudnative-pg"}},
+				"status":{"phase":"Provisioned","conditions":[{"type":"Ready","status":"True"}]}
+			}]}`))
+		case "/v1/clusters/main/namespaces/catalog-only/backup-storages",
+			"/v1/clusters/main/namespaces/storage-only/instances":
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		case "/v1/clusters/main/namespaces/storage-only/backup-storages":
+			_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"storage"},"spec":{"type":"s3"}}]}`))
+		default:
+			http.Error(w, "unexpected path", http.StatusNotFound)
+		}
+	}))
+	defer everest.Close()
+	handler, _ := testBackend(t, everest.URL)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/setup/discovery", nil)
+	request.Header.Set("Authorization", "Bearer "+testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var discovery map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &discovery); err != nil {
+		t.Fatal(err)
+	}
+	namespaces, ok := discovery["namespaces"].([]any)
+	if !ok || len(namespaces) != 2 {
+		t.Fatalf("namespaces = %#v", discovery["namespaces"])
+	}
+	byName := make(map[string]map[string]any)
+	for _, value := range namespaces {
+		namespace, ok := value.(map[string]any)
+		if !ok {
+			t.Fatalf("namespace = %#v", value)
+		}
+		byName[namespace["namespace"].(string)] = namespace
+	}
+	if storages, ok := byName["catalog-only"]["storages"].([]any); !ok || len(storages) != 0 {
+		t.Fatalf("catalog-only storages = %#v", byName["catalog-only"]["storages"])
+	}
+	if catalogs, ok := byName["storage-only"]["catalogs"].([]any); !ok || len(catalogs) != 0 {
+		t.Fatalf("storage-only catalogs = %#v", byName["storage-only"]["catalogs"])
+	}
+	lakes, ok := discovery["lakes"].([]any)
+	if !ok || len(lakes) != 0 {
+		t.Fatalf("lakes = %#v", discovery["lakes"])
+	}
+}
+
+func TestPluginChartDelegatesSetupPermissions(t *testing.T) {
+	template, err := os.ReadFile("../../charts/plugin-duckdb/templates/plugin.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := string(template)
+	for _, permission := range []string{
+		"- verb: create\n          resource: instances",
+		"- verb: read\n          resource: backup-storages",
+	} {
+		if !strings.Contains(manifest, permission) {
+			t.Fatalf("Plugin chart is missing delegated permission %q", permission)
+		}
 	}
 }
 

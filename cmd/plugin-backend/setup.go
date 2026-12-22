@@ -201,9 +201,17 @@ func (s *backendServer) discoverSetup(
 	); err != nil {
 		return setupDiscovery{}, err
 	}
-	result := setupDiscovery{K8sCluster: cluster}
+	result := setupDiscovery{
+		K8sCluster: cluster,
+		Namespaces: make([]setupNamespace, 0, len(namespaces)),
+		Lakes:      make([]setupResource, 0),
+	}
 	for _, namespace := range namespaces {
-		group := setupNamespace{Namespace: namespace}
+		group := setupNamespace{
+			Namespace: namespace,
+			Catalogs:  make([]setupResource, 0),
+			Storages:  make([]setupResource, 0),
+		}
 		instances, err := s.listEverestItems(
 			ctx,
 			jwt,

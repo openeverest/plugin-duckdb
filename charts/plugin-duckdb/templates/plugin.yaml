@@ -39,6 +39,10 @@ spec:
           resource: namespaces
         - verb: read
           resource: instances
+        - verb: create
+          resource: instances
         - verb: read-connection
           resource: instances
+        - verb: read
+          resource: backup-storages
 {{- end }}
