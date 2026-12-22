@@ -198,6 +198,8 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 	})
 	mux.HandleFunc("GET /api/endpoints", server.handleListEndpoints)
 	mux.HandleFunc("GET /api/instances", server.handleListInstances)
+	mux.HandleFunc("GET /api/setup/discovery", server.handleSetupDiscovery)
+	mux.HandleFunc("POST /api/setup", server.handleCreateSetup)
 	mux.HandleFunc("POST /api/endpoints", server.handleCreateEndpoint)
 	mux.HandleFunc("DELETE /api/endpoints/{namespace}/{endpoint}", server.handleDeleteEndpoint)
 	mux.HandleFunc("POST /api/query", server.handleProxyQuery)
@@ -241,7 +243,8 @@ func (s *backendServer) handleListInstances(w http.ResponseWriter, r *http.Reque
 			writeEntitlementError(w, err)
 			return
 		}
-		if roleAllows(roles, roleRead) {
+		_, connectionErr := s.getInstanceConnection(r.Context(), jwt, instance)
+		if roleAllows(roles, roleRead) || connectionErr == nil {
 			instance.GrantedRoles = roles
 			allowed = append(allowed, instance)
 		}
@@ -300,8 +303,14 @@ func (s *backendServer) handleListEndpoints(w http.ResponseWriter, r *http.Reque
 		if endpoint.Spec.AccessMode == duckdbv1alpha1.AccessModeReadWrite {
 			required = roleReadWrite
 		}
-		if !roleAllows(roles, required) {
+		if !roleAllows(roles, required) && required != roleRead {
 			continue
+		}
+		if required == roleRead {
+			if _, err := s.getInstanceConnection(r.Context(), jwt, instance); err != nil {
+				writeEverestError(w, err)
+				return
+			}
 		}
 		endpoints = append(endpoints, viewEndpoint(endpoint, instance, roles))
 	}
@@ -372,7 +381,7 @@ func (s *backendServer) handleCreateEndpoint(w http.ResponseWriter, r *http.Requ
 		writeEntitlementError(w, err)
 		return
 	}
-	if !roleAllows(roles, requiredRole) {
+	if !roleAllows(roles, requiredRole) && requiredRole != roleRead {
 		apiError(w, http.StatusForbidden, "DuckDB endpoint grant does not allow this access mode")
 		return
 	}
@@ -1367,7 +1376,7 @@ func (s *backendServer) authorizeEndpoint(
 		if err != nil {
 			return "", nil, duckLakeInstance{}, err
 		}
-		if !roleAllows(roles, requiredRole) {
+		if !roleAllows(roles, requiredRole) && requiredRole != roleRead {
 			return "", nil, duckLakeInstance{}, &everestError{
 				status: http.StatusForbidden,
 				body:   "DuckDB endpoint grant does not allow this action",

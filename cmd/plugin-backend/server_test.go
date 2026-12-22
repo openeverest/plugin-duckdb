@@ -90,6 +90,108 @@ func TestListInstancesDoesNotExposeConnectionSecretNames(t *testing.T) {
 	}
 }
 
+func TestSetupDiscoveryAndCreateAreRBACBackedAndIdempotent(t *testing.T) {
+	t.Helper()
+	var created map[string]any
+	createCalls := 0
+	everest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+testUserJWT {
+			t.Errorf("authorization = %q", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/v1/clusters/main/namespaces":
+			_, _ = w.Write([]byte(`["team"]`))
+		case r.URL.Path == "/v1/clusters/main/namespaces/team/instances" && r.Method == http.MethodGet:
+			items := []any{map[string]any{
+				"metadata": map[string]any{"name": "catalog"},
+				"spec": map[string]any{
+					"providerRef": map[string]any{"name": "provider-cloudnative-pg"},
+				},
+				"status": map[string]any{
+					"phase": "Provisioned",
+					"conditions": []any{
+						map[string]any{"type": "Ready", "status": "True"},
+					},
+				},
+			}}
+			if created != nil {
+				items = append(items, created)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+		case r.URL.Path == "/v1/clusters/main/namespaces/team/backup-storages":
+			_, _ = w.Write([]byte(`{"items":[
+				{"metadata":{"name":"lake-data"},"spec":{"backupStorageClassRef":{"name":"s3"}},"status":{"conditions":[{"type":"Accepted","status":"True"}]}},
+				{"metadata":{"name":"azure-data"},"spec":{"backupStorageClassRef":{"name":"azure"}},"status":{"conditions":[{"type":"Accepted","status":"True"}]}}
+			]}`))
+		case strings.HasPrefix(r.URL.Path, "/v1/clusters/main/namespaces/team/instances/") &&
+			r.Method == http.MethodGet:
+			if created == nil {
+				http.Error(w, `not found`, http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(created)
+		case r.URL.Path == "/v1/clusters/main/namespaces/team/instances" &&
+			r.Method == http.MethodPost:
+			createCalls++
+			if err := json.NewDecoder(r.Body).Decode(&created); err != nil {
+				t.Fatal(err)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(created)
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer everest.Close()
+	handler, _ := testBackend(t, everest.URL)
+
+	discovery := httptest.NewRequest(http.MethodGet, "/api/setup/discovery", nil)
+	discovery.Header.Set("Authorization", "Bearer "+testUserJWT)
+	discoveryResponse := httptest.NewRecorder()
+	handler.ServeHTTP(discoveryResponse, discovery)
+	if discoveryResponse.Code != http.StatusOK ||
+		!strings.Contains(discoveryResponse.Body.String(), `"name":"catalog"`) ||
+		!strings.Contains(discoveryResponse.Body.String(), `"name":"lake-data"`) ||
+		strings.Contains(discoveryResponse.Body.String(), `"name":"azure-data"`) {
+		t.Fatalf("discovery = %d %s", discoveryResponse.Code, discoveryResponse.Body.String())
+	}
+
+	rejected := httptest.NewRequest(
+		http.MethodPost,
+		"/api/setup",
+		strings.NewReader(`{"namespace":"team","catalog":"catalog","storage":"azure-data"}`),
+	)
+	rejected.Header.Set("Authorization", "Bearer "+testUserJWT)
+	rejectedResponse := httptest.NewRecorder()
+	handler.ServeHTTP(rejectedResponse, rejected)
+	if rejectedResponse.Code != http.StatusBadRequest {
+		t.Fatalf("non-s3 setup = %d %s", rejectedResponse.Code, rejectedResponse.Body.String())
+	}
+
+	body := `{"namespace":"team","catalog":"catalog","storage":"lake-data"}`
+	for index := 0; index < 2; index++ {
+		request := httptest.NewRequest(http.MethodPost, "/api/setup", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+testUserJWT)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusCreated && response.Code != http.StatusOK {
+			t.Fatalf("setup %d = %d %s", index, response.Code, response.Body.String())
+		}
+	}
+	if createCalls != 1 {
+		t.Fatalf("OpenEverest create calls = %d, want 1", createCalls)
+	}
+	spec, _ := created["spec"].(map[string]any)
+	parameters, _ := spec["parameters"].(map[string]any)
+	catalog, _ := parameters["catalog"].(map[string]any)
+	storage, _ := parameters["storage"].(map[string]any)
+	if catalog["instanceRef"] != "catalog" || storage["name"] != "lake-data" ||
+		spec["version"] != nil || spec["components"] != nil {
+		t.Fatalf("created Instance = %#v", created)
+	}
+}
+
 func TestCallerJWTSupportsProxyBearerToken(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/api/instances", nil)
 	request.Header.Set("Authorization", "Bearer user-token")
@@ -838,7 +940,7 @@ func TestQueryProxyRejectsCallerWithoutConnectionAccess(t *testing.T) {
 	}
 }
 
-func TestQueryProxyRejectsCallerWithoutDuckDBGrant(t *testing.T) {
+func TestQueryProxyAcceptsCallerOpenEverestReadAccessWithoutDuckDBGrant(t *testing.T) {
 	everest := newEverestServer(t, true)
 	defer everest.Close()
 	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
@@ -852,7 +954,7 @@ func TestQueryProxyRejectsCallerWithoutDuckDBGrant(t *testing.T) {
 	request.Header.Set("X-Everest-User", "e30.eyJzdWIiOiJib2I6bG9naW4ifQ.sig")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusForbidden {
+	if response.Code != http.StatusConflict {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 	}
 }
