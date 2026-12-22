@@ -16929,7 +16929,7 @@ function hv(e, t, n, r = 100) {
 	].map(pv).join(".")} WHERE ${n == null ? `${pv(t)} IS NULL` : `${pv(t)} = ${mv(n)}`} LIMIT ${r}`;
 }
 async function gv(e) {
-	let { query: t } = await uv(e, "SELECT table_catalog, table_schema, table_name, table_type\n     FROM information_schema.tables\n     WHERE table_schema NOT IN ('information_schema', 'pg_catalog')\n     ORDER BY table_catalog, table_schema, table_name");
+	let { query: t } = await uv(e, "SELECT table_catalog, table_schema, table_name, table_type\n     FROM information_schema.tables\n     WHERE table_schema NOT IN ('information_schema', 'pg_catalog')\n       AND NOT starts_with(table_name, '__plugin_duckdb_')\n     ORDER BY table_catalog, table_schema, table_name");
 	return t.rows.map((e) => ({
 		catalog: String(e.table_catalog ?? ""),
 		schema: String(e.table_schema ?? ""),

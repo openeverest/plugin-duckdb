@@ -478,6 +478,7 @@ export async function fetchTables(endpoint: DuckDBEndpoint): Promise<TableRef[]>
     `SELECT table_catalog, table_schema, table_name, table_type
      FROM information_schema.tables
      WHERE table_schema NOT IN ('information_schema', 'pg_catalog')
+       AND NOT starts_with(table_name, '__plugin_duckdb_')
      ORDER BY table_catalog, table_schema, table_name`,
   );
   return query.rows.map((row) => ({
