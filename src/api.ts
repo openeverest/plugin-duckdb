@@ -9,6 +9,25 @@ export interface DuckLakeInstance {
   grantedRoles?: string[];
 }
 
+export interface SetupResource {
+  namespace: string;
+  name: string;
+  provider?: string;
+  ready: boolean;
+}
+
+export interface SetupNamespace {
+  namespace: string;
+  catalogs: SetupResource[];
+  storages: SetupResource[];
+}
+
+export interface SetupDiscovery {
+  k8sCluster: string;
+  namespaces: SetupNamespace[];
+  lakes: SetupResource[];
+}
+
 export interface DuckDBEndpoint {
   name: string;
   namespace: string;
@@ -212,6 +231,24 @@ export function endpointKey(endpoint: DuckDBEndpoint): string {
 export async function fetchInstances(): Promise<DuckLakeInstance[]> {
   const data = (await apiFetch("/instances")) as { instances?: DuckLakeInstance[] };
   return data.instances ?? [];
+}
+
+export async function fetchSetupDiscovery(): Promise<SetupDiscovery> {
+  return (await apiFetch("/setup/discovery")) as SetupDiscovery;
+}
+
+export async function createSetup(
+  namespace: string,
+  catalog: string,
+  storage: string,
+  name: string,
+): Promise<SetupResource> {
+  const data = (await apiFetch("/setup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ namespace, catalog, storage, name }),
+  })) as { instance: SetupResource };
+  return data.instance;
 }
 
 export async function fetchEndpoints(): Promise<DuckDBEndpoint[]> {

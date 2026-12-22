@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -87,6 +89,292 @@ func TestListInstancesDoesNotExposeConnectionSecretNames(t *testing.T) {
 		!strings.Contains(response.Body.String(), `"name":"analytics"`) ||
 		strings.Contains(response.Body.String(), "analytics-conn") {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
+func TestSetupDiscoveryAndCreateAreRBACBackedAndIdempotent(t *testing.T) {
+	t.Helper()
+	var created map[string]any
+	createCalls := 0
+	everest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+testUserJWT {
+			t.Errorf("authorization = %q", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/v1/clusters/main/namespaces":
+			_, _ = w.Write([]byte(`["team"]`))
+		case r.URL.Path == "/v1/clusters/main/providers/ducklake":
+			_, _ = w.Write([]byte(`{
+				"spec":{
+					"defaultVersion":"7.2.0",
+					"components":{"lakehouse":{"type":"ducklake-v2"}},
+					"versions":[{"name":"7.2.0","components":{"lakehouse":"9.4.1"}}]
+				}
+			}`))
+		case r.URL.Path == "/v1/clusters/main/namespaces/team/instances" && r.Method == http.MethodGet:
+			items := []any{map[string]any{
+				"metadata": map[string]any{"name": "catalog"},
+				"spec": map[string]any{
+					"providerRef": map[string]any{"name": "provider-cloudnative-pg"},
+				},
+				"status": map[string]any{
+					"phase": "Provisioned",
+					"conditions": []any{
+						map[string]any{"type": "Ready", "status": "True"},
+					},
+				},
+			}}
+			if created != nil {
+				items = append(items, created)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+		case r.URL.Path == "/v1/clusters/main/namespaces/team/backup-storages":
+			_, _ = w.Write([]byte(`{"items":[
+				{"metadata":{"name":"lake-data","generation":2},"spec":{"type":"s3"}},
+				{"metadata":{"name":"legacy-s3","generation":3},"spec":{"backupStorageClassRef":{"name":"s3"}},"status":{"conditions":[{"type":"Accepted","status":"True","observedGeneration":3}]}},
+				{"metadata":{"name":"stale-s3","generation":3},"spec":{"type":"s3"},"status":{"conditions":[{"type":"Accepted","status":"True","observedGeneration":2}]}},
+				{"metadata":{"name":"rejected-s3","generation":1},"spec":{"type":"s3"},"status":{"conditions":[{"type":"Accepted","status":"False","observedGeneration":1}]}},
+				{"metadata":{"name":"deleting-s3","deletionTimestamp":"2026-12-22T09:00:00Z"},"spec":{"type":"s3"}},
+				{"metadata":{"name":"azure-data"},"spec":{"type":"azure"}}
+			]}`))
+		case strings.HasPrefix(r.URL.Path, "/v1/clusters/main/namespaces/team/instances/") &&
+			r.Method == http.MethodGet:
+			if created == nil {
+				http.Error(w, `not found`, http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(created)
+		case r.URL.Path == "/v1/clusters/main/namespaces/team/instances" &&
+			r.Method == http.MethodPost:
+			createCalls++
+			if err := json.NewDecoder(r.Body).Decode(&created); err != nil {
+				t.Fatal(err)
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(created)
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer everest.Close()
+	handler, _ := testBackend(t, everest.URL)
+
+	discovery := httptest.NewRequest(http.MethodGet, "/api/setup/discovery", nil)
+	discovery.Header.Set("Authorization", "Bearer "+testUserJWT)
+	discoveryResponse := httptest.NewRecorder()
+	handler.ServeHTTP(discoveryResponse, discovery)
+	if discoveryResponse.Code != http.StatusOK ||
+		!strings.Contains(discoveryResponse.Body.String(), `"name":"catalog"`) ||
+		!strings.Contains(discoveryResponse.Body.String(), `"name":"lake-data"`) ||
+		!strings.Contains(discoveryResponse.Body.String(), `"name":"legacy-s3"`) ||
+		strings.Contains(discoveryResponse.Body.String(), `"name":"stale-s3"`) ||
+		strings.Contains(discoveryResponse.Body.String(), `"name":"rejected-s3"`) ||
+		strings.Contains(discoveryResponse.Body.String(), `"name":"deleting-s3"`) ||
+		strings.Contains(discoveryResponse.Body.String(), `"name":"azure-data"`) {
+		t.Fatalf("discovery = %d %s", discoveryResponse.Code, discoveryResponse.Body.String())
+	}
+
+	rejected := httptest.NewRequest(
+		http.MethodPost,
+		"/api/setup",
+		strings.NewReader(`{"namespace":"team","catalog":"catalog","storage":"azure-data"}`),
+	)
+	rejected.Header.Set("Authorization", "Bearer "+testUserJWT)
+	rejectedResponse := httptest.NewRecorder()
+	handler.ServeHTTP(rejectedResponse, rejected)
+	if rejectedResponse.Code != http.StatusBadRequest {
+		t.Fatalf("non-s3 setup = %d %s", rejectedResponse.Code, rejectedResponse.Body.String())
+	}
+
+	body := `{"namespace":"team","catalog":"catalog","storage":"lake-data"}`
+	for index := 0; index < 2; index++ {
+		request := httptest.NewRequest(http.MethodPost, "/api/setup", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+testUserJWT)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusCreated && response.Code != http.StatusOK {
+			t.Fatalf("setup %d = %d %s", index, response.Code, response.Body.String())
+		}
+	}
+	if createCalls != 1 {
+		t.Fatalf("OpenEverest create calls = %d, want 1", createCalls)
+	}
+	spec, _ := created["spec"].(map[string]any)
+	parameters, _ := spec["parameters"].(map[string]any)
+	catalog, _ := parameters["catalog"].(map[string]any)
+	storage, _ := parameters["storage"].(map[string]any)
+	components, _ := spec["components"].(map[string]any)
+	lakehouse, _ := components["lakehouse"].(map[string]any)
+	if catalog["instanceRef"] != "catalog" || storage["name"] != "lake-data" ||
+		spec["version"] != "7.2.0" ||
+		lakehouse["type"] != "ducklake-v2" ||
+		lakehouse["version"] != "9.4.1" {
+		t.Fatalf("created Instance = %#v", created)
+	}
+
+	for name, want := range map[string]int{
+		"Sales":                 http.StatusBadRequest,
+		"1lake":                 http.StatusBadRequest,
+		strings.Repeat("a", 23): http.StatusBadRequest,
+		"sales":                 http.StatusCreated,
+	} {
+		created = nil
+		request := httptest.NewRequest(http.MethodPost, "/api/setup", strings.NewReader(
+			`{"namespace":"team","catalog":"catalog","storage":"lake-data","name":"`+name+`"}`,
+		))
+		request.Header.Set("Authorization", "Bearer "+testUserJWT)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatalf("setup name %q = %d %s", name, response.Code, response.Body.String())
+		}
+		if want != http.StatusCreated {
+			continue
+		}
+		metadata, _ := created["metadata"].(map[string]any)
+		if metadata["name"] != name {
+			t.Fatalf("created name = %v, want %q", metadata["name"], name)
+		}
+	}
+}
+
+func TestResolveDuckLakeDefaultsFailsExplicitly(t *testing.T) {
+	tests := []struct {
+		name     string
+		provider string
+		message  string
+	}{
+		{
+			name:     "missing default",
+			provider: `{"spec":{"components":{"lakehouse":{"type":"ducklake"}}}}`,
+			message:  "DuckLake Provider has no default version",
+		},
+		{
+			name:     "missing component",
+			provider: `{"spec":{"defaultVersion":"1","components":{},"versions":[{"name":"1"}]}}`,
+			message:  "DuckLake Provider has no lakehouse component",
+		},
+		{
+			name:     "default bundle absent",
+			provider: `{"spec":{"defaultVersion":"1","components":{"lakehouse":{"type":"ducklake"}}}}`,
+			message:  `DuckLake Provider default version "1" is not available`,
+		},
+		{
+			name:     "bundle lacks lakehouse",
+			provider: `{"spec":{"defaultVersion":"1","components":{"lakehouse":{"type":"ducklake"}},"versions":[{"name":"1"}]}}`,
+			message:  `DuckLake Provider default version "1" has no lakehouse component`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			everest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tt.provider))
+			}))
+			defer everest.Close()
+			backend := &backendServer{
+				everestURL: everest.URL,
+				httpClient: everest.Client(),
+			}
+			_, _, err := backend.resolveDuckLakeDefaults(t.Context(), testUserJWT, "main")
+			var requestErr *everestError
+			if !errors.As(err, &requestErr) || requestErr.status != http.StatusBadGateway ||
+				requestErr.body != tt.message {
+				t.Fatalf("error = %#v", err)
+			}
+		})
+	}
+}
+
+func TestSetupDiscoveryReturnsEmptyArrays(t *testing.T) {
+	everest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/clusters/main/namespaces":
+			_, _ = w.Write([]byte(`["catalog-only","storage-only"]`))
+		case "/v1/clusters/main/namespaces/catalog-only/instances":
+			_, _ = w.Write([]byte(`{"items":[{
+				"metadata":{"name":"catalog"},
+				"spec":{"providerRef":{"name":"provider-cloudnative-pg"}},
+				"status":{"phase":"Provisioned","conditions":[{"type":"Ready","status":"True"}]}
+			}]}`))
+		case "/v1/clusters/main/namespaces/catalog-only/backup-storages",
+			"/v1/clusters/main/namespaces/storage-only/instances":
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		case "/v1/clusters/main/namespaces/storage-only/backup-storages":
+			_, _ = w.Write([]byte(`{"items":[{"metadata":{"name":"storage"},"spec":{"type":"s3"}}]}`))
+		default:
+			http.Error(w, "unexpected path", http.StatusNotFound)
+		}
+	}))
+	defer everest.Close()
+	handler, _ := testBackend(t, everest.URL)
+
+	request := httptest.NewRequest(http.MethodGet, "/api/setup/discovery", nil)
+	request.Header.Set("Authorization", "Bearer "+testUserJWT)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var discovery map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &discovery); err != nil {
+		t.Fatal(err)
+	}
+	namespaces, ok := discovery["namespaces"].([]any)
+	if !ok || len(namespaces) != 2 {
+		t.Fatalf("namespaces = %#v", discovery["namespaces"])
+	}
+	byName := make(map[string]map[string]any)
+	for _, value := range namespaces {
+		namespace, ok := value.(map[string]any)
+		if !ok {
+			t.Fatalf("namespace = %#v", value)
+		}
+		byName[namespace["namespace"].(string)] = namespace
+	}
+	if storages, ok := byName["catalog-only"]["storages"].([]any); !ok || len(storages) != 0 {
+		t.Fatalf("catalog-only storages = %#v", byName["catalog-only"]["storages"])
+	}
+	if catalogs, ok := byName["storage-only"]["catalogs"].([]any); !ok || len(catalogs) != 0 {
+		t.Fatalf("storage-only catalogs = %#v", byName["storage-only"]["catalogs"])
+	}
+	lakes, ok := discovery["lakes"].([]any)
+	if !ok || len(lakes) != 0 {
+		t.Fatalf("lakes = %#v", discovery["lakes"])
+	}
+}
+
+func TestPluginChartDelegatesSetupPermissions(t *testing.T) {
+	template, err := os.ReadFile("../../charts/plugin-duckdb/templates/plugin.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := string(template)
+	for _, permission := range []string{
+		"- verb: create\n          resource: instances",
+		"- verb: read\n          resource: backup-storages",
+		"- verb: read\n          resource: providers",
+	} {
+		if !strings.Contains(manifest, permission) {
+			t.Fatalf("Plugin chart is missing delegated permission %q", permission)
+		}
+	}
+}
+
+func TestPluginChartDeclaresDuckLakeClusterAction(t *testing.T) {
+	template, err := os.ReadFile("../../charts/plugin-duckdb/templates/plugin.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := string(template)
+	for _, value := range []string{
+		"- type: clusterAction",
+		"label: Open DuckDB Explorer",
+	} {
+		if !strings.Contains(manifest, value) {
+			t.Fatalf("Plugin chart is missing clusterAction metadata %q", value)
+		}
 	}
 }
 

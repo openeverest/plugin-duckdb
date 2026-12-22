@@ -10,8 +10,10 @@ Every API call requires the caller bearer token forwarded by the OpenEverest
 plugin proxy. The backend also accepts the legacy `X-Everest-User` header.
 Before an endpoint is listed, changed, queried, or deleted, the backend matches
 it to a caller-visible DuckLake Instance and verifies access to that Instance's
-connection endpoint. The endpoint query token remains in the backend; only the
-query result reaches the browser.
+connection endpoint. The caller also needs a DuckDB access grant for the lake,
+including for read-only use: add a user named after your OpenEverest login in
+the Instance's Access tab, provided by the User Management plugin. The endpoint
+query token remains in the backend; only the query result reaches the browser.
 
 The plugin backend has a ServiceAccount separate from the controller. It can
 manage `DuckDBEndpoint` resources and read endpoint query-token Secrets, but it
@@ -23,6 +25,8 @@ Secrets.
 | Route | Purpose |
 | --- | --- |
 | `GET /api/instances` | List caller-visible DuckLake Instances without connection Secrets |
+| `GET /api/setup/discovery` | List eligible ready PostgreSQL and S3 BackupStorage resources |
+| `POST /api/setup` | Create a named DuckLake Instance on a selected catalog and storage, or reuse it if it already matches |
 | `GET /api/endpoints` | List endpoints backed by caller-visible DuckLake Instances |
 | `POST /api/endpoints` | Create an idempotent read-only endpoint |
 | `DELETE /api/endpoints/{namespace}/{endpoint}` | Delete an authorized endpoint |

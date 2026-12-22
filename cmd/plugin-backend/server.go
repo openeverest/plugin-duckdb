@@ -198,6 +198,8 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 	})
 	mux.HandleFunc("GET /api/endpoints", server.handleListEndpoints)
 	mux.HandleFunc("GET /api/instances", server.handleListInstances)
+	mux.HandleFunc("GET /api/setup/discovery", server.handleSetupDiscovery)
+	mux.HandleFunc("POST /api/setup", server.handleCreateSetup)
 	mux.HandleFunc("POST /api/endpoints", server.handleCreateEndpoint)
 	mux.HandleFunc("DELETE /api/endpoints/{namespace}/{endpoint}", server.handleDeleteEndpoint)
 	mux.HandleFunc("POST /api/query", server.handleProxyQuery)
