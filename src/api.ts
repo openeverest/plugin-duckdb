@@ -241,11 +241,12 @@ export async function createSetup(
   namespace: string,
   catalog: string,
   storage: string,
+  name: string,
 ): Promise<SetupResource> {
   const data = (await apiFetch("/setup", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ namespace, catalog, storage }),
+    body: JSON.stringify({ namespace, catalog, storage, name }),
   })) as { instance: SetupResource };
   return data.instance;
 }

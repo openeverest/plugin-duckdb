@@ -10,7 +10,3 @@ export function trackedSetupLake(
       item.namespace === current.namespace && item.name === current.name,
   );
 }
-
-export function hasExistingReadyLake(lakes: SetupResource[]): boolean {
-  return lakes.some((item) => item.ready);
-}

@@ -60,6 +60,7 @@ import {
   type QueryResult,
   type TableRef,
 } from "./api";
+import { CreateEndpointDialog } from "./endpoint-dialog";
 import { endpointAcceptsQueries, endpointState } from "./endpoint-state";
 import {
   ImportDataDrawer,
@@ -106,7 +107,7 @@ export function DuckDBExplorer({
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
-  const [endpointAttempt, setEndpointAttempt] = useState("");
+  const [createEndpointOpen, setCreateEndpointOpen] = useState(false);
   const [firstQuerySucceeded, setFirstQuerySucceeded] = useState(false);
   const [running, setRunning] = useState(false);
   const [activeQueryID, setActiveQueryID] = useState("");
@@ -274,22 +275,20 @@ export function DuckDBExplorer({
     };
   }, [endpoint]);
 
-  const createEndpoint = async () => {
+  const createEndpoint = async (
+    autoscaling?: DuckDBEndpoint["autoscaling"],
+  ) => {
     if (!instance) return;
     setCreating(true);
     setError("");
     try {
-      const created = await createReadOnlyEndpoint(instance);
+      const created = await createReadOnlyEndpoint(instance, autoscaling);
       setEndpoints((current) => [
         ...current.filter((item) => endpointKey(item) !== endpointKey(created)),
         created,
       ]);
       setSelectedEndpoint(endpointKey(created));
-      const ready = await waitForEndpointReady(created);
-      setEndpoints((current) => [
-        ...current.filter((item) => endpointKey(item) !== endpointKey(ready)),
-        ready,
-      ]);
+      setCreateEndpointOpen(false);
       await refresh();
     } catch (createError) {
       setError(createError instanceof Error ? createError.message : String(createError));
@@ -297,20 +296,6 @@ export function DuckDBExplorer({
       setCreating(false);
     }
   };
-
-  useEffect(() => {
-    if (
-      !instance ||
-      !instanceKey(instance) ||
-      instanceEndpoints.length > 0 ||
-      endpointAttempt === instanceKey(instance) ||
-      creating
-    ) {
-      return;
-    }
-    setEndpointAttempt(instanceKey(instance));
-    void createEndpoint();
-  }, [creating, endpointAttempt, instance, instanceEndpoints.length]);
 
   const execute = async (statement = sql) => {
     if (!endpoint || !statement.trim()) return;
@@ -555,11 +540,14 @@ export function DuckDBExplorer({
               </FormControl>
             )}
             {instance && instanceEndpoints.length === 0 && (
-              <Alert severity="info">
-                {creating
-                  ? "Preparing a read-only query endpoint…"
-                  : "The read-only query endpoint is not ready."}
-              </Alert>
+              <Button
+                variant="contained"
+                startIcon={<StorageIcon />}
+                disabled={creating}
+                onClick={() => setCreateEndpointOpen(true)}
+              >
+                Create read-only endpoint
+              </Button>
             )}
             {endpoint && (
               <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
@@ -923,6 +911,12 @@ export function DuckDBExplorer({
         sourceAdapters={importSourceAdapters}
         onClose={closeImport}
         onCreate={createImport}
+      />
+      <CreateEndpointDialog
+        open={createEndpointOpen}
+        creating={creating}
+        onClose={() => setCreateEndpointOpen(false)}
+        onCreate={createEndpoint}
       />
     </Box>
   );

@@ -243,8 +243,7 @@ func (s *backendServer) handleListInstances(w http.ResponseWriter, r *http.Reque
 			writeEntitlementError(w, err)
 			return
 		}
-		_, connectionErr := s.getInstanceConnection(r.Context(), jwt, instance)
-		if roleAllows(roles, roleRead) || connectionErr == nil {
+		if roleAllows(roles, roleRead) {
 			instance.GrantedRoles = roles
 			allowed = append(allowed, instance)
 		}
@@ -303,14 +302,8 @@ func (s *backendServer) handleListEndpoints(w http.ResponseWriter, r *http.Reque
 		if endpoint.Spec.AccessMode == duckdbv1alpha1.AccessModeReadWrite {
 			required = roleReadWrite
 		}
-		if !roleAllows(roles, required) && required != roleRead {
+		if !roleAllows(roles, required) {
 			continue
-		}
-		if required == roleRead {
-			if _, err := s.getInstanceConnection(r.Context(), jwt, instance); err != nil {
-				writeEverestError(w, err)
-				return
-			}
 		}
 		endpoints = append(endpoints, viewEndpoint(endpoint, instance, roles))
 	}
@@ -381,7 +374,7 @@ func (s *backendServer) handleCreateEndpoint(w http.ResponseWriter, r *http.Requ
 		writeEntitlementError(w, err)
 		return
 	}
-	if !roleAllows(roles, requiredRole) && requiredRole != roleRead {
+	if !roleAllows(roles, requiredRole) {
 		apiError(w, http.StatusForbidden, "DuckDB endpoint grant does not allow this access mode")
 		return
 	}
@@ -1376,7 +1369,7 @@ func (s *backendServer) authorizeEndpoint(
 		if err != nil {
 			return "", nil, duckLakeInstance{}, err
 		}
-		if !roleAllows(roles, requiredRole) && requiredRole != roleRead {
+		if !roleAllows(roles, requiredRole) {
 			return "", nil, duckLakeInstance{}, &everestError{
 				status: http.StatusForbidden,
 				body:   "DuckDB endpoint grant does not allow this action",

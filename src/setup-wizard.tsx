@@ -8,10 +8,12 @@ import {
   CircularProgress,
   FormControl,
   InputLabel,
+  Link,
   MenuItem,
   Paper,
   Select,
   Stack,
+  TextField,
   Typography,
 } from "@mui/material";
 import {
@@ -20,7 +22,7 @@ import {
   type SetupDiscovery,
   type SetupResource,
 } from "./api";
-import { hasExistingReadyLake, trackedSetupLake } from "./setup-state";
+import { trackedSetupLake } from "./setup-state";
 
 export function SetupWizard({ onReady }: { onReady: () => Promise<void> }) {
   const [discovery, setDiscovery] = useState<SetupDiscovery>();
@@ -28,6 +30,8 @@ export function SetupWizard({ onReady }: { onReady: () => Promise<void> }) {
   const [catalog, setCatalog] = useState("");
   const [storage, setStorage] = useState("");
   const [lake, setLake] = useState<SetupResource>();
+  const [name, setName] = useState("lake");
+  const [createAnother, setCreateAnother] = useState(false);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
 
@@ -38,10 +42,6 @@ export function SetupWizard({ onReady }: { onReady: () => Promise<void> }) {
       const trackedLake = trackedSetupLake(next.lakes, lake);
       if (trackedLake) {
         setLake(trackedLake);
-      }
-      if (trackedLake?.ready || (!lake && hasExistingReadyLake(next.lakes))) {
-        await onReady();
-        return;
       }
       if (!namespace) {
         const nextNamespace = next.namespaces.find(
@@ -58,7 +58,7 @@ export function SetupWizard({ onReady }: { onReady: () => Promise<void> }) {
     } finally {
       setBusy(false);
     }
-  }, [lake, namespace, onReady]);
+  }, [lake, namespace]);
 
   useEffect(() => {
     void refresh();
@@ -75,6 +75,16 @@ export function SetupWizard({ onReady }: { onReady: () => Promise<void> }) {
     [discovery, namespace],
   );
 
+  // A ready lake the Explorer still does not list is one the caller has no
+  // DuckDB user on yet.
+  const needsAccess = lake
+    ? lake.ready
+      ? [lake]
+      : []
+    : createAnother
+      ? []
+      : (discovery?.lakes.filter((item) => item.ready) ?? []);
+
   const selectNamespace = (value: string) => {
     const next = discovery?.namespaces.find((item) => item.namespace === value);
     setNamespace(value);
@@ -86,7 +96,7 @@ export function SetupWizard({ onReady }: { onReady: () => Promise<void> }) {
     setBusy(true);
     setError("");
     try {
-      setLake(await createSetup(namespace, catalog, storage));
+      setLake(await createSetup(namespace, catalog, storage, name.trim()));
     } catch (setupError) {
       setError(setupError instanceof Error ? setupError.message : String(setupError));
     } finally {
@@ -100,12 +110,16 @@ export function SetupWizard({ onReady }: { onReady: () => Promise<void> }) {
         <Stack spacing={2.5}>
           <Stack direction="row" alignItems="center" spacing={1}>
             <StorageIcon color="primary" />
-            <Typography variant="h5">Set up your first DuckLake</Typography>
+            <Typography variant="h5">
+              {needsAccess.length ? "Add your DuckDB user" : "Set up your first DuckLake"}
+            </Typography>
           </Stack>
-          <Typography color="text.secondary">
-            Choose an existing ready PostgreSQL instance and an S3 backup
-            storage. DuckLake is created with the provider defaults; no YAML is required.
-          </Typography>
+          {!needsAccess.length && (
+            <Typography color="text.secondary">
+              Choose an existing ready PostgreSQL instance and an S3 backup
+              storage. DuckLake is created with the provider defaults; no YAML is required.
+            </Typography>
+          )}
           {error && <Alert severity="error">{error}</Alert>}
           {busy && !lake && (
             <Stack direction="row" spacing={1} alignItems="center">
@@ -113,14 +127,50 @@ export function SetupWizard({ onReady }: { onReady: () => Promise<void> }) {
               <Typography>Checking available resources…</Typography>
             </Stack>
           )}
-          {lake ? (
-            <Alert severity={lake.ready ? "success" : "info"}>
-              {lake.ready
-                ? `${lake.namespace}/${lake.name} is Ready. Preparing its Explorer…`
-                : `Waiting for ${lake.namespace}/${lake.name} to become Ready…`}
+          {needsAccess.length ? (
+            <>
+              <Typography>
+                DuckDB access is per user. Open the lake's Access tab and add a
+                user named after your OpenEverest username or email, with read
+                and write access. The tab comes from the User Management plugin.
+              </Typography>
+              {needsAccess.map((item) => (
+                <Link
+                  key={`${item.namespace}/${item.name}`}
+                  href={`/databases/${item.namespace}/${item.name}/access`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Open access for {item.namespace}/{item.name}
+                </Link>
+              ))}
+              <Stack direction="row" spacing={1}>
+                <Button variant="contained" onClick={() => void onReady()}>
+                  Check again
+                </Button>
+                <Button
+                  onClick={() => {
+                    setLake(undefined);
+                    setCreateAnother(true);
+                  }}
+                >
+                  Create another lake
+                </Button>
+              </Stack>
+            </>
+          ) : lake ? (
+            <Alert severity="info">
+              Waiting for {lake.namespace}/{lake.name} to become Ready…
             </Alert>
           ) : (
             <>
+              <TextField
+                label="Lake name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                inputProps={{ maxLength: 22 }}
+                helperText="Lowercase letters, digits and '-', starting with a letter."
+              />
               <FormControl fullWidth disabled={busy || !discovery?.namespaces.length}>
                 <InputLabel id="setup-namespace-label">Namespace</InputLabel>
                 <Select
@@ -175,7 +225,7 @@ export function SetupWizard({ onReady }: { onReady: () => Promise<void> }) {
               <Button
                 variant="contained"
                 startIcon={busy ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
-                disabled={busy || !namespace || !catalog || !storage}
+                disabled={busy || !namespace || !catalog || !storage || !name.trim()}
                 onClick={() => void submit()}
               >
                 Create DuckLake

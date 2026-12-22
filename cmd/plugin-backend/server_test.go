@@ -212,6 +212,31 @@ func TestSetupDiscoveryAndCreateAreRBACBackedAndIdempotent(t *testing.T) {
 		lakehouse["version"] != "9.4.1" {
 		t.Fatalf("created Instance = %#v", created)
 	}
+
+	for name, want := range map[string]int{
+		"Sales":                 http.StatusBadRequest,
+		"1lake":                 http.StatusBadRequest,
+		strings.Repeat("a", 23): http.StatusBadRequest,
+		"sales":                 http.StatusCreated,
+	} {
+		created = nil
+		request := httptest.NewRequest(http.MethodPost, "/api/setup", strings.NewReader(
+			`{"namespace":"team","catalog":"catalog","storage":"lake-data","name":"`+name+`"}`,
+		))
+		request.Header.Set("Authorization", "Bearer "+testUserJWT)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatalf("setup name %q = %d %s", name, response.Code, response.Body.String())
+		}
+		if want != http.StatusCreated {
+			continue
+		}
+		metadata, _ := created["metadata"].(map[string]any)
+		if metadata["name"] != name {
+			t.Fatalf("created name = %v, want %q", metadata["name"], name)
+		}
+	}
 }
 
 func TestResolveDuckLakeDefaultsFailsExplicitly(t *testing.T) {
@@ -1101,7 +1126,7 @@ func TestQueryProxyRejectsCallerWithoutConnectionAccess(t *testing.T) {
 	}
 }
 
-func TestQueryProxyAcceptsCallerOpenEverestReadAccessWithoutDuckDBGrant(t *testing.T) {
+func TestQueryProxyRejectsCallerWithoutDuckDBGrant(t *testing.T) {
 	everest := newEverestServer(t, true)
 	defer everest.Close()
 	endpoint := testEndpoint("analytics-duckdb", "analytics-conn")
@@ -1115,7 +1140,7 @@ func TestQueryProxyAcceptsCallerOpenEverestReadAccessWithoutDuckDBGrant(t *testi
 	request.Header.Set("X-Everest-User", "e30.eyJzdWIiOiJib2I6bG9naW4ifQ.sig")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusConflict {
+	if response.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
 	}
 }

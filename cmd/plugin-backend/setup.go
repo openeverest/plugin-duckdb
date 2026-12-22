@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const (
@@ -44,7 +46,11 @@ type setupRequest struct {
 	Namespace  string `json:"namespace"`
 	Catalog    string `json:"catalog"`
 	Storage    string `json:"storage"`
+	Name       string `json:"name,omitempty"`
 }
+
+// Leaves room for the suffixes of resources named after the Instance.
+const maxLakeNameLength = 22
 
 type duckLakeProviderContract struct {
 	Spec struct {
@@ -121,6 +127,16 @@ func (s *backendServer) handleCreateSetup(w http.ResponseWriter, r *http.Request
 		apiError(w, http.StatusBadRequest, "namespace, catalog, and storage are required")
 		return
 	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = setupInstanceName(req.Catalog, req.Storage)
+	} else if len(name) > maxLakeNameLength || len(validation.IsDNS1035Label(name)) > 0 {
+		apiError(w, http.StatusBadRequest, fmt.Sprintf(
+			"name must be at most %d characters of a-z, 0-9 and '-', starting with a letter",
+			maxLakeNameLength,
+		))
+		return
+	}
 	discovery, err := s.discoverSetup(r.Context(), jwt, req.K8sCluster)
 	if err != nil {
 		writeEverestError(w, err)
@@ -134,7 +150,6 @@ func (s *backendServer) handleCreateSetup(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	name := setupInstanceName(req.Catalog, req.Storage)
 	path := fmt.Sprintf(
 		"/v1/clusters/%s/namespaces/%s/instances/%s",
 		url.PathEscape(discovery.K8sCluster),
@@ -144,7 +159,7 @@ func (s *backendServer) handleCreateSetup(w http.ResponseWriter, r *http.Request
 	existing, getErr := s.getEverestObject(r.Context(), jwt, path)
 	if getErr == nil {
 		if !setupInstanceMatches(existing, req.Catalog, req.Storage) {
-			apiError(w, http.StatusConflict, "DuckLake setup name is already in use")
+			apiError(w, http.StatusConflict, "an Instance with this name already exists; choose another name")
 			return
 		}
 		writeJSON(w, map[string]any{"created": false, "instance": setupResult(existing, req.Namespace, name)})
