@@ -100,7 +100,7 @@ export function SetupWizard({ onReady }: { onReady: () => Promise<void> }) {
             <Typography variant="h5">Set up your first DuckLake</Typography>
           </Stack>
           <Typography color="text.secondary">
-            Choose an existing ready PostgreSQL instance and an accepted backup
+            Choose an existing ready PostgreSQL instance and an S3 backup
             storage. DuckLake is created with the provider defaults; no YAML is required.
           </Typography>
           {error && <Alert severity="error">{error}</Alert>}
@@ -165,7 +165,7 @@ export function SetupWizard({ onReady }: { onReady: () => Promise<void> }) {
               </FormControl>
               {discovery && (!namespace || !catalog || !storage) && (
                 <Alert severity="warning">
-                  A Ready PostgreSQL instance and an Accepted BackupStorage must
+                  A Ready PostgreSQL instance and an S3 BackupStorage must
                   be available in the same namespace.
                 </Alert>
               )}

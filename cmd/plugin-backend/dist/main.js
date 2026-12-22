@@ -16512,7 +16512,7 @@ function b0({ onReady: e }) {
 					}),
 					/* @__PURE__ */ f(Q, {
 						color: "text.secondary",
-						children: "Choose an existing ready PostgreSQL instance and an accepted backup storage. DuckLake is created with the provider defaults; no YAML is required."
+						children: "Choose an existing ready PostgreSQL instance and an S3 backup storage. DuckLake is created with the provider defaults; no YAML is required."
 					}),
 					b && /* @__PURE__ */ f(Uc, {
 						severity: "error",
@@ -16581,7 +16581,7 @@ function b0({ onReady: e }) {
 						}),
 						t && (!r || !a || !m) && /* @__PURE__ */ f(Uc, {
 							severity: "warning",
-							children: "A Ready PostgreSQL instance and an Accepted BackupStorage must be available in the same namespace."
+							children: "A Ready PostgreSQL instance and an S3 BackupStorage must be available in the same namespace."
 						}),
 						/* @__PURE__ */ f(gf, {
 							variant: "contained",

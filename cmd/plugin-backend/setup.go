@@ -53,12 +53,10 @@ type everestListItem struct {
 	} `json:"metadata"`
 	Spec struct {
 		Provider    string `json:"provider"`
+		Type        string `json:"type"`
 		ProviderRef struct {
 			Name string `json:"name"`
 		} `json:"providerRef"`
-		BackupStorageClassRef struct {
-			Name string `json:"name"`
-		} `json:"backupStorageClassRef"`
 	} `json:"spec"`
 	Status struct {
 		Phase               string `json:"phase"`
@@ -242,8 +240,7 @@ func (s *backendServer) discoverSetup(
 			return setupDiscovery{}, err
 		}
 		for _, item := range storages {
-			if item.Spec.BackupStorageClassRef.Name != "s3" ||
-				!conditionTrue(item, "Accepted") {
+			if item.Spec.Type != "s3" {
 				continue
 			}
 			group.Storages = append(group.Storages, setupResource{

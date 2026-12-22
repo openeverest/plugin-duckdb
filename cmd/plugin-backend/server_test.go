@@ -121,8 +121,8 @@ func TestSetupDiscoveryAndCreateAreRBACBackedAndIdempotent(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
 		case r.URL.Path == "/v1/clusters/main/namespaces/team/backup-storages":
 			_, _ = w.Write([]byte(`{"items":[
-				{"metadata":{"name":"lake-data"},"spec":{"backupStorageClassRef":{"name":"s3"}},"status":{"conditions":[{"type":"Accepted","status":"True"}]}},
-				{"metadata":{"name":"azure-data"},"spec":{"backupStorageClassRef":{"name":"azure"}},"status":{"conditions":[{"type":"Accepted","status":"True"}]}}
+				{"metadata":{"name":"lake-data"},"spec":{"type":"s3"}},
+				{"metadata":{"name":"azure-data"},"spec":{"type":"azure"}}
 			]}`))
 		case strings.HasPrefix(r.URL.Path, "/v1/clusters/main/namespaces/team/instances/") &&
 			r.Method == http.MethodGet:

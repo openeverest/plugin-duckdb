@@ -25,7 +25,7 @@ Secrets.
 | Route | Purpose |
 | --- | --- |
 | `GET /api/instances` | List caller-visible DuckLake Instances without connection Secrets |
-| `GET /api/setup/discovery` | List eligible ready PostgreSQL and accepted BackupStorage resources |
+| `GET /api/setup/discovery` | List eligible ready PostgreSQL and S3 BackupStorage resources |
 | `POST /api/setup` | Create or reuse one DuckLake Instance for selected catalog/storage names |
 | `GET /api/endpoints` | List endpoints backed by caller-visible DuckLake Instances |
 | `POST /api/endpoints` | Create an idempotent read-only endpoint |
