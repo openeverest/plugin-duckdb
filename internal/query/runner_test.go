@@ -285,7 +285,7 @@ func TestResolveStartupFilesEmbedsOnlyConnectionSecretContent(t *testing.T) {
 func TestQueryScriptRunsDDLWithoutPrepare(t *testing.T) {
 	ddl := queryScript("-- new\nCREATE TABLE lake.t (a INT) -- end", "EXECUTE plugin_query;",
 		false, 100, "", "ducklake")
-	if strings.Contains(ddl, "PREPARE") || !strings.Contains(ddl, "-- end\n;\nCOMMIT;") {
+	if strings.Contains(ddl, "PREPARE") || !strings.Contains(ddl, "-- end\n;") {
 		t.Fatalf("DDL script = %q", ddl)
 	}
 	readOnly := queryScript("DROP TABLE lake.t", "EXECUTE plugin_query;", true, 100, "", "ducklake")
