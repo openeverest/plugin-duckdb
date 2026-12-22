@@ -18499,26 +18499,33 @@ function cy({ title: e, points: t, bars: n }) {
 	})] });
 }
 function ly({ result: e, columns: t }) {
-	let n = l(() => ny(e, t), [e, t]), r = n.filter((e) => e.numericValues.length > 0), [i, a] = d(r.length >= 2 ? "line" : "bar"), [o, s] = d(r[0]?.name ?? n[0]?.name ?? ""), [u, f] = d(r[1]?.name ?? r[0]?.name ?? ""), h = n.find((e) => e.name === o), g = [
+	let n = l(() => ny(e, t), [e, t]), r = n.filter((e) => e.numericValues.length > 0), i = n.filter((e) => e.numericValues.length === 0).sort((e, t) => t.distinct - e.distinct)[0], a = r.filter((e) => e.numericValues.every((e) => e >= 0)), [o, s] = d(!i && r.length >= 2 ? "line" : "bar"), [u, f] = d(i?.name ?? r[0]?.name ?? ""), [h, g] = d(r[1]?.name ?? r[0]?.name ?? ""), [_, v] = d(i ? a[0]?.name ?? "" : ""), y = a.some((e) => e.name === _) ? _ : "", b = n.find((e) => e.name === u), x = [
 		"bar",
-		...h?.numericValues.length ? ["histogram"] : [],
+		...b?.numericValues.length ? ["histogram"] : [],
 		...r.length >= 2 ? ["line", "scatter"] : []
 	];
 	c(() => {
-		n.some((e) => e.name === o) || s(n[0]?.name ?? ""), n.some((e) => e.name === u) || f(r[0]?.name ?? "");
+		n.some((e) => e.name === u) || f(n[0]?.name ?? ""), n.some((e) => e.name === h) || g(r[0]?.name ?? "");
 	}, [
 		r,
 		n,
-		o,
-		u
+		u,
+		h
 	]), c(() => {
-		g.includes(i) || a(g[0] ?? "bar");
-	}, [g, i]);
-	let _;
-	if (i === "bar" || i === "histogram") {
-		let e = (i === "histogram" && h ? iy(h) : void 0) ?? (h ? ry(h) : []);
-		_ = /* @__PURE__ */ p(cy, {
-			title: `${i === "histogram" ? "Histogram" : "Bar"} of ${o}`,
+		x.includes(o) || s(x[0] ?? "bar");
+	}, [x, o]);
+	let S;
+	if (o === "bar" && y) S = /* @__PURE__ */ p(cy, {
+		title: `${y} by ${u}`,
+		bars: e.rows.slice(0, 10).map((e) => ({
+			label: Qv(e[u]),
+			value: Hv(e[y]) ?? 0
+		}))
+	});
+	else if (o === "bar" || o === "histogram") {
+		let e = (o === "histogram" && b ? iy(b) : void 0) ?? (b ? ry(b) : []);
+		S = /* @__PURE__ */ p(cy, {
+			title: `${o === "histogram" ? "Histogram" : "Bar"} of ${u}`,
 			bars: e.slice(0, 10).map((e) => ({
 				label: e.label,
 				value: e.count
@@ -18526,15 +18533,15 @@ function ly({ result: e, columns: t }) {
 		});
 	} else {
 		let t = e.rows.flatMap((e, t) => {
-			let n = Hv(e[o]), r = Hv(e[u]);
+			let n = Hv(e[u]), r = Hv(e[h]);
 			return n !== void 0 && r !== void 0 ? [{
 				label: `Row ${t + 1}`,
 				x: n,
 				y: r
 			}] : [];
 		});
-		_ = /* @__PURE__ */ p(cy, {
-			title: `${i === "line" ? "Line" : "Scatter"} chart: ${o} by ${u}`,
+		S = /* @__PURE__ */ p(cy, {
+			title: `${o === "line" ? "Line" : "Scatter"} chart: ${u} by ${h}`,
 			points: t
 		});
 	}
@@ -18561,13 +18568,13 @@ function ly({ result: e, columns: t }) {
 						select: !0,
 						size: "small",
 						label: "Chart",
-						value: i,
+						value: o,
 						onChange: (e) => {
 							let t = e.target.value;
-							a(t), t !== "line" && t !== "scatter" || r.some((e) => e.name === o) || s(r[0]?.name ?? "");
+							s(t), t !== "line" && t !== "scatter" || r.some((e) => e.name === u) || f(r[0]?.name ?? "");
 						},
 						sx: { minWidth: 150 },
-						children: g.map((e) => /* @__PURE__ */ p(R_, {
+						children: x.map((e) => /* @__PURE__ */ p(R_, {
 							value: e,
 							children: e[0].toUpperCase() + e.slice(1)
 						}, e))
@@ -18575,21 +18582,38 @@ function ly({ result: e, columns: t }) {
 					/* @__PURE__ */ p(E0, {
 						select: !0,
 						size: "small",
-						label: i === "line" || i === "scatter" ? "X column" : "Column",
-						value: o,
-						onChange: (e) => s(e.target.value),
+						label: o === "line" || o === "scatter" ? "X column" : "Column",
+						value: u,
+						onChange: (e) => f(e.target.value),
 						sx: { minWidth: 180 },
-						children: (i === "line" || i === "scatter" ? r : n).map((e) => /* @__PURE__ */ p(R_, {
+						children: (o === "line" || o === "scatter" ? r : n).map((e) => /* @__PURE__ */ p(R_, {
 							value: e.name,
 							children: e.name
 						}, e.name))
 					}),
-					(i === "line" || i === "scatter") && /* @__PURE__ */ p(E0, {
+					o === "bar" && /* @__PURE__ */ m(E0, {
+						select: !0,
+						size: "small",
+						label: "Value",
+						value: y,
+						onChange: (e) => v(e.target.value),
+						SelectProps: { displayEmpty: !0 },
+						InputLabelProps: { shrink: !0 },
+						sx: { minWidth: 180 },
+						children: [/* @__PURE__ */ p(R_, {
+							value: "",
+							children: "Row count"
+						}), a.map((e) => /* @__PURE__ */ p(R_, {
+							value: e.name,
+							children: e.name
+						}, e.name))]
+					}),
+					(o === "line" || o === "scatter") && /* @__PURE__ */ p(E0, {
 						select: !0,
 						size: "small",
 						label: "Y column",
-						value: u,
-						onChange: (e) => f(e.target.value),
+						value: h,
+						onChange: (e) => g(e.target.value),
 						sx: { minWidth: 180 },
 						children: r.map((e) => /* @__PURE__ */ p(R_, {
 							value: e.name,
@@ -18603,7 +18627,7 @@ function ly({ result: e, columns: t }) {
 					maxWidth: 760,
 					width: "100%"
 				},
-				children: _
+				children: S
 			})
 		]
 	});
