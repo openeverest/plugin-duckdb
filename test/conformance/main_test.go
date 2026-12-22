@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,6 +95,114 @@ func TestFreshPodsRejectReusedUIDs(t *testing.T) {
 	}
 	if !freshPodSet(old, map[string]struct{}{"new-a": {}, "new-b": {}}) {
 		t.Fatal("all-new Pod UIDs should prove rollout freshness")
+	}
+}
+
+func TestRuntimeImagesEqualRequiresEveryRuntimeImage(t *testing.T) {
+	if !runtimeImagesEqual([]string{"runtime:previous", "runtime:previous"}, "runtime:previous") {
+		t.Fatal("matching runtime images should pass")
+	}
+	for _, images := range [][]string{
+		nil,
+		{"runtime:previous", "runtime:candidate"},
+		{"runtime:candidate"},
+	} {
+		if runtimeImagesEqual(images, "runtime:previous") {
+			t.Fatalf("runtime images %v must not pass", images)
+		}
+	}
+}
+
+func TestPluginRuntimeUpgradeRollbackConfigurationIsExplicit(t *testing.T) {
+	base := config{
+		EverestURL: "http://everest", PluginURL: "http://plugin",
+		Cluster: "cluster", Namespace: "namespace", Instance: "instance",
+		Subject: "subject", InstanceManifest: "instance.json",
+		EndpointName: "endpoint", EndpointReplicas: 1,
+		UpgradeImage: "runtime:candidate", RollbackImage: "runtime:previous",
+		Journeys: []string{"plugin-runtime-upgrade-rollback"},
+	}
+	if err := base.validate(); err != nil {
+		t.Fatalf("explicit runtime-upgrade configuration failed: %v", err)
+	}
+
+	for name, mutate := range map[string]func(*config){
+		"missing candidate": func(c *config) { c.UpgradeImage = "" },
+		"missing rollback": func(c *config) {
+			c.RollbackImage = ""
+			c.PreviousRuntimeImage = ""
+		},
+		"same image": func(c *config) { c.RollbackImage = c.UpgradeImage },
+		"conflicting aliases": func(c *config) {
+			c.PreviousRuntimeImage = "runtime:another"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := base
+			mutate(&cfg)
+			if err := cfg.validate(); err == nil {
+				t.Fatal("invalid runtime-upgrade configuration passed")
+			}
+		})
+	}
+}
+
+func TestPreviousRuntimeImageAliasIsAccepted(t *testing.T) {
+	cfg := config{
+		EverestURL: "http://everest", PluginURL: "http://plugin",
+		Cluster: "cluster", Namespace: "namespace", Instance: "instance",
+		Subject: "subject", InstanceManifest: "instance.json",
+		EndpointName: "endpoint", EndpointReplicas: 1,
+		UpgradeImage: "runtime:candidate", PreviousRuntimeImage: "runtime:previous",
+		Journeys: []string{"plugin-runtime-upgrade-rollback"},
+	}
+	if err := cfg.validate(); err != nil {
+		t.Fatalf("previousRuntimeImage alias failed: %v", err)
+	}
+}
+
+func TestReleaseEvidenceRequiresEveryJourney(t *testing.T) {
+	original := []string{
+		"create-and-grant",
+		"external-python-client",
+		"postgres-wire-client",
+		"scale-to-zero-activation",
+		"legacy-object-upgrade",
+		"read-scaling",
+		"quota-rejection-retry",
+		"imports-and-export",
+		"query-cancellation",
+		"job-restart-idempotency",
+		"writer-crash-recovery",
+		"credential-rotation",
+		"endpoint-upgrade-controller-restart",
+		"backup-pitr-restore",
+		"inventory-freshness",
+		"maintenance-safety",
+	}
+	for _, journey := range original {
+		found := false
+		for _, releaseJourney := range releaseJourneys {
+			found = found || releaseJourney == journey
+		}
+		if !found {
+			t.Fatalf("release evidence dropped original journey %q", journey)
+		}
+	}
+	if len(releaseJourneys) != 17 {
+		t.Fatalf("release journey count = %d, want 17", len(releaseJourneys))
+	}
+	complete := report{Passed: true}
+	for _, journey := range releaseJourneys {
+		complete.Checks = append(complete.Checks, checkEvidence{Journey: journey})
+	}
+	if err := validateEvidence(complete); err != nil {
+		t.Fatalf("complete evidence failed: %v", err)
+	}
+	complete.Checks = complete.Checks[:len(complete.Checks)-1]
+	err := validateEvidence(complete)
+	if err == nil || !strings.Contains(err.Error(), "maintenance-safety") {
+		t.Fatalf("incomplete evidence error = %v", err)
 	}
 }
 

@@ -28,20 +28,22 @@
 - [ ] Writer process crash during an active write, atomic result, and fresh-writer recovery.
 - [ ] Connection credential rotation and observed worker rollout.
 - [ ] Endpoint runtime upgrade and controller restart.
+- [ ] Explicit previous-runtime image upgrade to the candidate and rollback,
+      with the same existing lake readable after both transitions.
 - [ ] Provider backup/PITR restore with restored data query.
 - [ ] Inventory freshness and maintenance dry-run/report-first safety.
 
 ## Evidence and sign-off
 
 - [ ] `conformance-evidence.json` has `passed: true`.
-- [ ] All 16 named journeys have at least one `checks` entry.
+- [ ] All 17 named journeys have at least one `checks` entry.
 - [ ] Evidence includes no token, password, URI credential, cloud identifier,
       or response body containing connection data.
 - [ ] An old release can create/read its original DuckLake and endpoint objects
       after the candidate upgrade.
 - [ ] Release notes link the compatibility matrix and the command above.
-- [ ] `.github/workflows/release-conformance.yml` completed and the gate
-      accepted the uploaded evidence.
+- [ ] `.github/workflows/release-conformance.yml` validated the explicit
+      upgrade/rollback runtime images and the gate accepted all 17 journeys.
 - [ ] A failure was reproduced by mutating at least one behavior in each new
       implementation branch's focused unit or integration test.
 
@@ -75,3 +77,9 @@ published-release sign-off. It records 27 checks, all 16 journeys, and
 `passed: true` for `provider-ducklake` 0.1.2 plus `plugin-duckdb` 0.1.4,
 including live chart upgrades, CRD migration, controller-restart quota
 recovery, writer crash, and restore-to-new-Instance.
+
+The recorded evidence files above predate Phase 3 and cover the original
+16-journey contract. They remain historical artifacts, but a Phase 3 evidence
+run must include the plugin runtime upgrade/rollback journey before release
+sign-off. DuckDB minor-format migration and snapshot rollback are covered by
+the provider's storage compatibility suite.

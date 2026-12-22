@@ -18,6 +18,7 @@ This matrix is the release contract for the six DuckDB/DuckLake epic lanes. A
 | Writer crash | required | — | required | — | — | required | kill-in-flight leaves an atomic result and a fresh writer |
 | Credential rotation | required | — | required | — | — | required | observed Secret revision changes and query survives |
 | Upgrade/restart | required | — | required | — | — | — | endpoint rollout + controller restart, service survives |
+| Plugin runtime upgrade/rollback | required | — | required | — | — | required | explicit previous image → candidate → previous; existing lake reads identically |
 | Backup/PITR | required | — | — | — | — | required | terminal backup/restore + data verification |
 | Inventory | required | — | — | — | required | required | mutation visible before freshness deadline and provider metric published |
 | Maintenance | — | — | — | — | required | required | dry-run immutable; unsafe destructive request stays report-only |
@@ -47,3 +48,11 @@ detected by a string/branch constant.
 Endpoint readiness is accepted only when replicas, `observedGeneration`, and
 the `Ready=True` condition match the current object generation. Rollouts must
 also replace every affected Pod UID.
+
+Plugin runtime upgrade/rollback images are explicit release inputs. The harness patches
+only `spec.runtime.image`; it neither infers a DuckDB version from an image
+reference nor changes `spec.runtime.version` or the connection Secret
+contract. The previous and candidate images therefore must both implement the
+same pinned DuckDB/runtime contract. This journey can detect image-data
+compatibility regressions but cannot validate a major runtime-version
+migration.

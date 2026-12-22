@@ -29,6 +29,17 @@ the release-specific bodies in `fixtures/`, especially the PITR timestamp and
 provider backup/restore kinds. The operation paths deliberately use public
 OpenEverest APIs; do not put a cloud resource name in a fixture.
 
+The plugin runtime upgrade/rollback journey requires explicit `upgradeImage` and
+`rollbackImage` values. `previousRuntimeImage` is accepted as an explicit alias
+when the release process names the rollback image by its source role, but the
+two fields must agree if both are present. These values are image references,
+not version declarations: the harness never parses a version from an image
+name and never changes `spec.runtime.version`. Both images must contain the
+plugin runtime and its pinned executable for the DuckDB version advertised by
+the existing connection contract. Configure compatible runtime images; this
+journey is not a way to change the provider/connection runtime-version
+contract.
+
 Port-forward OpenEverest and the plugin backend, set credentials, then run:
 
 ```sh
@@ -76,6 +87,7 @@ file is mode `0600` and never records tokens or credential values.
 | `writer-crash-recovery` | Killing the only writer during a write leaves no partial commit and a fresh writer accepts work | old Pod UID, request outcome, and atomic row counts |
 | `credential-rotation` | Secret rotation rolls workers and a new query succeeds | old/new observed Secret resource versions |
 | `endpoint-upgrade-controller-restart` | Runtime image rollout and controller Pod restart preserve service | controller Pod count and candidate image |
+| `plugin-runtime-upgrade-rollback` | A configured previous plugin runtime upgrades to the candidate, then rolls back; the same seeded lake remains readable throughout | exact runtime rollouts and matching lake row aggregates after upgrade and rollback |
 | `backup-pitr-restore` | Backup completes, primary gets a sentinel, and a separate restored target lacks it | terminal state and restored-target aggregates |
 | `inventory-freshness` | Mutated state appears through inventory and a named provider metric remains published | instance presence and metric value |
 | `maintenance-safety` | Dry-run is immutable and a destructive request stays report-only while the recovery contract is unsupported | resource version, effective mode, state, and preserved UID |
