@@ -2,6 +2,7 @@ package query
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -1069,10 +1070,17 @@ func decodeResult(lines []string, maxRows int) (Result, error) {
 	decoder := json.NewDecoder(strings.NewReader(output))
 	decoder.UseNumber()
 	rows := make([]map[string]any, 0)
+	var firstRow json.RawMessage
 	if output != "" {
 		for {
-			var next []map[string]any
-			err := decoder.Decode(&next)
+			var batch []json.RawMessage
+			err := decoder.Decode(&batch)
+			next := make([]map[string]any, len(batch))
+			for index := 0; err == nil && index < len(batch); index++ {
+				row := json.NewDecoder(bytes.NewReader(batch[index]))
+				row.UseNumber()
+				err = row.Decode(&next[index])
+			}
 			if errors.Is(err, io.EOF) {
 				break
 			}
@@ -1084,6 +1092,9 @@ func decodeResult(lines []string, maxRows int) (Result, error) {
 				return Result{}, &ExecutionError{Message: sanitizeDuckDBError(message)}
 			}
 			rows = next
+			if len(batch) > 0 {
+				firstRow = batch[0]
+			}
 		}
 	}
 	if output == "" {
@@ -1103,10 +1114,7 @@ func decodeResult(lines []string, maxRows int) (Result, error) {
 	}
 	columns := make([]string, 0)
 	if len(rows) > 0 {
-		for column := range rows[0] {
-			columns = append(columns, column)
-		}
-		sort.Strings(columns)
+		columns = objectKeys(firstRow)
 	}
 	result := Result{
 		Columns:   columns,
@@ -1125,6 +1133,29 @@ func decodeResult(lines []string, maxRows int) (Result, error) {
 		result.ProgressKnown, _ = rows[0]["progressKnown"].(bool)
 	}
 	return result, nil
+}
+
+// objectKeys returns the keys of a JSON object in document order, which is the
+// column order of the query. Decoding into a map loses it.
+func objectKeys(object json.RawMessage) []string {
+	keys := make([]string, 0)
+	seen := make(map[string]bool)
+	decoder := json.NewDecoder(bytes.NewReader(object))
+	if _, err := decoder.Token(); err != nil {
+		return keys
+	}
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, ok := token.(string)
+		if err != nil || !ok || decoder.Decode(&json.RawMessage{}) != nil {
+			break
+		}
+		if !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 func numericInt64(value any) (int64, bool) {
