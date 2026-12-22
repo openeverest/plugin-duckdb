@@ -53,6 +53,7 @@ type backendServer struct {
 	clientTrustedProxies []*net.IPNet
 	quotas               gatewayQuotas
 	quotaManager         quota.Admission
+	listTables           func(context.Context, string) ([]sourceTable, error)
 }
 
 type duckLakeInstance struct {
@@ -165,6 +166,7 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 		clientTrustedProxies: clientTrustedProxyNetworks(),
 		quotas:               quotasFromEnvironment(),
 		quotaManager:         quota.NewKubernetesManager(kube, os.Getenv("POD_NAMESPACE")),
+		listTables:           listPostgresTables,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /main.js", func(w http.ResponseWriter, _ *http.Request) {
@@ -200,6 +202,8 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 	mux.HandleFunc("GET /api/instances", server.handleListInstances)
 	mux.HandleFunc("GET /api/setup/discovery", server.handleSetupDiscovery)
 	mux.HandleFunc("POST /api/setup", server.handleCreateSetup)
+	mux.HandleFunc("GET /api/sources/postgres", server.handleListPostgresSources)
+	mux.HandleFunc("GET /api/sources/postgres/{namespace}/{instance}/tables", server.handleListPostgresTables)
 	mux.HandleFunc("POST /api/endpoints", server.handleCreateEndpoint)
 	mux.HandleFunc("DELETE /api/endpoints/{namespace}/{endpoint}", server.handleDeleteEndpoint)
 	mux.HandleFunc("POST /api/query", server.handleProxyQuery)

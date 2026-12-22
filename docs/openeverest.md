@@ -27,6 +27,8 @@ Secrets.
 | `GET /api/instances` | List caller-visible DuckLake Instances without connection Secrets |
 | `GET /api/setup/discovery` | List eligible ready PostgreSQL and S3 BackupStorage resources |
 | `POST /api/setup` | Create a named DuckLake Instance on a selected catalog and storage, or reuse it if it already matches |
+| `GET /api/sources/postgres?namespace=` | List ready PostgreSQL Instances to import from |
+| `GET /api/sources/postgres/{namespace}/{instance}/tables` | List tables; needs access to the Instance connection details |
 | `GET /api/endpoints` | List endpoints backed by caller-visible DuckLake Instances |
 | `POST /api/endpoints` | Create an idempotent read-only endpoint |
 | `DELETE /api/endpoints/{namespace}/{endpoint}` | Delete an authorized endpoint |

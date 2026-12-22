@@ -7,8 +7,10 @@ it never embeds endpoint credentials in the custom resource or job status.
 ## Import data in the Explorer
 
 The DuckDB Explorer's **Import data** drawer creates connector jobs without
-asking users to write a `DuckDBJob` manifest. PostgreSQL sources reference a
-connection Secret; file sources can use a public URI or a Secret-backed URI.
+asking users to write a `DuckDBJob` manifest. For PostgreSQL, pick a ready
+PostgreSQL Instance in the lakehouse namespace and then a table, or name a
+connection Secret for any other database. File sources can use a public URI or a
+Secret-backed URI.
 The UI creates or reuses a `ReadWrite` endpoint, waits for it to become ready,
 and then submits the import.
 
