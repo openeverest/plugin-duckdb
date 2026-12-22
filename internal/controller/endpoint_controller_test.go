@@ -1048,9 +1048,22 @@ func TestReconcileRollsWorkloadForConnectionSecretRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	rotatedRevision := deployment.Spec.Template.Annotations["duckdb.openeverest.io/connection-revision"]
-	if rotatedRevision == originalRevision ||
-		rotatedRevision != "r2@"+rotatedSecret.ResourceVersion {
+	if rotatedRevision == originalRevision || rotatedRevision != "r2" {
 		t.Fatalf("connection rollout revision = %q, original %q", rotatedRevision, originalRevision)
+	}
+	// An observation refresh rewrites the Secret without a new revision.
+	rotatedSecret.Data["inventoryObservedAt"] = []byte("2026-01-01T00:00:00Z")
+	if err := kubeClient.Update(context.Background(), rotatedSecret); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	if err := kubeClient.Get(context.Background(), deploymentKey(endpoint), deployment); err != nil {
+		t.Fatal(err)
+	}
+	if got := deployment.Spec.Template.Annotations["duckdb.openeverest.io/connection-revision"]; got != "r2" {
+		t.Fatalf("observation refresh rolled the workload to %q", got)
 	}
 	foundStartup := false
 	for _, env := range deployment.Spec.Template.Spec.Containers[0].Env {

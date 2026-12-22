@@ -95,9 +95,11 @@ func Resolve(
 	if maxJobs == 0 {
 		maxJobs = 2
 	}
-	secretRevision := resolved.SecretResourceVersion
-	if resolved.Revision != "" {
-		secretRevision = resolved.Revision + "@" + secretRevision
+	// Publishers rewrite the Secret for health and inventory observations, so its
+	// resource version only drives rollouts when no revision is published.
+	secretRevision := resolved.Revision
+	if secretRevision == "" {
+		secretRevision = resolved.SecretResourceVersion
 	}
 
 	return Config{
