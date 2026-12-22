@@ -27,6 +27,11 @@ spec:
         providers:
           - ducklake
           - provider-ducklake
+      - type: clusterAction
+        label: Open DuckDB Explorer
+        providers:
+          - ducklake
+          - provider-ducklake
   backend:
     serviceRef:
       namespace: {{ .Release.Namespace }}

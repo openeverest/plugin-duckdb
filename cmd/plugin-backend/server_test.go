@@ -337,6 +337,22 @@ func TestPluginChartDelegatesSetupPermissions(t *testing.T) {
 	}
 }
 
+func TestPluginChartDeclaresDuckLakeClusterAction(t *testing.T) {
+	template, err := os.ReadFile("../../charts/plugin-duckdb/templates/plugin.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := string(template)
+	for _, value := range []string{
+		"- type: clusterAction",
+		"label: Open DuckDB Explorer",
+	} {
+		if !strings.Contains(manifest, value) {
+			t.Fatalf("Plugin chart is missing clusterAction metadata %q", value)
+		}
+	}
+}
+
 func TestCallerJWTSupportsProxyBearerToken(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/api/instances", nil)
 	request.Header.Set("Authorization", "Bearer user-token")
