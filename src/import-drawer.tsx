@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import CloseIcon from "@mui/icons-material/Close";
 import CloudUploadIcon from "@mui/icons-material/CloudUpload";
 import StorageIcon from "@mui/icons-material/Storage";
@@ -30,12 +30,14 @@ import type {
   ImportConnector,
   ImportDestination,
 } from "./api";
+import { PostgresTablePicker } from "./postgres-picker";
 
 const SQL_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export interface ImportSourceFieldsProps {
   values: Record<string, string>;
   setValue: (name: string, value: string) => void;
+  namespace?: string;
 }
 
 export interface ImportSourceAdapter {
@@ -72,37 +74,44 @@ export const IMPORT_SOURCE_ADAPTERS: ImportSourceAdapter[] = [
       mergeColumns: "",
       maxRows: "100000",
     },
-    fields: ({ values, setValue }) => (
+    fields: ({ values, setValue, namespace }) => (
       <Stack spacing={2}>
-        <TextField
-          required
-          label="Connection Secret"
-          helperText="Kubernetes Secret in the lakehouse namespace"
-          value={values.secretName ?? ""}
-          onChange={(event) => setValue("secretName", event.target.value)}
-        />
-        <TextField
-          required
-          label="Secret key"
-          value={values.connectionKey ?? "uri"}
-          onChange={(event) => setValue("connectionKey", event.target.value)}
-        />
-        <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
-          <TextField
-            required
-            fullWidth
-            label="Source schema"
-            value={values.sourceSchema ?? "public"}
-            onChange={(event) => setValue("sourceSchema", event.target.value)}
-          />
-          <TextField
-            required
-            fullWidth
-            label="Source table"
-            value={values.sourceTable ?? ""}
-            onChange={(event) => setValue("sourceTable", event.target.value)}
-          />
-        </Stack>
+        {namespace && (
+          <PostgresTablePicker namespace={namespace} values={values} setValue={setValue} />
+        )}
+        {!values.sourceInstance && (
+          <>
+            <TextField
+              required
+              label="Connection Secret"
+              helperText="Kubernetes Secret in the lakehouse namespace"
+              value={values.secretName ?? ""}
+              onChange={(event) => setValue("secretName", event.target.value)}
+            />
+            <TextField
+              required
+              label="Secret key"
+              value={values.connectionKey ?? "uri"}
+              onChange={(event) => setValue("connectionKey", event.target.value)}
+            />
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
+              <TextField
+                required
+                fullWidth
+                label="Source schema"
+                value={values.sourceSchema ?? "public"}
+                onChange={(event) => setValue("sourceSchema", event.target.value)}
+              />
+              <TextField
+                required
+                fullWidth
+                label="Source table"
+                value={values.sourceTable ?? ""}
+                onChange={(event) => setValue("sourceTable", event.target.value)}
+              />
+            </Stack>
+          </>
+        )}
         <ToggleButtonGroup
           exclusive
           fullWidth
@@ -625,6 +634,17 @@ export function ImportDataDrawer({
     }
   }, [values.importMode]);
 
+  // Default the destination to the source table name until the user edits it.
+  const suggestedTable = useRef("");
+  useEffect(() => {
+    const table = values.sourceTable ?? "";
+    const previous = suggestedTable.current;
+    suggestedTable.current = table;
+    setDestination((current) =>
+      current.table === previous ? { ...current, table } : current,
+    );
+  }, [values.sourceTable]);
+
   const selectSource = (id: string) => {
     setSourceID(id);
   };
@@ -716,7 +736,7 @@ export function ImportDataDrawer({
               {source.description}
             </Typography>
           </Box>
-          {source.fields({ values, setValue })}
+          {source.fields({ values, setValue, namespace: instance?.namespace })}
 
           <Divider />
           <Typography variant="subtitle1">Destination</Typography>

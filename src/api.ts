@@ -262,6 +262,26 @@ export async function fetchSetupDiscovery(): Promise<SetupDiscovery> {
   return (await apiFetch("/setup/discovery")) as SetupDiscovery;
 }
 
+export interface PostgresSourceTable {
+  schema: string;
+  table: string;
+}
+
+export async function fetchPostgresSources(namespace: string): Promise<string[]> {
+  const params = new URLSearchParams({ namespace });
+  const data = (await apiFetch(`/sources/postgres?${params}`)) as { instances?: string[] };
+  return data.instances ?? [];
+}
+
+export async function fetchPostgresTables(
+  namespace: string,
+  instance: string,
+): Promise<{ secretName: string; connectionKey: string; tables: PostgresSourceTable[] }> {
+  return (await apiFetch(
+    `/sources/postgres/${encodeURIComponent(namespace)}/${encodeURIComponent(instance)}/tables`,
+  )) as { secretName: string; connectionKey: string; tables: PostgresSourceTable[] };
+}
+
 export async function createSetup(
   namespace: string,
   catalog: string,
