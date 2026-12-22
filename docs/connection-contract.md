@@ -61,9 +61,11 @@ stringData:
    advertised `duckdbVersion`.
 6. A future adapter may add an adapter-specific version check but cannot weaken
    the common envelope.
-7. Rotation is represented by a changed `revision` or Secret resource version.
-   The controller rolls endpoint workers when either published revision
-   changes or the watched Secret resource changes.
+7. Rotation is represented by a changed `revision`; the controller then rolls
+   endpoint workers. A publisher that sets `revision` must change it whenever
+   workers need a restart, because other Secret updates (health or inventory
+   observations) are ignored. Without `revision`, any change to the Secret
+   rolls the workers.
 
 ## DuckLake compatibility
 
