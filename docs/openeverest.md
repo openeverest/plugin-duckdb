@@ -62,6 +62,12 @@ provider-owned CNPG or BackupStorage resource names. It only exposes an endpoint
 when its target Secret matches an authorized DuckLake Instance in the same
 namespace.
 
+## Connect
+
+**Connect** on an endpoint shows the [external client API](client-api.md) URL and
+a ready-to-run query. It reports that external access is off until the client
+ingress is enabled. It never displays access keys.
+
 ## Bounded browser model
 
 The result explorer works only with rows returned by the endpoint. Search,

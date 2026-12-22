@@ -259,6 +259,11 @@ export async function uploadTable(
   });
 }
 
+export async function fetchClientURL(): Promise<string> {
+  const data = (await apiFetch("/v1/info")) as { clientURL?: string };
+  return data.clientURL ?? "";
+}
+
 export function instanceKey(instance: DuckLakeInstance): string {
   return `${instance.k8sCluster}/${instance.namespace}/${instance.name}`;
 }
@@ -473,6 +478,7 @@ export async function fetchTables(endpoint: DuckDBEndpoint): Promise<TableRef[]>
     `SELECT table_catalog, table_schema, table_name, table_type
      FROM information_schema.tables
      WHERE table_schema NOT IN ('information_schema', 'pg_catalog')
+       AND NOT starts_with(table_name, '__plugin_duckdb_')
      ORDER BY table_catalog, table_schema, table_name`,
   );
   return query.rows.map((row) => ({
