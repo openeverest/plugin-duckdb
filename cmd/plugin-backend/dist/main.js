@@ -17851,7 +17851,7 @@ function Pv({ open: e, instance: t, writerEndpoint: n, activeJob: r, canImport: 
 		schema: "lake",
 		table: "",
 		mode: "Create"
-	}), [x, S] = d(""), [C, w] = d(""), [T, E] = d(!1), [D, O] = d(), k = r ?? D;
+	}), [x, S] = d(""), [C, w] = d(""), [T, E] = d(!1), [D, O] = d(), k = r ?? D, A = y.mode === "Create" && x.trim() !== "";
 	c(() => {
 		v({ ...g.defaults }), w("");
 	}, [g]), c(() => {
@@ -17862,20 +17862,20 @@ function Pv({ open: e, instance: t, writerEndpoint: n, activeJob: r, canImport: 
 			mode: _.importMode === "merge" ? "Merge" : "Append"
 		}));
 	}, [_.importMode]);
-	let A = u("");
+	let j = u("");
 	c(() => {
-		let e = _.sourceTable ?? "", t = A.current;
-		A.current = e, b((n) => n.table === t ? {
+		let e = _.sourceTable ?? "", t = j.current;
+		j.current = e, b((n) => n.table === t ? {
 			...n,
 			table: e
 		} : n);
 	}, [_.sourceTable]);
-	let j = (e) => {
+	let M = (e) => {
 		h(e);
-	}, M = (e, t) => v((n) => ({
+	}, N = (e, t) => v((n) => ({
 		...n,
 		[e]: t
-	})), N = async () => {
+	})), P = async () => {
 		let e = g.validate(_) ?? (jv.test(y.schema) ? jv.test(y.table) ? void 0 : "Destination table is invalid." : "Destination schema is invalid.");
 		if (e) w(e);
 		else {
@@ -17952,7 +17952,7 @@ function Pv({ open: e, instance: t, writerEndpoint: n, activeJob: r, canImport: 
 								labelId: "import-source-label",
 								label: "Source",
 								value: f,
-								onChange: (e) => j(e.target.value),
+								onChange: (e) => M(e.target.value),
 								children: a.map((e) => /* @__PURE__ */ p(R_, {
 									value: e.id,
 									children: e.label
@@ -17968,7 +17968,7 @@ function Pv({ open: e, instance: t, writerEndpoint: n, activeJob: r, canImport: 
 					] }),
 					g.fields({
 						values: _,
-						setValue: M,
+						setValue: N,
 						namespace: t?.namespace
 					}),
 					/* @__PURE__ */ p(Pm, {}),
@@ -18038,7 +18038,8 @@ function Pv({ open: e, instance: t, writerEndpoint: n, activeJob: r, canImport: 
 					/* @__PURE__ */ p(E0, {
 						label: "Schedule (optional)",
 						placeholder: "0 2 * * *",
-						helperText: "Five-field cron expression; leave empty for a one-time import",
+						error: A,
+						helperText: A ? "A new table can only be created once. Choose Append to schedule this import." : "Five-field cron expression; leave empty for a one-time import",
 						value: x,
 						onChange: (e) => S(e.target.value)
 					}),
@@ -18049,8 +18050,8 @@ function Pv({ open: e, instance: t, writerEndpoint: n, activeJob: r, canImport: 
 							size: 18,
 							color: "inherit"
 						}) : /* @__PURE__ */ p(Uo, {}),
-						disabled: !t || !i || T,
-						onClick: () => void N(),
+						disabled: !t || !i || T || A,
+						onClick: () => void P(),
 						children: T ? "Starting import" : "Start import"
 					})
 				]

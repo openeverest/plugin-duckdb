@@ -612,6 +612,7 @@ export function ImportDataDrawer({
   const [submitting, setSubmitting] = useState(false);
   const [createdJob, setCreatedJob] = useState<DuckDBJob>();
   const job = activeJob ?? createdJob;
+  const scheduledCreate = destination.mode === "Create" && schedule.trim() !== "";
 
   useEffect(() => {
     setValues({ ...source.defaults });
@@ -797,7 +798,12 @@ export function ImportDataDrawer({
           <TextField
             label="Schedule (optional)"
             placeholder="0 2 * * *"
-            helperText="Five-field cron expression; leave empty for a one-time import"
+            error={scheduledCreate}
+            helperText={
+              scheduledCreate
+                ? "A new table can only be created once. Choose Append to schedule this import."
+                : "Five-field cron expression; leave empty for a one-time import"
+            }
             value={schedule}
             onChange={(event) => setSchedule(event.target.value)}
           />
@@ -808,7 +814,7 @@ export function ImportDataDrawer({
             startIcon={
               submitting ? <CircularProgress size={18} color="inherit" /> : <CloudUploadIcon />
             }
-            disabled={!instance || !canImport || submitting}
+            disabled={!instance || !canImport || submitting || scheduledCreate}
             onClick={() => void submit()}
           >
             {submitting ? "Starting import" : "Start import"}
