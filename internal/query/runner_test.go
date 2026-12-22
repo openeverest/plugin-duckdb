@@ -13,6 +13,45 @@ import (
 	"time"
 )
 
+// DuckDB keeps running a script after a failed statement, so the fake does the same.
+func TestFailedStatementIsNeverCommitted(t *testing.T) {
+	directory := t.TempDir()
+	received := filepath.Join(directory, "received.sql")
+	fake := filepath.Join(directory, "duckdb")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >>'` + received + `'
+  case "$line" in
+    *missing_table*) echo 'Catalog Error: Table does not exist!' ;;
+    ".print "*__plugin_duckdb_marker__*) printf '%s\n' "${line#.print }" ;;
+  esac
+done
+`
+	if err := os.WriteFile(fake, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runner, err := NewRunner(RunnerConfig{
+		DuckDBPath: fake, TargetType: "ducklake", MaxResultRows: 10,
+		MaxMemoryBytes: 1 << 26, MaxSpillBytes: 1 << 26,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runner.Close()
+
+	_, err = runner.Execute(t.Context(), Request{SQL: "DELETE FROM missing_table"})
+	if err == nil {
+		t.Fatal("failed statement reported success")
+	}
+	sent, err := os.ReadFile(received)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(sent), "COMMIT;") || !strings.Contains(string(sent), "ROLLBACK;") {
+		t.Fatalf("failed transaction was not rolled back:\n%s", sent)
+	}
+}
+
 func TestDecodeResultBoundsRows(t *testing.T) {
 	result, err := decodeResult([]string{`[{"n":1},`, `{"n":2},`, `{"n":3}]`}, 2)
 	if err != nil {
@@ -303,7 +342,7 @@ func TestQueryScriptCommitsOnlyWriteEndpoints(t *testing.T) {
 	)
 	if strings.Contains(writer, "READ ONLY") ||
 		strings.Contains(writer, "LIMIT 101") ||
-		!strings.Contains(writer, "COMMIT;") ||
+		strings.Contains(writer, "COMMIT") ||
 		strings.Contains(writer, "ROLLBACK") {
 		t.Fatalf("writer script = %q", writer)
 	}
@@ -322,8 +361,7 @@ func TestQueryScriptUsesDurableCheckpointForIdempotentWrite(t *testing.T) {
 		t.Fatalf("idempotent write opened a nested transaction: %q", sql)
 	}
 	if !strings.Contains(sql, "UPDATE lake.__plugin_duckdb_job_checkpoints") ||
-		!strings.Contains(sql, "job-123") ||
-		!strings.Contains(sql, "COMMIT;") {
+		!strings.Contains(sql, "job-123") {
 		t.Fatalf("idempotent write script = %q", sql)
 	}
 }
@@ -339,8 +377,7 @@ func TestStatementScriptBindsAndCommitsOneStatement(t *testing.T) {
 	script := statementScript(sql, "job-123", "ducklake", false, nil, nil)
 	if strings.Contains(script, "BEGIN TRANSACTION") ||
 		!strings.Contains(script, "CREATE TABLE events AS") ||
-		!strings.Contains(script, "UPDATE lake.__plugin_duckdb_job_checkpoints") ||
-		!strings.Contains(script, "COMMIT;") {
+		!strings.Contains(script, "UPDATE lake.__plugin_duckdb_job_checkpoints") {
 		t.Fatalf("statement script = %q", script)
 	}
 }
@@ -355,7 +392,7 @@ func TestStatementScriptKeepsRemoteConnectorFilesystemAvailable(t *testing.T) {
 		nil,
 	)
 	if strings.Contains(script, "SET disabled_filesystems") ||
-		!strings.HasSuffix(script, "COMMIT;") {
+		strings.Contains(script, "COMMIT") {
 		t.Fatalf("remote statement script = %q", script)
 	}
 }
@@ -416,7 +453,6 @@ func TestIncrementalStatementUsesAtomicWatermarkCheckpoint(t *testing.T) {
 		"FROM __plugin_duckdb_import_batch ORDER BY \"updated_at\" DESC, \"id\" DESC",
 		"DELETE FROM lake.__plugin_duckdb_import_checkpoints",
 		"UPDATE lake.__plugin_duckdb_job_checkpoints",
-		"COMMIT;",
 		"rowsAffected",
 	} {
 		if !strings.Contains(script, required) {
@@ -478,7 +514,6 @@ func TestIncrementalMergeReplacesMatchingRowsInOneTransaction(t *testing.T) {
 		`INSERT INTO "lake"."accounts" SELECT * FROM __plugin_duckdb_import_batch`,
 		"INSERT INTO lake.__plugin_duckdb_import_checkpoints",
 		"UPDATE lake.__plugin_duckdb_job_checkpoints",
-		"COMMIT;",
 	} {
 		if !strings.Contains(script, required) {
 			t.Fatalf("incremental merge script missing %q: %q", required, script)

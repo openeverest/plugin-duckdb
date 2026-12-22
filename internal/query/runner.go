@@ -373,13 +373,31 @@ func (r *Runner) Execute(
 			_, _ = r.run(context.Background(), "ROLLBACK;")
 			return Result{}, &ExecutionError{Message: fmt.Sprintf("publish export failed: %v", err)}
 		}
-		if _, err := r.run(ctx, "UPDATE "+idempotencyTable(r.config.TargetType)+
+		if err := r.commit(ctx, "UPDATE "+idempotencyTable(r.config.TargetType)+
 			" SET completed_at = now() WHERE job_key = "+sqlStringLiteral(request.IdempotencyKey)+
 			";\nCOMMIT;"); err != nil {
 			return Result{}, err
 		}
+	} else if !r.config.ReadOnly {
+		if err := r.commit(ctx, "COMMIT;"); err != nil {
+			return Result{}, err
+		}
 	}
 	return result, nil
+}
+
+// commit is sent on its own, only after the transaction body produced no errors:
+// DuckDB keeps executing a script after a failed statement, so a COMMIT inside the
+// script would persist whatever happened to succeed.
+func (r *Runner) commit(ctx context.Context, script string) error {
+	lines, err := r.run(ctx, script)
+	if err == nil {
+		_, err = decodeResult(lines, int(r.config.MaxResultRows))
+	}
+	if err != nil {
+		_, _ = r.run(context.Background(), "ROLLBACK;")
+	}
+	return err
 }
 
 func stringParameter(parameters []any, index int) string {
@@ -535,9 +553,6 @@ func statementScript(
 				"false AS bytesKnown, true AS progressKnown;",
 		)
 	}
-	if export == nil {
-		statements = append(statements, "COMMIT;")
-	}
 	return strings.Join(statements, "\n")
 }
 
@@ -635,7 +650,6 @@ func queryScript(
 					sqlStringLiteral(idempotencyKey)+";",
 			)
 		}
-		statements = append(statements, "COMMIT;")
 		return strings.Join(statements, "\n")
 	}
 	return strings.Join([]string{
@@ -886,7 +900,10 @@ func (r *Runner) runProcess(ctx context.Context, process *duckProcess, script st
 		return nil, fmt.Errorf("create query marker: %w", err)
 	}
 	desired := `[{"` + markerColumn + `":"` + marker + `"}]`
-	command := ensureStatement(script) + "\nSELECT '" + marker + "' AS " + markerColumn + ";\n"
+	// .print instead of a SELECT: after some errors DuckDB aborts the transaction
+	// and rejects every statement until ROLLBACK. The lone ";" closes a statement
+	// left open by a trailing line comment.
+	command := ensureStatement(script) + "\n;\n.print " + desired + "\n"
 	if _, err := io.WriteString(process.input, command); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
