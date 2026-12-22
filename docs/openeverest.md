@@ -30,6 +30,9 @@ Secrets.
 | `GET /api/endpoints` | List endpoints backed by caller-visible DuckLake Instances |
 | `POST /api/endpoints` | Create an idempotent read-only endpoint |
 | `DELETE /api/endpoints/{namespace}/{endpoint}` | Delete an authorized endpoint |
+| `PATCH /api/endpoints/{namespace}/{endpoint}` | Resize workers (`small`, `medium`, `large`); `admin` |
+| `PATCH /api/jobs/{namespace}/{job}` | Pause or resume a scheduled job; `readWrite` |
+| `DELETE /api/jobs/{namespace}/{job}` | Delete a job, keeping imported data; `readWrite` |
 | `POST /api/query` | Submit a bounded endpoint query |
 | `POST /api/ducklake/explorer` | Submit one reviewed, bounded DuckLake metadata query |
 | `GET /api/queries/{namespace}/{endpoint}/{id}` | Read query status/result |
@@ -42,6 +45,10 @@ to `250m`; callers may set an explicit `cpuRequest`. Autoscaling does not expand
 authorization and is rejected for `ReadWrite`. Direct Kubernetes
 administration can create `ReadWrite` endpoints only under the controller's
 single-writer Lease policy.
+
+A write endpoint takes `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, and
+`ALTER` from the SQL editor. SQL lines cannot start with `.`, which the DuckDB
+CLI would treat as its own command.
 
 ## Discovery
 

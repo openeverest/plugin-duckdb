@@ -62,6 +62,7 @@ import {
 } from "./api";
 import { CreateEndpointDialog } from "./endpoint-dialog";
 import { endpointAcceptsQueries, endpointState } from "./endpoint-state";
+import { EndpointActions, JobActions } from "./manage";
 import {
   ImportDataDrawer,
   type ImportSourceAdapter,
@@ -220,10 +221,13 @@ export function DuckDBExplorer({
   }, [refresh]);
 
   useEffect(() => {
-    const next =
-      instanceEndpoints.find((item) => item.accessMode === "ReadOnly") ??
-      instanceEndpoints[0];
-    setSelectedEndpoint(next ? endpointKey(next) : "");
+    setSelectedEndpoint((current) => {
+      if (instanceEndpoints.some((item) => endpointKey(item) === current)) return current;
+      const next =
+        instanceEndpoints.find((item) => item.accessMode === "ReadOnly") ??
+        instanceEndpoints[0];
+      return next ? endpointKey(next) : "";
+    });
   }, [instanceEndpoints]);
 
   useEffect(() => {
@@ -251,6 +255,9 @@ export function DuckDBExplorer({
     void loadCatalog(endpoint);
   }, [endpoint, loadCatalog]);
 
+  // Bumped after a manage action so the job list reloads without waiting for the poll.
+  const [jobsVersion, setJobsVersion] = useState(0);
+
   useEffect(() => {
     let canceled = false;
     const loadJobs = async () => {
@@ -273,7 +280,23 @@ export function DuckDBExplorer({
       canceled = true;
       window.clearInterval(interval);
     };
-  }, [endpoint]);
+  }, [endpoint, jobsVersion]);
+
+  const createWriter = async () => {
+    if (!instance) return;
+    setCreating(true);
+    setError("");
+    try {
+      const writer = await createReadWriteEndpoint(instance);
+      await waitForEndpointReady(writer);
+      await refresh();
+      setSelectedEndpoint(endpointKey(writer));
+    } catch (createError) {
+      setError(createError instanceof Error ? createError.message : String(createError));
+    } finally {
+      setCreating(false);
+    }
+  };
 
   const createEndpoint = async (
     autoscaling?: DuckDBEndpoint["autoscaling"],
@@ -567,6 +590,14 @@ export function DuckDBExplorer({
                 <Chip size="small" label={endpoint.accessMode} />
               </Stack>
             )}
+            {instance && canImport && !writerEndpoint && (
+              <Button size="small" variant="outlined" disabled={creating} onClick={() => void createWriter()}>
+                Create write endpoint
+              </Button>
+            )}
+            {endpoint?.grantedRoles?.includes("admin") && (
+              <EndpointActions endpoint={endpoint} onChanged={() => void refresh()} onError={setError} />
+            )}
             {canExploreHistory && (
               <Alert severity="info">
                 DuckLake metadata is available through reviewed, bounded read-only queries.
@@ -822,6 +853,7 @@ export function DuckDBExplorer({
                     <TableCell>Phase</TableCell>
                     <TableCell align="right">Runs</TableCell>
                     <TableCell>Latest</TableCell>
+                    <TableCell />
                   </TableRow>
                 </TableHead>
                 <TableBody>
@@ -858,6 +890,15 @@ export function DuckDBExplorer({
                         <Tooltip title={job.message ?? job.lastRun ?? ""}>
                           <span>{job.lastCompletionTime ?? job.lastStartTime ?? job.message ?? "Waiting"}</span>
                         </Tooltip>
+                      </TableCell>
+                      <TableCell align="right">
+                        {canImport && (
+                          <JobActions
+                            job={job}
+                            onChanged={() => setJobsVersion((version) => version + 1)}
+                            onError={setError}
+                          />
+                        )}
                       </TableCell>
                     </TableRow>
                   ))}

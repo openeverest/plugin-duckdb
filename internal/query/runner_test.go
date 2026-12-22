@@ -321,6 +321,31 @@ func TestResolveStartupFilesEmbedsOnlyConnectionSecretContent(t *testing.T) {
 	}
 }
 
+func TestQueryScriptRunsDDLWithoutPrepare(t *testing.T) {
+	ddl := queryScript("-- new\nCREATE TABLE lake.t (a INT) -- end", "EXECUTE plugin_query;",
+		false, 100, "", "ducklake")
+	if strings.Contains(ddl, "PREPARE") || !strings.Contains(ddl, "-- end\n;") {
+		t.Fatalf("DDL script = %q", ddl)
+	}
+	readOnly := queryScript("DROP TABLE lake.t", "EXECUTE plugin_query;", true, 100, "", "ducklake")
+	if !strings.Contains(readOnly, "PREPARE plugin_query AS SELECT * FROM (DROP") {
+		t.Fatalf("read-only DDL escaped the SELECT wrapper: %q", readOnly)
+	}
+}
+
+func TestHasDotCommand(t *testing.T) {
+	for sql, want := range map[string]bool{
+		".shell id":                 true,
+		"SELECT 1;\r\n.read /etc/x": true,
+		"SELECT .5":                 false,
+		"SELECT 'a.b'\n  .lower()":  false,
+	} {
+		if got := hasDotCommand(sql); got != want {
+			t.Errorf("hasDotCommand(%q) = %v, want %v", sql, got, want)
+		}
+	}
+}
+
 func TestQueryScriptCommitsOnlyWriteEndpoints(t *testing.T) {
 	readOnly := queryScript(
 		"SELECT * FROM lake.events", "EXECUTE plugin_query;", true, 100, "", "ducklake",
