@@ -41,6 +41,7 @@ import {
   createImportJob,
   createReadOnlyEndpoint,
   createReadWriteEndpoint,
+  uploadTable,
   endpointKey,
   fetchColumns,
   fetchEndpoints,
@@ -79,6 +80,7 @@ import {
   type DuckLakeExplorerView,
 } from "./result-utils";
 import { SetupWizard } from "./setup-wizard";
+import { UploadDialog } from "./upload-dialog";
 
 const DEFAULT_SQL = "SELECT 1 AS value";
 
@@ -113,6 +115,7 @@ export function DuckDBExplorer({
   const [running, setRunning] = useState(false);
   const [activeQueryID, setActiveQueryID] = useState("");
   const [importOpen, setImportOpen] = useState(false);
+  const [uploadOpen, setUploadOpen] = useState(false);
   const [resultView, setResultView] = useState<ResultExplorerViewID>("data");
   const [rememberQueries, setRememberQueries] = useState(false);
   const [queryHistory, setQueryHistory] = useState<Array<{
@@ -427,10 +430,8 @@ export function DuckDBExplorer({
     return [...grouped.entries()];
   }, [tables]);
 
-  const createImport = async (
-    connector: ImportConnector,
-    schedule: string,
-  ): Promise<DuckDBJob> => {
+  // Returns a ready write endpoint, creating one if the lakehouse has none.
+  const readyWriter = async (): Promise<DuckDBEndpoint> => {
     if (!instance || !canImport) throw new Error("A write-enabled DuckDB grant is required.");
     let target = writerEndpoint;
     if (!target) {
@@ -442,11 +443,26 @@ export function DuckDBExplorer({
       ]);
     }
     const readyTarget = await waitForEndpointReady(target);
-    target = readyTarget;
     setEndpoints((current) => [
       ...current.filter((item) => endpointKey(item) !== endpointKey(readyTarget)),
       readyTarget,
     ]);
+    return readyTarget;
+  };
+
+  const uploadFile = async (file: File, table: string, format: string) => {
+    const target = await readyWriter();
+    await uploadTable(target, table, format, file);
+    setSelectedEndpoint(endpointKey(target));
+    setSQL(`SELECT * FROM lake."${table}" LIMIT 100`);
+    setTables(await fetchTables(target));
+  };
+
+  const createImport = async (
+    connector: ImportConnector,
+    schedule: string,
+  ): Promise<DuckDBJob> => {
+    const target = await readyWriter();
     const job = await createImportJob({
       namespace: target.namespace,
       endpoint: target.name,
@@ -630,6 +646,13 @@ export function DuckDBExplorer({
               onClick={() => setImportOpen(true)}
             >
               Import data
+            </Button>
+            <Button
+              variant="outlined"
+              disabled={!instance || !canImport}
+              onClick={() => setUploadOpen(true)}
+            >
+              Upload file
             </Button>
           </Stack>
         </Box>
@@ -953,6 +976,7 @@ export function DuckDBExplorer({
         onClose={closeImport}
         onCreate={createImport}
       />
+      <UploadDialog open={uploadOpen} onClose={() => setUploadOpen(false)} onUpload={uploadFile} />
       <CreateEndpointDialog
         open={createEndpointOpen}
         creating={creating}

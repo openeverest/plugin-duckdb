@@ -245,6 +245,20 @@ export async function deleteEndpoint(endpoint: DuckDBEndpoint): Promise<void> {
   await apiFetch(`/endpoints/${endpoint.namespace}/${endpoint.name}`, { method: "DELETE" });
 }
 
+export async function uploadTable(
+  endpoint: DuckDBEndpoint,
+  table: string,
+  format: string,
+  file: Blob,
+): Promise<void> {
+  const params = new URLSearchParams({ table, format });
+  await apiFetch(`/endpoints/${endpoint.namespace}/${endpoint.name}/upload?${params}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: file,
+  });
+}
+
 export function instanceKey(instance: DuckLakeInstance): string {
   return `${instance.k8sCluster}/${instance.namespace}/${instance.name}`;
 }

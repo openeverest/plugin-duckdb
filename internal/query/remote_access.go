@@ -33,6 +33,9 @@ var remoteFunctions = map[string]bool{
 var lookupHost = net.DefaultResolver.LookupIP
 
 func validateRemoteAccess(ctx context.Context, request Request, parameters []string) error {
+	if request.LocalUpload {
+		return nil
+	}
 	if command := firstExtensionCommand(request.SQL); command != "" {
 		return fmt.Errorf("extension command %s is not available to client or job queries", command)
 	}

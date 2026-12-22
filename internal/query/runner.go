@@ -57,6 +57,8 @@ type Request struct {
 	Export           *ExportProgress      `json:"export,omitempty"`
 	Connector        string               `json:"connector,omitempty"`
 	TrustedJob       bool                 `json:"-"`
+	// LocalUpload marks server-built SQL that loads an uploaded file.
+	LocalUpload bool `json:"-"`
 }
 
 type Result struct {

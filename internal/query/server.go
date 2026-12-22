@@ -110,6 +110,7 @@ func NewHandler(config ServerConfig) (http.Handler, error) {
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /api/v1/query", http.HandlerFunc(server.query))
+	mux.Handle("POST /api/v1/upload", http.HandlerFunc(server.upload))
 	mux.Handle("GET /api/v1/queries/{id}", http.HandlerFunc(server.queryStatus))
 	mux.Handle("DELETE /api/v1/queries/{id}", http.HandlerFunc(server.cancelQuery))
 	return &managedHandler{
