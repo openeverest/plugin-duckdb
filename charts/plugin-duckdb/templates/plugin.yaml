@@ -45,4 +45,6 @@ spec:
           resource: instances
         - verb: read
           resource: backup-storages
+        - verb: read
+          resource: providers
 {{- end }}

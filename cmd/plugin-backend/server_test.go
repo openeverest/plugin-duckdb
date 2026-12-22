@@ -269,6 +269,7 @@ func TestPluginChartDelegatesSetupPermissions(t *testing.T) {
 	for _, permission := range []string{
 		"- verb: create\n          resource: instances",
 		"- verb: read\n          resource: backup-storages",
+		"- verb: read\n          resource: providers",
 	} {
 		if !strings.Contains(manifest, permission) {
 			t.Fatalf("Plugin chart is missing delegated permission %q", permission)
