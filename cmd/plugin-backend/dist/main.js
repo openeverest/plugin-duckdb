@@ -16443,14 +16443,21 @@ function y0({ result: e, columns: t, activeView: n, onViewChange: r, onGenerateF
 		})
 	] });
 }
+// src/setup-state.ts
+function b0(e, t) {
+	if (t) return e.find((e) => e.namespace === t.namespace && e.name === t.name);
+}
+function x0(e) {
+	return e.some((e) => e.ready);
+}
 // src/setup-wizard.tsx
-function b0({ onReady: e }) {
+function S0({ onReady: e }) {
 	let [t, n] = u(), [r, i] = u(""), [a, s] = u(""), [m, h] = u(""), [g, _] = u(), [v, y] = u(!0), [b, x] = u(""), S = o(async () => {
 		try {
 			let t = await _1();
 			n(t);
-			let a = t.lakes[0];
-			if (_(a), a?.ready) {
+			let a = b0(t.lakes, g);
+			if (a && _(a), a?.ready || !g && x0(t.lakes)) {
 				await e();
 				return;
 			}
@@ -16463,7 +16470,11 @@ function b0({ onReady: e }) {
 		} finally {
 			y(!1);
 		}
-	}, [r, e]);
+	}, [
+		g,
+		r,
+		e
+	]);
 	c(() => {
 		S();
 	}, [S]), c(() => {
@@ -16600,12 +16611,12 @@ function b0({ onReady: e }) {
 	});
 }
 // src/explorer.tsx
-var x0 = "SELECT 1 AS value";
-function S0(e) {
+var C0 = "SELECT 1 AS value";
+function w0(e) {
 	return `${e.catalog}.${e.schema}.${e.name}`;
 }
-function C0({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) {
-	let [r, i] = u([]), [a, s] = u([]), [d, m] = u(e ?? ""), [h, g] = u(""), [_, v] = u([]), [y, b] = u([]), [x, S] = u(), [C, w] = u([]), [T, E] = u(x0), [D, O] = u(), [k, A] = u(""), [j, M] = u(!0), [N, P] = u(!1), [F, I] = u(""), [ee, L] = u(!1), [R, te] = u(!1), [z, ne] = u(""), [re, ie] = u(!1), [ae, oe] = u("data"), [B, se] = u(!1), [ce, le] = u([]), [ue, de] = u(), V = l(() => a.find((e) => h1(e) === h), [a, h]), H = l(() => r.find((e) => m1(e) === d), [r, d]), U = l(() => a.filter((e) => e.k8sCluster === H?.k8sCluster && e.namespace === H?.namespace && e.instance === H?.name), [a, H]), W = l(() => U.find((e) => e.accessMode === "ReadWrite"), [U]), fe = l(() => !!(H?.grantedRoles?.some((e) => e === "readWrite" || e === "admin") || U.some((e) => e.grantedRoles?.some((e) => e === "readWrite" || e === "admin"))), [H, U]), pe = l(() => ue ? y.find((e) => e.name === ue.job.name) ?? ue.job : void 0, [y, ue]), me = !!(V && r0(V)), he = V ? R && V.activation?.state === "Sleeping" ? "Starting" : F1(V) : void 0, ge = V ? I1(V) : !1, _e = (e, t, n) => {
+function T0({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) {
+	let [r, i] = u([]), [a, s] = u([]), [d, m] = u(e ?? ""), [h, g] = u(""), [_, v] = u([]), [y, b] = u([]), [x, S] = u(), [C, w] = u([]), [T, E] = u(C0), [D, O] = u(), [k, A] = u(""), [j, M] = u(!0), [N, P] = u(!1), [F, I] = u(""), [ee, L] = u(!1), [R, te] = u(!1), [z, ne] = u(""), [re, ie] = u(!1), [ae, oe] = u("data"), [B, se] = u(!1), [ce, le] = u([]), [ue, de] = u(), V = l(() => a.find((e) => h1(e) === h), [a, h]), H = l(() => r.find((e) => m1(e) === d), [r, d]), U = l(() => a.filter((e) => e.k8sCluster === H?.k8sCluster && e.namespace === H?.namespace && e.instance === H?.name), [a, H]), W = l(() => U.find((e) => e.accessMode === "ReadWrite"), [U]), fe = l(() => !!(H?.grantedRoles?.some((e) => e === "readWrite" || e === "admin") || U.some((e) => e.grantedRoles?.some((e) => e === "readWrite" || e === "admin"))), [H, U]), pe = l(() => ue ? y.find((e) => e.name === ue.job.name) ?? ue.job : void 0, [y, ue]), me = !!(V && r0(V)), he = V ? R && V.activation?.state === "Sleeping" ? "Starting" : F1(V) : void 0, ge = V ? I1(V) : !1, _e = (e, t, n) => {
 		B && le((r) => [{
 			id: e,
 			at: (/* @__PURE__ */ new Date()).toLocaleTimeString(),
@@ -16792,7 +16803,7 @@ function C0({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 		pe?.phase,
 		De,
 		ue
-	]), !j && r.length === 0 ? /* @__PURE__ */ f(b0, { onReady: ve }) : /* @__PURE__ */ p(rf, {
+	]), !j && r.length === 0 ? /* @__PURE__ */ f(S0, { onReady: ve }) : /* @__PURE__ */ p(rf, {
 		sx: {
 			height: "100%",
 			minHeight: 640,
@@ -16914,14 +16925,14 @@ function C0({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 							sx: { lineHeight: 3 },
 							children: e
 						}), t.map((e) => /* @__PURE__ */ f(Wm, {
-							selected: x ? S0(x) === S0(e) : !1,
+							selected: x ? w0(x) === w0(e) : !1,
 							onClick: () => void we(e),
 							children: /* @__PURE__ */ f(Xm, {
 								primary: e.name,
 								secondary: e.type,
 								primaryTypographyProps: { noWrap: !0 }
 							})
-						}, S0(e)))] }, e)), !j && V && Te.length === 0 && /* @__PURE__ */ f(Q, {
+						}, w0(e)))] }, e)), !j && V && Te.length === 0 && /* @__PURE__ */ f(Q, {
 							color: "text.secondary",
 							sx: { p: 2 },
 							children: "No user tables found."
@@ -17001,7 +17012,7 @@ function C0({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 											variant: "outlined",
 											startIcon: /* @__PURE__ */ f(Go, {}),
 											disabled: !ge || R,
-											onClick: () => void xe(x0),
+											onClick: () => void xe(C0),
 											children: "Run sample query"
 										}),
 										R && /* @__PURE__ */ f(gf, {
@@ -17290,33 +17301,33 @@ function C0({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 	});
 }
 // node_modules/@openeverest/plugin-theme/dist/esm/index.js
-var w0 = "data-everest-color-scheme";
-function T0(e) {
+var E0 = "data-everest-color-scheme";
+function D0(e) {
 	return typeof document > "u" ? "" : getComputedStyle(document.documentElement).getPropertyValue(e).trim();
 }
-function E0(e) {
-	let t = T0(`--everest-color-${e}-main`);
+function O0(e) {
+	let t = D0(`--everest-color-${e}-main`);
 	if (!t) return;
-	let n = { main: t }, r = T0(`--everest-color-${e}-dark`), i = T0(`--everest-color-${e}-light`);
+	let n = { main: t }, r = D0(`--everest-color-${e}-dark`), i = D0(`--everest-color-${e}-light`);
 	return r && (n.dark = r), i && (n.light = i), n;
 }
-function D0(e) {
-	let t = { mode: e }, n = E0("primary"), r = E0("secondary"), i = E0("error"), a = E0("warning"), o = E0("info"), s = E0("success");
+function k0(e) {
+	let t = { mode: e }, n = O0("primary"), r = O0("secondary"), i = O0("error"), a = O0("warning"), o = O0("info"), s = O0("success");
 	n && (t.primary = n), r && (t.secondary = r), i && (t.error = i), a && (t.warning = a), o && (t.info = o), s && (t.success = s);
-	let c = T0("--everest-color-text-primary");
+	let c = D0("--everest-color-text-primary");
 	if (c) {
-		let e = T0("--everest-color-text-secondary"), n = T0("--everest-color-text-disabled");
+		let e = D0("--everest-color-text-secondary"), n = D0("--everest-color-text-disabled");
 		t.text = Object.assign(Object.assign({ primary: c }, e && { secondary: e }), n && { disabled: n });
 	}
-	let l = T0("--everest-color-background-default");
+	let l = D0("--everest-color-background-default");
 	if (l) {
-		let e = T0("--everest-color-background-paper");
+		let e = D0("--everest-color-background-paper");
 		t.background = Object.assign({ default: l }, e && { paper: e });
 	}
-	let u = T0("--everest-color-divider");
+	let u = D0("--everest-color-divider");
 	return u && (t.divider = u), t;
 }
-var O0 = [
+var A0 = [
 	"h1",
 	"h2",
 	"h3",
@@ -17330,66 +17341,66 @@ var O0 = [
 	"button",
 	"caption",
 	"overline"
-], k0 = [
+], j0 = [
 	"none",
 	"capitalize",
 	"uppercase",
 	"lowercase"
 ];
-function A0(e) {
-	let t = {}, n = T0(`--everest-font-${e}-family`);
+function M0(e) {
+	let t = {}, n = D0(`--everest-font-${e}-family`);
 	n && (t.fontFamily = n);
-	let r = T0(`--everest-font-${e}-size`);
+	let r = D0(`--everest-font-${e}-size`);
 	r && (t.fontSize = r);
-	let i = T0(`--everest-font-${e}-weight`);
+	let i = D0(`--everest-font-${e}-weight`);
 	if (i) {
 		let e = Number(i);
 		t.fontWeight = Number.isNaN(e) ? i : e;
 	}
-	let a = T0(`--everest-font-${e}-line-height`);
+	let a = D0(`--everest-font-${e}-line-height`);
 	a && (t.lineHeight = a);
-	let o = T0(`--everest-font-${e}-letter-spacing`);
+	let o = D0(`--everest-font-${e}-letter-spacing`);
 	o && (t.letterSpacing = o);
-	let s = T0(`--everest-font-${e}-transform`);
+	let s = D0(`--everest-font-${e}-transform`);
 	var c = s;
-	return k0.includes(c) && (t.textTransform = s), Object.keys(t).length ? t : void 0;
+	return j0.includes(c) && (t.textTransform = s), Object.keys(t).length ? t : void 0;
 }
-var j0 = /* @__PURE__ */ new Map();
-function M0() {
-	return typeof document > "u" ? "light" : document.documentElement.getAttribute(w0) === "dark" ? "dark" : "light";
+var N0 = /* @__PURE__ */ new Map();
+function P0() {
+	return typeof document > "u" ? "light" : document.documentElement.getAttribute(E0) === "dark" ? "dark" : "light";
 }
-function N0() {
-	let [e, t] = u(M0);
+function F0() {
+	let [e, t] = u(P0);
 	return c((() => {
-		let e = document.documentElement, n = new MutationObserver((() => t(M0())));
+		let e = document.documentElement, n = new MutationObserver((() => t(P0())));
 		return n.observe(e, {
 			attributes: !0,
-			attributeFilter: [w0]
-		}), t(M0()), () => n.disconnect();
+			attributeFilter: [E0]
+		}), t(P0()), () => n.disconnect();
 	}), []), e;
 }
-var P0 = ({ children: e, cacheKey: t, nonce: n }) => {
-	let r = N0(), i = function(e, t) {
-		let n = `${e}:${t ?? ""}`, r = j0.get(n);
+var I0 = ({ children: e, cacheKey: t, nonce: n }) => {
+	let r = F0(), i = function(e, t) {
+		let n = `${e}:${t ?? ""}`, r = N0.get(n);
 		return r || (r = pn({
 			key: e,
 			nonce: t,
 			prepend: !0
-		}), j0.set(n, r)), r;
+		}), N0.set(n, r)), r;
 	}(t, n), a = l((() => {
 		let e = function() {
 			let e = {};
-			for (let t of O0) {
-				let n = A0(t);
+			for (let t of A0) {
+				let n = M0(t);
 				n && (e[t] = n);
 			}
 			let t = e.body1?.fontFamily;
 			return t && (e.fontFamily = t), Object.keys(e).length ? e : void 0;
 		}(), t = function() {
-			let e = parseFloat(T0("--everest-radius"));
+			let e = parseFloat(D0("--everest-radius"));
 			return Number.isFinite(e) ? { borderRadius: e } : void 0;
 		}();
-		return uo(Object.assign(Object.assign({ palette: D0(r) }, e ? { typography: e } : {}), t ? { shape: t } : {}));
+		return uo(Object.assign(Object.assign({ palette: k0(r) }, e ? { typography: e } : {}), t ? { shape: t } : {}));
 	}), [r]);
 	return f(Rn, {
 		value: i,
@@ -17400,34 +17411,34 @@ var P0 = ({ children: e, cacheKey: t, nonce: n }) => {
 	});
 };
 // src/plugin-root.tsx
-function F0({ children: e }) {
-	return /* @__PURE__ */ f(P0, {
+function L0({ children: e }) {
+	return /* @__PURE__ */ f(I0, {
 		cacheKey: "duckdb-explorer",
 		nonce: d1,
 		children: e
 	});
 }
 // src/explorer-tab.tsx
-function I0(e) {
+function R0(e) {
 	return typeof e == "object" && e ? e : void 0;
 }
-function L0(e) {
-	let t = I0(e.cluster), n = I0(t?.spec), r = `${typeof t?.clusterName == "string" && t.clusterName || typeof n?.clusterName == "string" && n.clusterName || "main"}/${e.namespace}/${e.instanceName}`;
-	return /* @__PURE__ */ f(F0, { children: /* @__PURE__ */ f(C0, { initialInstanceKey: r }) });
+function z0(e) {
+	let t = R0(e.cluster), n = R0(t?.spec), r = `${typeof t?.clusterName == "string" && t.clusterName || typeof n?.clusterName == "string" && n.clusterName || "main"}/${e.namespace}/${e.instanceName}`;
+	return /* @__PURE__ */ f(L0, { children: /* @__PURE__ */ f(T0, { initialInstanceKey: r }) });
 }
 // src/main.tsx
-function R0() {
-	return /* @__PURE__ */ f(F0, { children: /* @__PURE__ */ f(C0, {}) });
+function B0() {
+	return /* @__PURE__ */ f(L0, { children: /* @__PURE__ */ f(T0, {}) });
 }
-function z0({ cluster: e, namespace: t }) {
+function V0({ cluster: e, namespace: t }) {
 	let n = typeof e == "object" && e ? e : void 0, r = typeof n?.metadata == "object" && n.metadata !== null ? n.metadata : void 0, i = typeof n?.spec == "object" && n.spec !== null ? n.spec : void 0, a = typeof n?.clusterName == "string" && n.clusterName || typeof i?.clusterName == "string" && i.clusterName || "main", o = typeof r?.name == "string" ? r.name : "";
-	return /* @__PURE__ */ f(F0, { children: /* @__PURE__ */ f(C0, { initialInstanceKey: `${a}/${t}/${o}` }) });
+	return /* @__PURE__ */ f(L0, { children: /* @__PURE__ */ f(T0, { initialInstanceKey: `${a}/${t}/${o}` }) });
 }
-var B0 = (e) => {
+var H0 = (e) => {
 	f1(e), e.registerExtension({
 		type: "route",
 		label: "DuckDB Explorer",
-		component: R0
+		component: B0
 	}), e.registerExtension({
 		type: "sidebarItem",
 		label: "DuckDB Explorer"
@@ -17436,12 +17447,12 @@ var B0 = (e) => {
 		label: "DuckDB Explorer",
 		path: "duckdb-explorer",
 		providers: ["ducklake", "provider-ducklake"],
-		component: L0
+		component: z0
 	}), e.registerExtension({
 		type: "clusterAction",
 		label: "Open DuckDB Explorer",
 		providers: ["ducklake", "provider-ducklake"],
-		component: z0
+		component: V0
 	});
 };
-export { B0 as default };
+export { H0 as default };

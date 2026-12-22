@@ -20,6 +20,7 @@ import {
   type SetupDiscovery,
   type SetupResource,
 } from "./api";
+import { hasExistingReadyLake, trackedSetupLake } from "./setup-state";
 
 export function SetupWizard({ onReady }: { onReady: () => Promise<void> }) {
   const [discovery, setDiscovery] = useState<SetupDiscovery>();
@@ -34,9 +35,11 @@ export function SetupWizard({ onReady }: { onReady: () => Promise<void> }) {
     try {
       const next = await fetchSetupDiscovery();
       setDiscovery(next);
-      const nextLake = next.lakes[0];
-      setLake(nextLake);
-      if (nextLake?.ready) {
+      const trackedLake = trackedSetupLake(next.lakes, lake);
+      if (trackedLake) {
+        setLake(trackedLake);
+      }
+      if (trackedLake?.ready || (!lake && hasExistingReadyLake(next.lakes))) {
         await onReady();
         return;
       }
@@ -55,7 +58,7 @@ export function SetupWizard({ onReady }: { onReady: () => Promise<void> }) {
     } finally {
       setBusy(false);
     }
-  }, [namespace, onReady]);
+  }, [lake, namespace, onReady]);
 
   useEffect(() => {
     void refresh();

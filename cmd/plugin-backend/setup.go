@@ -48,8 +48,10 @@ type setupRequest struct {
 
 type everestListItem struct {
 	Metadata struct {
-		Name   string            `json:"name"`
-		Labels map[string]string `json:"labels"`
+		Name              string            `json:"name"`
+		Labels            map[string]string `json:"labels"`
+		Generation        int64             `json:"generation,omitempty"`
+		DeletionTimestamp *string           `json:"deletionTimestamp,omitempty"`
 	} `json:"metadata"`
 	Spec struct {
 		Provider    string `json:"provider"`
@@ -57,6 +59,9 @@ type everestListItem struct {
 		ProviderRef struct {
 			Name string `json:"name"`
 		} `json:"providerRef"`
+		BackupStorageClassRef struct {
+			Name string `json:"name"`
+		} `json:"backupStorageClassRef"`
 	} `json:"spec"`
 	Status struct {
 		Phase               string `json:"phase"`
@@ -64,8 +69,9 @@ type everestListItem struct {
 			Name string `json:"name"`
 		} `json:"connectionSecretRef"`
 		Conditions []struct {
-			Type   string `json:"type"`
-			Status string `json:"status"`
+			Type               string `json:"type"`
+			Status             string `json:"status"`
+			ObservedGeneration int64  `json:"observedGeneration,omitempty"`
 		} `json:"conditions"`
 	} `json:"status"`
 }
@@ -240,7 +246,13 @@ func (s *backendServer) discoverSetup(
 			return setupDiscovery{}, err
 		}
 		for _, item := range storages {
-			if item.Spec.Type != "s3" {
+			storageType := item.Spec.Type
+			if storageType == "" {
+				storageType = item.Spec.BackupStorageClassRef.Name
+			}
+			if storageType != "s3" ||
+				item.Metadata.DeletionTimestamp != nil ||
+				!acceptedStorageConditionAllows(item) {
 				continue
 			}
 			group.Storages = append(group.Storages, setupResource{
@@ -346,6 +358,17 @@ func conditionTrue(item everestListItem, name string) bool {
 		}
 	}
 	return false
+}
+
+func acceptedStorageConditionAllows(item everestListItem) bool {
+	for _, condition := range item.Status.Conditions {
+		if condition.Type != "Accepted" {
+			continue
+		}
+		return condition.Status == "True" &&
+			condition.ObservedGeneration >= item.Metadata.Generation
+	}
+	return true
 }
 
 func namespaceDiscovery(values []setupNamespace, namespace string) *setupNamespace {

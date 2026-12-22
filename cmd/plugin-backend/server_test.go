@@ -121,7 +121,11 @@ func TestSetupDiscoveryAndCreateAreRBACBackedAndIdempotent(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
 		case r.URL.Path == "/v1/clusters/main/namespaces/team/backup-storages":
 			_, _ = w.Write([]byte(`{"items":[
-				{"metadata":{"name":"lake-data"},"spec":{"type":"s3"}},
+				{"metadata":{"name":"lake-data","generation":2},"spec":{"type":"s3"}},
+				{"metadata":{"name":"legacy-s3","generation":3},"spec":{"backupStorageClassRef":{"name":"s3"}},"status":{"conditions":[{"type":"Accepted","status":"True","observedGeneration":3}]}},
+				{"metadata":{"name":"stale-s3","generation":3},"spec":{"type":"s3"},"status":{"conditions":[{"type":"Accepted","status":"True","observedGeneration":2}]}},
+				{"metadata":{"name":"rejected-s3","generation":1},"spec":{"type":"s3"},"status":{"conditions":[{"type":"Accepted","status":"False","observedGeneration":1}]}},
+				{"metadata":{"name":"deleting-s3","deletionTimestamp":"2026-12-22T09:00:00Z"},"spec":{"type":"s3"}},
 				{"metadata":{"name":"azure-data"},"spec":{"type":"azure"}}
 			]}`))
 		case strings.HasPrefix(r.URL.Path, "/v1/clusters/main/namespaces/team/instances/") &&
@@ -153,6 +157,10 @@ func TestSetupDiscoveryAndCreateAreRBACBackedAndIdempotent(t *testing.T) {
 	if discoveryResponse.Code != http.StatusOK ||
 		!strings.Contains(discoveryResponse.Body.String(), `"name":"catalog"`) ||
 		!strings.Contains(discoveryResponse.Body.String(), `"name":"lake-data"`) ||
+		!strings.Contains(discoveryResponse.Body.String(), `"name":"legacy-s3"`) ||
+		strings.Contains(discoveryResponse.Body.String(), `"name":"stale-s3"`) ||
+		strings.Contains(discoveryResponse.Body.String(), `"name":"rejected-s3"`) ||
+		strings.Contains(discoveryResponse.Body.String(), `"name":"deleting-s3"`) ||
 		strings.Contains(discoveryResponse.Body.String(), `"name":"azure-data"`) {
 		t.Fatalf("discovery = %d %s", discoveryResponse.Code, discoveryResponse.Body.String())
 	}
