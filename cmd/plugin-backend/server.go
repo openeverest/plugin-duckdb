@@ -208,6 +208,9 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 	mux.HandleFunc("DELETE /api/queries/{namespace}/{endpoint}/{id}", server.handleCancelQuery)
 	mux.HandleFunc("GET /api/jobs", server.handleListJobs)
 	mux.HandleFunc("POST /api/jobs", server.handleCreateJob)
+	mux.HandleFunc("PATCH /api/jobs/{namespace}/{job}", server.handleUpdateJob)
+	mux.HandleFunc("DELETE /api/jobs/{namespace}/{job}", server.handleDeleteJob)
+	mux.HandleFunc("PATCH /api/endpoints/{namespace}/{endpoint}", server.handleResizeEndpoint)
 	mux.Handle("GET /client/v1/openapi.yaml", server.requireClientTLS(http.HandlerFunc(serveOpenAPI)))
 	mux.Handle("POST /client/v1/sessions", server.requireClientTLS(http.HandlerFunc(server.handleCreateClientSession)))
 	mux.Handle(

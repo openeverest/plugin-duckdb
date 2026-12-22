@@ -241,6 +241,9 @@ func (r *Runner) Execute(
 		}
 	}
 
+	if hasDotCommand(request.SQL) {
+		return Result{}, &ExecutionError{Message: "lines starting with \".\" are not allowed in SQL"}
+	}
 	requestParameters := append([]any(nil), request.Parameters...)
 	var cleanupHTTP func()
 	if request.HTTP != nil {
@@ -623,11 +626,16 @@ func queryScript(
 		if idempotencyKey == "" {
 			statements = append(statements, "BEGIN TRANSACTION;")
 		}
-		statements = append(statements,
-			"PREPARE plugin_query AS "+sql+";",
-			execute,
-			"DEALLOCATE PREPARE plugin_query;",
-		)
+		if execute == "EXECUTE plugin_query;" && isDDL(sql) {
+			// DuckDB cannot PREPARE DDL. The separate ";" survives a trailing comment.
+			statements = append(statements, sql, ";")
+		} else {
+			statements = append(statements,
+				"PREPARE plugin_query AS "+sql+";",
+				execute,
+				"DEALLOCATE PREPARE plugin_query;",
+			)
+		}
 		if idempotencyKey != "" {
 			statements = append(statements,
 				"UPDATE "+idempotencyTable(targetType)+
@@ -775,6 +783,24 @@ func (r *Runner) restartLocked() error {
 	}
 	_ = r.stopLocked()
 	return fmt.Errorf("initialize DuckDB session: %w", err)
+}
+
+func isDDL(sql string) bool {
+	tokens := sqlTokens(sql)
+	if len(tokens) == 0 {
+		return false
+	}
+	switch strings.ToUpper(tokens[0]) {
+	case "CREATE", "DROP", "ALTER":
+		return true
+	}
+	return false
+}
+
+// hasDotCommand reports SQL the DuckDB CLI could read as its own command
+// (.shell, .read, .output), which it only does at the start of a line.
+func hasDotCommand(sql string) bool {
+	return strings.HasPrefix(sql, ".") || strings.Contains(sql, "\n.")
 }
 
 func startupSQL(config RunnerConfig) (string, error) {

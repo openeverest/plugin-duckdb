@@ -217,7 +217,32 @@ async function apiFetch(path: string, init?: RequestInit): Promise<unknown> {
       throw new Error(payload || `HTTP ${response.status}`);
     }
   }
+  if (response.status === 204) return undefined;
   return response.json();
+}
+
+export async function setJobSuspended(job: DuckDBJob, suspend: boolean): Promise<void> {
+  await apiFetch(`/jobs/${job.namespace}/${job.name}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ suspend }),
+  });
+}
+
+export async function deleteJob(job: DuckDBJob): Promise<void> {
+  await apiFetch(`/jobs/${job.namespace}/${job.name}`, { method: "DELETE" });
+}
+
+export async function resizeEndpoint(endpoint: DuckDBEndpoint, size: string): Promise<void> {
+  await apiFetch(`/endpoints/${endpoint.namespace}/${endpoint.name}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ size }),
+  });
+}
+
+export async function deleteEndpoint(endpoint: DuckDBEndpoint): Promise<void> {
+  await apiFetch(`/endpoints/${endpoint.namespace}/${endpoint.name}`, { method: "DELETE" });
 }
 
 export function instanceKey(instance: DuckLakeInstance): string {

@@ -483,6 +483,54 @@ func TestListJobsReturnsSafeDataMovementProgress(t *testing.T) {
 	}
 }
 
+func TestManageJobsAndResizeEndpoint(t *testing.T) {
+	everest := newEverestServer(t, true)
+	defer everest.Close()
+	endpoint := testEndpoint("analytics-writer", "analytics-conn")
+	endpoint.Spec.AccessMode = duckdbv1alpha1.AccessModeReadWrite
+	scheduled := &duckdbv1alpha1.DuckDBJob{
+		ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: "team"},
+		Spec: duckdbv1alpha1.DuckDBJobSpec{
+			EndpointRef: corev1.LocalObjectReference{Name: endpoint.Name},
+			Schedule:    "0 1 * * *",
+		},
+	}
+	handler, kube := testBackend(t, everest.URL, endpoint, scheduled)
+	call := func(method, path, body string) int {
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set("X-Everest-User", testUserJWT)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response.Code
+	}
+	key := client.ObjectKey{Namespace: "team", Name: "nightly"}
+
+	if code := call(http.MethodPatch, "/api/jobs/team/nightly", `{"suspend":true}`); code != http.StatusOK {
+		t.Fatalf("pause status = %d", code)
+	}
+	job := &duckdbv1alpha1.DuckDBJob{}
+	if err := kube.Get(t.Context(), key, job); err != nil || !job.Spec.Suspend {
+		t.Fatalf("job not paused: %v", err)
+	}
+	if code := call(http.MethodPatch, "/api/endpoints/team/analytics-writer", `{"size":"medium"}`); code != http.StatusNoContent {
+		t.Fatalf("resize status = %d", code)
+	}
+	resized := &duckdbv1alpha1.DuckDBEndpoint{}
+	if err := kube.Get(t.Context(), client.ObjectKeyFromObject(endpoint), resized); err != nil {
+		t.Fatal(err)
+	}
+	if resized.Spec.PodTemplate.Resources.Limits.Memory().String() != "4Gi" ||
+		resized.Spec.Query.MaxMemoryBytes != 3<<30 {
+		t.Fatalf("resized spec = %#v", resized.Spec)
+	}
+	if code := call(http.MethodDelete, "/api/jobs/team/nightly", ""); code != http.StatusNoContent {
+		t.Fatalf("delete status = %d", code)
+	}
+	if err := kube.Get(t.Context(), key, job); err == nil {
+		t.Fatal("job was not deleted")
+	}
+}
+
 func TestCreateImportJobUsesAuthorizedWriterEndpoint(t *testing.T) {
 	everest := newEverestServer(t, true)
 	defer everest.Close()
