@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -103,6 +104,14 @@ func TestSetupDiscoveryAndCreateAreRBACBackedAndIdempotent(t *testing.T) {
 		switch {
 		case r.URL.Path == "/v1/clusters/main/namespaces":
 			_, _ = w.Write([]byte(`["team"]`))
+		case r.URL.Path == "/v1/clusters/main/providers/ducklake":
+			_, _ = w.Write([]byte(`{
+				"spec":{
+					"defaultVersion":"7.2.0",
+					"components":{"lakehouse":{"type":"ducklake-v2"}},
+					"versions":[{"name":"7.2.0","components":{"lakehouse":"9.4.1"}}]
+				}
+			}`))
 		case r.URL.Path == "/v1/clusters/main/namespaces/team/instances" && r.Method == http.MethodGet:
 			items := []any{map[string]any{
 				"metadata": map[string]any{"name": "catalog"},
@@ -195,9 +204,60 @@ func TestSetupDiscoveryAndCreateAreRBACBackedAndIdempotent(t *testing.T) {
 	parameters, _ := spec["parameters"].(map[string]any)
 	catalog, _ := parameters["catalog"].(map[string]any)
 	storage, _ := parameters["storage"].(map[string]any)
+	components, _ := spec["components"].(map[string]any)
+	lakehouse, _ := components["lakehouse"].(map[string]any)
 	if catalog["instanceRef"] != "catalog" || storage["name"] != "lake-data" ||
-		spec["version"] != nil || spec["components"] != nil {
+		spec["version"] != "7.2.0" ||
+		lakehouse["type"] != "ducklake-v2" ||
+		lakehouse["version"] != "9.4.1" {
 		t.Fatalf("created Instance = %#v", created)
+	}
+}
+
+func TestResolveDuckLakeDefaultsFailsExplicitly(t *testing.T) {
+	tests := []struct {
+		name     string
+		provider string
+		message  string
+	}{
+		{
+			name:     "missing default",
+			provider: `{"spec":{"components":{"lakehouse":{"type":"ducklake"}}}}`,
+			message:  "DuckLake Provider has no default version",
+		},
+		{
+			name:     "missing component",
+			provider: `{"spec":{"defaultVersion":"1","components":{},"versions":[{"name":"1"}]}}`,
+			message:  "DuckLake Provider has no lakehouse component",
+		},
+		{
+			name:     "default bundle absent",
+			provider: `{"spec":{"defaultVersion":"1","components":{"lakehouse":{"type":"ducklake"}}}}`,
+			message:  `DuckLake Provider default version "1" is not available`,
+		},
+		{
+			name:     "bundle lacks lakehouse",
+			provider: `{"spec":{"defaultVersion":"1","components":{"lakehouse":{"type":"ducklake"}},"versions":[{"name":"1"}]}}`,
+			message:  `DuckLake Provider default version "1" has no lakehouse component`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			everest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tt.provider))
+			}))
+			defer everest.Close()
+			backend := &backendServer{
+				everestURL: everest.URL,
+				httpClient: everest.Client(),
+			}
+			_, _, err := backend.resolveDuckLakeDefaults(t.Context(), testUserJWT, "main")
+			var requestErr *everestError
+			if !errors.As(err, &requestErr) || requestErr.status != http.StatusBadGateway ||
+				requestErr.body != tt.message {
+				t.Fatalf("error = %#v", err)
+			}
+		})
 	}
 }
 

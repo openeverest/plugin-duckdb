@@ -46,6 +46,19 @@ type setupRequest struct {
 	Storage    string `json:"storage"`
 }
 
+type duckLakeProviderContract struct {
+	Spec struct {
+		DefaultVersion string `json:"defaultVersion"`
+		Components     map[string]struct {
+			Type string `json:"type"`
+		} `json:"components"`
+		Versions []struct {
+			Name       string            `json:"name"`
+			Components map[string]string `json:"components"`
+		} `json:"versions"`
+	} `json:"spec"`
+}
+
 type everestListItem struct {
 	Metadata struct {
 		Name              string            `json:"name"`
@@ -143,6 +156,15 @@ func (s *backendServer) handleCreateSetup(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	version, components, err := s.resolveDuckLakeDefaults(
+		r.Context(),
+		jwt,
+		discovery.K8sCluster,
+	)
+	if err != nil {
+		writeEverestError(w, err)
+		return
+	}
 	instance := map[string]any{
 		"apiVersion": "core.openeverest.io/v1alpha1",
 		"kind":       "Instance",
@@ -151,11 +173,13 @@ func (s *backendServer) handleCreateSetup(w http.ResponseWriter, r *http.Request
 		},
 		"spec": map[string]any{
 			"providerRef": map[string]any{"name": duckLakeProviderName},
+			"version":     version,
 			"topology":    map[string]any{"type": "default"},
 			"parameters": map[string]any{
 				"catalog": map[string]any{"instanceRef": req.Catalog},
 				"storage": map[string]any{"name": req.Storage},
 			},
+			"components": components,
 		},
 	}
 	created := map[string]any{}
@@ -181,6 +205,60 @@ func (s *backendServer) handleCreateSetup(w http.ResponseWriter, r *http.Request
 		"created":  true,
 		"instance": setupResult(created, req.Namespace, name),
 	})
+}
+
+func (s *backendServer) resolveDuckLakeDefaults(
+	ctx context.Context,
+	jwt, cluster string,
+) (string, map[string]any, error) {
+	path := fmt.Sprintf(
+		"/v1/clusters/%s/providers/%s",
+		url.PathEscape(cluster),
+		url.PathEscape(duckLakeProviderName),
+	)
+	var provider duckLakeProviderContract
+	if err := s.doEverestJSON(ctx, jwt, http.MethodGet, path, &provider); err != nil {
+		return "", nil, err
+	}
+	defaultVersion := strings.TrimSpace(provider.Spec.DefaultVersion)
+	if defaultVersion == "" {
+		return "", nil, &everestError{
+			status: http.StatusBadGateway,
+			body:   "DuckLake Provider has no default version",
+		}
+	}
+	componentType := strings.TrimSpace(provider.Spec.Components["lakehouse"].Type)
+	if componentType == "" {
+		return "", nil, &everestError{
+			status: http.StatusBadGateway,
+			body:   "DuckLake Provider has no lakehouse component",
+		}
+	}
+	for _, bundle := range provider.Spec.Versions {
+		if bundle.Name != defaultVersion {
+			continue
+		}
+		componentVersion := strings.TrimSpace(bundle.Components["lakehouse"])
+		if componentVersion == "" {
+			return "", nil, &everestError{
+				status: http.StatusBadGateway,
+				body: fmt.Sprintf(
+					"DuckLake Provider default version %q has no lakehouse component",
+					defaultVersion,
+				),
+			}
+		}
+		return defaultVersion, map[string]any{
+			"lakehouse": map[string]any{
+				"type":    componentType,
+				"version": componentVersion,
+			},
+		}, nil
+	}
+	return "", nil, &everestError{
+		status: http.StatusBadGateway,
+		body:   fmt.Sprintf("DuckLake Provider default version %q is not available", defaultVersion),
+	}
 }
 
 func (s *backendServer) discoverSetup(
