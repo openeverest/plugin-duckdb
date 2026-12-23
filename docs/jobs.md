@@ -284,6 +284,10 @@ one-shot and scheduled objects. Excess runs are delayed by the controller and,
 as a second hard admission boundary, the query gateway returns a retryable
 quota error that the runner waits on.
 
+In the Explorer, **Schedule** turns the SQL in the editor into a scheduled job.
+**Run now** starts one run outside the schedule; with `kubectl`, set the
+`duckdb.openeverest.io/run-requested` annotation to a new value.
+
 ## Idempotency and retries
 
 The runtime writes job checkpoints in the same transactional target as the SQL:
@@ -291,18 +295,18 @@ The runtime writes job checkpoints in the same transactional target as the SQL:
 - DuckLake: `lake.__plugin_duckdb_job_checkpoints`;
 - generic durable targets: `main.__plugin_duckdb_job_checkpoints`.
 
-It inserts the idempotency key, executes the prepared statement, marks the
+It inserts the idempotency key, executes the statement, marks the
 checkpoint complete, and commits in one DuckDB transaction. A retry after a
 crash sees the committed key and returns success without rerunning the SQL. A
 failure rolls back the checkpoint and data change together. Generic in-memory
 targets are therefore not durable across endpoint replacement.
 
-Raw jobs support one statement DuckDB can `PREPARE`, including `INSERT`,
-`COPY`, and other data-modifying queries where supported. Connector jobs use a
-separate internal statement mode so their fixed `CREATE TABLE ... AS` or
-`INSERT ... SELECT` template can bind source parameters safely. Arbitrary DDL
-and multi-statement scripts remain outside the raw job API; use target
-initialization or a connector for supported table creation.
+Raw jobs run exactly one statement, such as `INSERT`, `DELETE`, `MERGE`, `COPY`
+or `CREATE OR REPLACE TABLE ... AS SELECT`. Multi-statement scripts are not
+accepted. Connector jobs build their own statement and bind source parameters.
+
+On DuckLake endpoints the lake is the default database, so `orders` and
+`lake.main.orders` name the same table. A job can write only to the lake.
 
 Retries cover retryable HTTP submission failures with bounded backoff; a
 Kubernetes Job retries the whole operation according to `spec.retries`.
@@ -320,7 +324,8 @@ or secrets:
 - phase and active/last run;
 - run, success, and failure counts;
 - last start/completion time;
-- controller condition and failure reason.
+- controller condition and failure reason. For a failed raw SQL job this is the
+  database error, with literals and credentials redacted.
 - endpoint quota delay reason when the concurrency bound is full.
 
 The Kubernetes Job/CronJob objects retain detailed operational state and are

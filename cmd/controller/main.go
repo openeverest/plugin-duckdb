@@ -64,6 +64,7 @@ func main() {
 		Scheme:          mgr.GetScheme(),
 		DefaultJobImage: defaultRuntimeImage,
 		Recorder:        mgr.GetEventRecorderFor("plugin-duckdb-job-controller"),
+		PodReader:       mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		ctrl.Log.Error(err, "set up DuckDB job controller")
 		os.Exit(1)

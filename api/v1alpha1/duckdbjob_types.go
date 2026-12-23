@@ -8,6 +8,10 @@ import (
 
 type DuckDBJobPhase string
 
+// RunRequestedAnnotation on a scheduled job asks for one run now. Use a new
+// value for each request; the controller removes it once the run exists.
+const RunRequestedAnnotation = "duckdb.openeverest.io/run-requested"
+
 const (
 	DuckDBJobPending   DuckDBJobPhase = "Pending"
 	DuckDBJobRunning   DuckDBJobPhase = "Running"

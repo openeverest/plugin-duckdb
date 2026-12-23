@@ -505,6 +505,24 @@ func TestManageJobsAndResizeEndpoint(t *testing.T) {
 	}
 	key := client.ObjectKey{Namespace: "team", Name: "nightly"}
 
+	if code := call(http.MethodPost, "/api/jobs/team/nightly/run", ""); code != http.StatusAccepted {
+		t.Fatalf("run status = %d", code)
+	}
+	requested := &duckdbv1alpha1.DuckDBJob{}
+	if err := kube.Get(t.Context(), key, requested); err != nil ||
+		requested.Annotations[duckdbv1alpha1.RunRequestedAnnotation] == "" {
+		t.Fatalf("run not requested: %v", err)
+	}
+	create := func(sql string) int {
+		return call(http.MethodPost, "/api/jobs", `{"namespace":"team","endpoint":"analytics-writer",`+
+			`"name":"daily","schedule":"0 2 * * *","sql":"`+sql+`"}`)
+	}
+	if code := create("DELETE FROM lake.a; DELETE FROM lake.b"); code != http.StatusBadRequest {
+		t.Fatalf("multi-statement status = %d", code)
+	}
+	if code := create("CREATE OR REPLACE TABLE lake.daily AS SELECT 1;"); code != http.StatusCreated {
+		t.Fatalf("create SQL job status = %d", code)
+	}
 	if code := call(http.MethodPatch, "/api/jobs/team/nightly", `{"suspend":true}`); code != http.StatusOK {
 		t.Fatalf("pause status = %d", code)
 	}

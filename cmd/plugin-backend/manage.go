@@ -2,6 +2,8 @@ package main
 
 import (
 	"net/http"
+	"strconv"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -74,6 +76,30 @@ func (s *backendServer) handleDeleteJob(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *backendServer) handleRunJob(w http.ResponseWriter, r *http.Request) {
+	job, ok := s.authorizeJob(w, r)
+	if !ok {
+		return
+	}
+	if job.Spec.Schedule == "" {
+		apiError(w, http.StatusBadRequest, "only scheduled jobs can be run now")
+		return
+	}
+	if job.Status.ActiveRun != "" {
+		apiError(w, http.StatusConflict, "this job is already running")
+		return
+	}
+	if job.Annotations == nil {
+		job.Annotations = map[string]string{}
+	}
+	job.Annotations[duckdbv1alpha1.RunRequestedAnnotation] = strconv.FormatInt(time.Now().UnixNano(), 10)
+	if err := s.kube.Update(r.Context(), job); err != nil {
+		apiError(w, http.StatusInternalServerError, "start DuckDB job run failed")
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
 }
 
 func (s *backendServer) handleResizeEndpoint(w http.ResponseWriter, r *http.Request) {

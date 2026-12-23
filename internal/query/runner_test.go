@@ -169,8 +169,24 @@ func TestSanitizeDuckDBError(t *testing.T) {
 		`password=hunter2 uri=postgres://alice:hunter2@db/internal`
 	want := `Invalid Input Error: secret <redacted> and path <redacted> failed: ` +
 		`password=<redacted> uri=<redacted>`
-	if got := sanitizeDuckDBError(input); got != want {
+	if got := SanitizeError(input); got != want {
 		t.Fatalf("sanitized error = %q, want %q", got, want)
+	}
+}
+
+func TestStartupSQLMakesLakeTheDefaultDatabase(t *testing.T) {
+	for targetType, want := range map[string]bool{"ducklake": true, "duckdb": false} {
+		sql, err := startupSQL(RunnerConfig{
+			TargetType: targetType,
+			StartupSQL: "ATTACH 'ducklake:catalog' AS lake",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		use := strings.Index(sql, "USE lake;")
+		if (use >= 0) != want || want && use < strings.Index(sql, "ATTACH ") {
+			t.Fatalf("%s startup SQL = %q", targetType, sql)
+		}
 	}
 }
 

@@ -570,7 +570,7 @@ func incrementalTable(targetType string) string {
 }
 
 func bindStatement(sql string, parameters []string) (string, error) {
-	if !singleStatement(sql) {
+	if !SingleStatement(sql) {
 		return "", fmt.Errorf("statement execution accepts exactly one SQL statement")
 	}
 	var result strings.Builder
@@ -600,7 +600,7 @@ func bindStatement(sql string, parameters []string) (string, error) {
 	return strings.TrimSpace(result.String()), nil
 }
 
-func singleStatement(sql string) bool {
+func SingleStatement(sql string) bool {
 	terminator := -1
 	for i := 0; i < len(sql); {
 		switch sql[i] {
@@ -790,7 +790,7 @@ func (r *Runner) restartLocked() error {
 	if err == nil {
 		for _, line := range lines {
 			if category := duckDBErrorCategory(line); category != "" {
-				err = fmt.Errorf("DuckDB reported a startup %s: %s", category, sanitizeDuckDBError(line))
+				err = fmt.Errorf("DuckDB reported a startup %s: %s", category, SanitizeError(line))
 				break
 			}
 		}
@@ -830,6 +830,10 @@ func startupSQL(config RunnerConfig) (string, error) {
 			return "", err
 		}
 		startup += "\n" + ensureStatement(adapterStartup)
+	}
+	if config.TargetType == "ducklake" {
+		// Without this, unqualified tables land in the worker's memory.
+		startup += "\nUSE lake;"
 	}
 	return startup + "\n" + credentialVariableCleanupSQL(config.StartupSQL) + "\n" +
 		runtimeFilesystemLockdownSQL, nil
@@ -1089,7 +1093,7 @@ func decodeResult(lines []string, maxRows int) (Result, error) {
 				if len(message) > maxErrorLength {
 					message = message[:maxErrorLength] + "..."
 				}
-				return Result{}, &ExecutionError{Message: sanitizeDuckDBError(message)}
+				return Result{}, &ExecutionError{Message: SanitizeError(message)}
 			}
 			rows = next
 			if len(batch) > 0 {
@@ -1269,7 +1273,8 @@ func duckDBErrorCategory(line string) string {
 	return ""
 }
 
-func sanitizeDuckDBError(line string) string {
+// SanitizeError redacts literals and credentials from a DuckDB error.
+func SanitizeError(line string) string {
 	line = strings.TrimSpace(line)
 	var result strings.Builder
 	var quote byte
