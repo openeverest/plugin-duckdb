@@ -111,6 +111,7 @@ export function DuckDBExplorer({
   const [sql, setSQL] = useState(DEFAULT_SQL);
   const [result, setResult] = useState<QueryResult>();
   const [error, setError] = useState("");
+  const [queryError, setQueryError] = useState("");
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [createEndpointOpen, setCreateEndpointOpen] = useState(false);
@@ -239,6 +240,7 @@ export function DuckDBExplorer({
   useEffect(() => {
     setFirstQuerySucceeded(false);
     setResult(undefined);
+    setQueryError("");
   }, [selectedEndpoint]);
 
   const loadCatalog = useCallback(async (nextEndpoint: DuckDBEndpoint | undefined) => {
@@ -334,6 +336,7 @@ export function DuckDBExplorer({
     setActiveQueryID(id);
     setRunning(true);
     setError("");
+    setQueryError("");
     try {
       const executed = await runQuery(endpoint, statement, [], id);
       setResult(executed.query);
@@ -342,8 +345,10 @@ export function DuckDBExplorer({
       setSelectedTable(undefined);
       setColumns([]);
       setResultView("data");
-    } catch (queryError) {
-      setError(queryError instanceof Error ? queryError.message : String(queryError));
+    } catch (failure) {
+      // Kept apart from `error`, which the refresh below clears.
+      setQueryError(failure instanceof Error ? failure.message : String(failure));
+      setResult(undefined);
       rememberQuery(id, "failed");
     } finally {
       setRunning(false);
@@ -691,6 +696,9 @@ export function DuckDBExplorer({
 
       <Box sx={{ minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: 2 }}>
         {error && <Alert severity="error">{error}</Alert>}
+        {queryError && (
+          <Alert severity="error" sx={{ whiteSpace: "pre-wrap" }}>{queryError}</Alert>
+        )}
         <Paper variant="outlined" sx={{ p: 2 }}>
           <Stack direction="row" alignItems="center" justifyContent="space-between" mb={1}>
             <Typography variant="subtitle1">SQL</Typography>
