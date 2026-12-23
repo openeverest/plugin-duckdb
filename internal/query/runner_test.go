@@ -169,7 +169,7 @@ func TestSanitizeDuckDBError(t *testing.T) {
 		`password=hunter2 uri=postgres://alice:hunter2@db/internal`
 	want := `Invalid Input Error: secret <redacted> and path <redacted> failed: ` +
 		`password=<redacted> uri=<redacted>`
-	if got := sanitizeDuckDBError(input); got != want {
+	if got := SanitizeError(input); got != want {
 		t.Fatalf("sanitized error = %q, want %q", got, want)
 	}
 }

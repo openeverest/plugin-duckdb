@@ -4,6 +4,7 @@ import {
   deleteEndpoint,
   deleteJob,
   resizeEndpoint,
+  runJobNow,
   setJobSuspended,
   type DuckDBEndpoint,
   type DuckDBJob,
@@ -82,16 +83,21 @@ export function JobActions({
   return (
     <Stack direction="row" justifyContent="flex-end">
       {job.schedule && (
-        <Button size="small" disabled={busy} onClick={() => void run(() => setJobSuspended(job, !paused))}>
-          {paused ? "Resume" : "Pause"}
-        </Button>
+        <>
+          <Button size="small" disabled={busy || Boolean(job.activeRun)} onClick={() => void run(() => runJobNow(job))}>
+            Run now
+          </Button>
+          <Button size="small" disabled={busy} onClick={() => void run(() => setJobSuspended(job, !paused))}>
+            {paused ? "Resume" : "Pause"}
+          </Button>
+        </>
       )}
       <Button
         size="small"
         color="error"
         disabled={busy}
         onClick={() => {
-          if (window.confirm(`Delete job ${job.name}? Imported data is kept.`)) {
+          if (window.confirm(`Delete job ${job.name}? Its data is kept.`)) {
             void run(() => deleteJob(job));
           }
         }}

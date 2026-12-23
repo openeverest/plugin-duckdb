@@ -41,6 +41,7 @@ import {
   createImportJob,
   createReadOnlyEndpoint,
   createReadWriteEndpoint,
+  createSQLJob,
   uploadTable,
   endpointKey,
   fetchColumns,
@@ -80,6 +81,7 @@ import {
   redactSQL,
   type DuckLakeExplorerView,
 } from "./result-utils";
+import { ScheduleDialog } from "./schedule-dialog";
 import { SetupWizard } from "./setup-wizard";
 import { UploadDialog } from "./upload-dialog";
 
@@ -261,6 +263,7 @@ export function DuckDBExplorer({
 
   // Bumped after a manage action so the job list reloads without waiting for the poll.
   const [jobsVersion, setJobsVersion] = useState(0);
+  const [scheduleOpen, setScheduleOpen] = useState(false);
 
   useEffect(() => {
     let canceled = false;
@@ -749,6 +752,19 @@ export function DuckDBExplorer({
                   Cancel
                 </Button>
               )}
+              {canImport && (
+                <Tooltip title={endpoint?.accessMode === "ReadWrite" ? "" : "Select a write endpoint to schedule SQL"}>
+                  <span>
+                    <Button
+                      variant="outlined"
+                      disabled={endpoint?.accessMode !== "ReadWrite" || !sql.trim()}
+                      onClick={() => setScheduleOpen(true)}
+                    >
+                      Schedule
+                    </Button>
+                  </span>
+                </Tooltip>
+              )}
               <Button
                 variant="contained"
                 startIcon={running ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
@@ -860,7 +876,7 @@ export function DuckDBExplorer({
 
         <Paper variant="outlined" sx={{ overflow: "hidden" }}>
           <Box sx={{ px: 2, py: 1.5, display: "flex", justifyContent: "space-between" }}>
-            <Typography variant="subtitle1">Import jobs</Typography>
+            <Typography variant="subtitle1">Jobs</Typography>
             <Typography variant="body2" color="text.secondary">
               {jobs.length} job{jobs.length === 1 ? "" : "s"}
             </Typography>
@@ -906,6 +922,11 @@ export function DuckDBExplorer({
                                   : "default"
                           }
                         />
+                        {job.phase === "Failed" && job.message && (
+                          <Typography variant="caption" color="error" display="block" sx={{ maxWidth: 320 }}>
+                            {job.message}
+                          </Typography>
+                        )}
                       </TableCell>
                       <TableCell align="right">
                         {job.succeededRuns}/{job.runCount}
@@ -932,7 +953,7 @@ export function DuckDBExplorer({
             </TableContainer>
           ) : (
             <Typography color="text.secondary" sx={{ p: 2 }}>
-              No import jobs target this endpoint.
+              No jobs run on this endpoint.
             </Typography>
           )}
         </Paper>
@@ -979,6 +1000,16 @@ export function DuckDBExplorer({
         onCreate={createImport}
       />
       <UploadDialog open={uploadOpen} onClose={() => setUploadOpen(false)} onUpload={uploadFile} />
+      <ScheduleDialog
+        open={scheduleOpen}
+        sql={sql}
+        onClose={() => setScheduleOpen(false)}
+        onSchedule={async (name, schedule) => {
+          if (!endpoint) return;
+          await createSQLJob(endpoint, { name, schedule, sql });
+          setJobsVersion((version) => version + 1);
+        }}
+      />
       <CreateEndpointDialog
         open={createEndpointOpen}
         creating={creating}

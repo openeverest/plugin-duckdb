@@ -215,6 +215,61 @@ func TestJobReconcilerCreatesScheduledForbidConcurrentCronJob(t *testing.T) {
 	}
 }
 
+func TestJobReconcilerRunsOnRequestAndReportsSQLError(t *testing.T) {
+	job, endpoint := testJobObjects()
+	job.Name = "a-scheduled-job-name-longer-than-a-cronjob-allows"
+	job.Spec.Schedule = "0 2 * * *"
+	job.Annotations = map[string]string{duckdbv1alpha1.RunRequestedAnnotation: "1"}
+	reconciler, kube := testJobReconciler(t, job, endpoint)
+	reconciler.PodReader = kube
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(job)}
+	reconcileJobTwice(t, reconciler, request)
+
+	if len(scheduledJobName(job)) > 52 {
+		t.Fatalf("cron job name %q is too long", scheduledJobName(job))
+	}
+	runs := &batchv1.JobList{}
+	if err := kube.List(context.Background(), runs, client.InNamespace(job.Namespace)); err != nil ||
+		len(runs.Items) != 1 {
+		t.Fatalf("runs = %d, err = %v", len(runs.Items), err)
+	}
+	run := &runs.Items[0]
+	if owner := metav1.GetControllerOf(run); owner == nil || owner.Kind != "CronJob" {
+		t.Fatalf("owner = %#v", owner)
+	}
+	updated := &duckdbv1alpha1.DuckDBJob{}
+	if err := kube.Get(context.Background(), request.NamespacedName, updated); err != nil ||
+		updated.Annotations[duckdbv1alpha1.RunRequestedAnnotation] != "" {
+		t.Fatalf("request not cleared: %v", err)
+	}
+
+	run.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+	if err := kube.Status().Update(context.Background(), run); err != nil {
+		t.Fatal(err)
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "run-pod", Namespace: job.Namespace,
+			Labels: map[string]string{"batch.kubernetes.io/job-name": run.Name},
+		},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+				ExitCode: 1, Message: "Catalog Error: missing table",
+			}},
+		}}},
+	}
+	if err := kube.Create(context.Background(), pod); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(context.Background(), request); err != nil {
+		t.Fatal(err)
+	}
+	if err := kube.Get(context.Background(), request.NamespacedName, updated); err != nil ||
+		updated.Status.Message != "Catalog Error: missing table" {
+		t.Fatalf("message = %q, err = %v", updated.Status.Message, err)
+	}
+}
+
 func TestJobReconcilerRejectsReadOnlyEndpoint(t *testing.T) {
 	job, endpoint := testJobObjects()
 	endpoint.Spec.AccessMode = duckdbv1alpha1.AccessModeReadOnly

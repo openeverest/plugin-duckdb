@@ -52,8 +52,11 @@ type JobReconciler struct {
 	Scheme          *runtime.Scheme
 	DefaultJobImage string
 	Recorder        record.EventRecorder
+	// PodReader reads runner pods without caching every pod in the cluster.
+	PodReader client.Reader
 }
 
+// +kubebuilder:rbac:groups="",resources=pods,verbs=list
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbjobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbjobs/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=duckdb.openeverest.io,resources=duckdbjobs/finalizers,verbs=update
@@ -131,6 +134,9 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	if job.Spec.Schedule != "" {
 		if err := r.reconcileCronJob(ctx, job, endpoint); err != nil {
 			return ctrl.Result{}, err
+		}
+		if requested := job.Annotations[duckdbv1alpha1.RunRequestedAnnotation]; requested != "" {
+			return ctrl.Result{Requeue: true}, r.startRequestedRun(ctx, job, endpoint, requested)
 		}
 	} else if err := r.reconcileOneShotJob(ctx, job, endpoint); err != nil {
 		return ctrl.Result{}, err
@@ -217,7 +223,7 @@ func (r *JobReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			job.Status.Message = "last job run completed"
 		case jobFailed(last):
 			job.Status.Phase = duckdbv1alpha1.DuckDBJobFailed
-			job.Status.Message = jobFailureMessage(last)
+			job.Status.Message = r.runFailureMessage(ctx, job, last)
 		}
 	}
 	meta.SetStatusCondition(&job.Status.Conditions, metav1.Condition{
@@ -572,6 +578,69 @@ func (r *JobReconciler) reconcileCronJob(
 		return nil
 	})
 	return err
+}
+
+// startRequestedRun creates one run of a scheduled job outside its schedule. The
+// run is owned by the CronJob so that its history limits apply.
+func (r *JobReconciler) startRequestedRun(
+	ctx context.Context,
+	job *duckdbv1alpha1.DuckDBJob,
+	endpoint *duckdbv1alpha1.DuckDBEndpoint,
+	requested string,
+) error {
+	cronJob := &batchv1.CronJob{}
+	if err := r.Get(ctx, types.NamespacedName{
+		Namespace: job.Namespace, Name: scheduledJobName(job),
+	}, cronJob); err != nil {
+		return err
+	}
+	sum := sha256.Sum256([]byte(requested))
+	run := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Name:        workloadLikeName(job.Name, "-now-"+hex.EncodeToString(sum[:])[:8]),
+		Namespace:   job.Namespace,
+		Annotations: map[string]string{"cronjob.kubernetes.io/instantiate": "manual"},
+	}}
+	if err := configureRunJob(job, endpoint, run, r.jobImage(job)); err != nil {
+		return err
+	}
+	if err := controllerutil.SetControllerReference(cronJob, run, r.Scheme); err != nil {
+		return err
+	}
+	if err := r.Create(ctx, run); err != nil && !apierrors.IsAlreadyExists(err) {
+		return err
+	}
+	delete(job.Annotations, duckdbv1alpha1.RunRequestedAnnotation)
+	return r.Update(ctx, job)
+}
+
+// runFailureMessage prefers the SQL error the runner left on its pod over the
+// generic Kubernetes reason. Connector errors are not copied: they may name sources.
+func (r *JobReconciler) runFailureMessage(
+	ctx context.Context,
+	job *duckdbv1alpha1.DuckDBJob,
+	run *batchv1.Job,
+) string {
+	fallback := jobFailureMessage(run)
+	if job.Spec.Connector != nil || r.PodReader == nil {
+		return fallback
+	}
+	pods := &corev1.PodList{}
+	if err := r.PodReader.List(ctx, pods,
+		client.InNamespace(run.Namespace),
+		client.MatchingLabels{"batch.kubernetes.io/job-name": run.Name},
+	); err != nil {
+		return fallback
+	}
+	message, latest := fallback, time.Time{}
+	for _, pod := range pods.Items {
+		for _, status := range pod.Status.ContainerStatuses {
+			state := status.State.Terminated
+			if state != nil && state.ExitCode != 0 && state.Message != "" && !state.FinishedAt.Time.Before(latest) {
+				message, latest = state.Message, state.FinishedAt.Time
+			}
+		}
+	}
+	return message
 }
 
 func (r *JobReconciler) jobImage(job *duckdbv1alpha1.DuckDBJob) string {
@@ -1051,16 +1120,21 @@ func oneShotJobName(job *duckdbv1alpha1.DuckDBJob) string {
 }
 
 func scheduledJobName(job *duckdbv1alpha1.DuckDBJob) string {
-	return workloadLikeName(job.Name, "-schedule")
+	// Kubernetes limits CronJob names to 52 characters.
+	return boundedName(job.Name, "-schedule", 52)
 }
 
 func workloadLikeName(name, suffix string) string {
-	if len(name)+len(suffix) <= 63 {
+	return boundedName(name, suffix, 63)
+}
+
+func boundedName(name, suffix string, limit int) string {
+	if len(name)+len(suffix) <= limit {
 		return name + suffix
 	}
 	sum := sha256.Sum256([]byte(name))
 	hash := hex.EncodeToString(sum[:])[:8]
-	keep := 63 - len(suffix) - len(hash) - 1
+	keep := limit - len(suffix) - len(hash) - 1
 	return name[:keep] + "-" + hash + suffix
 }
 

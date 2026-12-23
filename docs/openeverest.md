@@ -33,8 +33,10 @@ Secrets.
 | `POST /api/endpoints` | Create an idempotent read-only endpoint |
 | `DELETE /api/endpoints/{namespace}/{endpoint}` | Delete an authorized endpoint |
 | `PATCH /api/endpoints/{namespace}/{endpoint}` | Resize workers (`small`, `medium`, `large`); `admin` |
+| `POST /api/jobs` | Create an import job, or a scheduled SQL job (`name`, `schedule`, `sql`); `readWrite` |
 | `PATCH /api/jobs/{namespace}/{job}` | Pause or resume a scheduled job; `readWrite` |
-| `DELETE /api/jobs/{namespace}/{job}` | Delete a job, keeping imported data; `readWrite` |
+| `POST /api/jobs/{namespace}/{job}/run` | Run a scheduled job now; `readWrite` |
+| `DELETE /api/jobs/{namespace}/{job}` | Delete a job, keeping its data; `readWrite` |
 | `POST /api/query` | Submit a bounded endpoint query |
 | `POST /api/endpoints/{namespace}/{endpoint}/upload?table=&format=` | Create a table from a file up to 100 MiB; `readWrite` |
 | `POST /api/ducklake/explorer` | Submit one reviewed, bounded DuckLake metadata query |

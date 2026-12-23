@@ -229,6 +229,21 @@ export async function setJobSuspended(job: DuckDBJob, suspend: boolean): Promise
   });
 }
 
+export async function runJobNow(job: DuckDBJob): Promise<void> {
+  await apiFetch(`/jobs/${job.namespace}/${job.name}/run`, { method: "POST" });
+}
+
+export async function createSQLJob(
+  endpoint: DuckDBEndpoint,
+  job: { name: string; schedule: string; sql: string },
+): Promise<void> {
+  await apiFetch("/jobs", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ namespace: endpoint.namespace, endpoint: endpoint.name, ...job }),
+  });
+}
+
 export async function deleteJob(job: DuckDBJob): Promise<void> {
   await apiFetch(`/jobs/${job.namespace}/${job.name}`, { method: "DELETE" });
 }

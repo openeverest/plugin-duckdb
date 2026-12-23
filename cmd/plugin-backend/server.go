@@ -35,6 +35,7 @@ import (
 
 	duckdbv1alpha1 "github.com/openeverest/plugin-duckdb/api/v1alpha1"
 	"github.com/openeverest/plugin-duckdb/internal/jobkey"
+	"github.com/openeverest/plugin-duckdb/internal/query"
 )
 
 const (
@@ -125,6 +126,7 @@ type createJobRequest struct {
 	Endpoint       string                             `json:"endpoint"`
 	Name           string                             `json:"name,omitempty"`
 	Connector      *duckdbv1alpha1.DuckDBJobConnector `json:"connector"`
+	SQL            string                             `json:"sql,omitempty"`
 	Schedule       string                             `json:"schedule,omitempty"`
 	IdempotencyKey string                             `json:"idempotencyKey,omitempty"`
 }
@@ -216,6 +218,7 @@ func newBackendMux(kube client.Client, everestURL, k8sCluster string) http.Handl
 	mux.HandleFunc("POST /api/jobs", server.handleCreateJob)
 	mux.HandleFunc("PATCH /api/jobs/{namespace}/{job}", server.handleUpdateJob)
 	mux.HandleFunc("DELETE /api/jobs/{namespace}/{job}", server.handleDeleteJob)
+	mux.HandleFunc("POST /api/jobs/{namespace}/{job}/run", server.handleRunJob)
 	mux.HandleFunc("PATCH /api/endpoints/{namespace}/{endpoint}", server.handleResizeEndpoint)
 	mux.Handle("GET /client/v1/openapi.yaml", server.requireClientTLS(http.HandlerFunc(serveOpenAPI)))
 	mux.Handle("POST /client/v1/sessions", server.requireClientTLS(http.HandlerFunc(server.handleCreateClientSession)))
@@ -512,10 +515,25 @@ func (s *backendServer) handleCreateJob(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if endpoint.Spec.AccessMode != duckdbv1alpha1.AccessModeReadWrite {
-		apiError(w, http.StatusBadRequest, "imports require a ReadWrite endpoint")
+		apiError(w, http.StatusBadRequest, "jobs require a ReadWrite endpoint")
 		return
 	}
-	if err := validateImportConnector(req.Connector); err != nil {
+	sql := strings.TrimSpace(req.SQL)
+	if sql != "" {
+		switch {
+		case req.Connector != nil:
+			err = errors.New("set either sql or connector")
+		case !query.SingleStatement(sql):
+			err = errors.New("a scheduled job runs exactly one SQL statement")
+		case strings.TrimSpace(req.Schedule) == "":
+			err = errors.New("a SQL job requires a schedule")
+		case strings.TrimSpace(req.Name) == "":
+			err = errors.New("a SQL job requires a name")
+		}
+	} else {
+		err = validateImportConnector(req.Connector)
+	}
+	if err != nil {
 		apiError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -558,6 +576,7 @@ func (s *backendServer) handleCreateJob(w http.ResponseWriter, r *http.Request) 
 		Spec: duckdbv1alpha1.DuckDBJobSpec{
 			EndpointRef:    corev1.LocalObjectReference{Name: req.Endpoint},
 			Connector:      req.Connector.DeepCopy(),
+			SQL:            sql,
 			IdempotencyKey: idempotencyKey,
 			Schedule:       strings.TrimSpace(req.Schedule),
 			Retries:        2,

@@ -19,11 +19,13 @@ import (
 	"time"
 
 	"github.com/openeverest/plugin-duckdb/internal/jobkey"
+	"github.com/openeverest/plugin-duckdb/internal/query"
 )
 
 const (
-	maxQueryResponse = 9 * 1024 * 1024
-	connectorSecret  = "/var/run/plugin-duckdb/source"
+	terminationMessagePath = "/dev/termination-log"
+	maxQueryResponse       = 9 * 1024 * 1024
+	connectorSecret        = "/var/run/plugin-duckdb/source"
 )
 
 type queryRequest struct {
@@ -78,6 +80,9 @@ func main() {
 	}
 	_, err = run(config)
 	if err != nil {
+		// The controller copies this onto the job's status. SQL errors are
+		// redacted by the same rules the runtime applies to them.
+		_ = os.WriteFile(terminationMessagePath, []byte(query.SanitizeError(err.Error())), 0o600)
 		log.Fatal(err)
 	}
 	log.Printf("DuckDB job completed")
