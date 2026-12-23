@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -53,6 +54,10 @@ done
 }
 
 func TestDecodeResultBoundsRows(t *testing.T) {
+	ordered, err := decodeResult([]string{`[{"zone":"a","trips":1,"avg":2}]`}, 2)
+	if err != nil || !slices.Equal(ordered.Columns, []string{"zone", "trips", "avg"}) {
+		t.Fatalf("columns must keep query order: %#v, %v", ordered.Columns, err)
+	}
 	result, err := decodeResult([]string{`[{"n":1},`, `{"n":2},`, `{"n":3}]`}, 2)
 	if err != nil {
 		t.Fatal(err)
