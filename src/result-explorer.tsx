@@ -497,9 +497,16 @@ function Plot({
 function ResultVisualizations({ result, columns }: ResultExplorerContext) {
   const profiles = useMemo(() => profileResult(result, columns), [result, columns]);
   const numeric = profiles.filter((profile) => profile.numericValues.length > 0);
-  const [kind, setKind] = useState<ChartKind>(numeric.length >= 2 ? "line" : "bar");
-  const [xColumn, setXColumn] = useState(numeric[0]?.name ?? profiles[0]?.name ?? "");
+  // Aggregated results are usually "label, number": chart the number per label.
+  const category = profiles
+    .filter((profile) => profile.numericValues.length === 0)
+    .sort((left, right) => right.distinct - left.distinct)[0];
+  const barValueColumns = numeric.filter((profile) => profile.numericValues.every((value) => value >= 0));
+  const [kind, setKind] = useState<ChartKind>(!category && numeric.length >= 2 ? "line" : "bar");
+  const [xColumn, setXColumn] = useState(category?.name ?? numeric[0]?.name ?? "");
   const [yColumn, setYColumn] = useState(numeric[1]?.name ?? numeric[0]?.name ?? "");
+  const [barValue, setBarValue] = useState(category ? (barValueColumns[0]?.name ?? "") : "");
+  const barColumn = barValueColumns.some((profile) => profile.name === barValue) ? barValue : "";
   const xProfile = profiles.find((profile) => profile.name === xColumn);
   const availableKinds: ChartKind[] = [
     "bar",
@@ -519,7 +526,17 @@ function ResultVisualizations({ result, columns }: ResultExplorerContext) {
   }, [availableKinds, kind]);
 
   let chart;
-  if (kind === "bar" || kind === "histogram") {
+  if (kind === "bar" && barColumn) {
+    chart = (
+      <Plot
+        title={`${barColumn} by ${xColumn}`}
+        bars={result.rows.slice(0, 10).map((row) => ({
+          label: displayCell(row[xColumn]),
+          value: finiteNumericValue(row[barColumn]) ?? 0,
+        }))}
+      />
+    );
+  } else if (kind === "bar" || kind === "histogram") {
     const items =
       (kind === "histogram" && xProfile ? numericHistogram(xProfile) : undefined) ??
       (xProfile ? frequencyDistribution(xProfile) : []);
@@ -580,6 +597,23 @@ function ResultVisualizations({ result, columns }: ResultExplorerContext) {
             <MenuItem key={profile.name} value={profile.name}>{profile.name}</MenuItem>
           ))}
         </TextField>
+        {kind === "bar" && (
+          <TextField
+            select
+            size="small"
+            label="Value"
+            value={barColumn}
+            onChange={(event) => setBarValue(event.target.value)}
+            SelectProps={{ displayEmpty: true }}
+            InputLabelProps={{ shrink: true }}
+            sx={{ minWidth: 180 }}
+          >
+            <MenuItem value="">Row count</MenuItem>
+            {barValueColumns.map((profile) => (
+              <MenuItem key={profile.name} value={profile.name}>{profile.name}</MenuItem>
+            ))}
+          </TextField>
+        )}
         {(kind === "line" || kind === "scatter") && (
           <TextField
             select
