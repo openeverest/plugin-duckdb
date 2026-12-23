@@ -174,6 +174,22 @@ func TestSanitizeDuckDBError(t *testing.T) {
 	}
 }
 
+func TestStartupSQLMakesLakeTheDefaultDatabase(t *testing.T) {
+	for targetType, want := range map[string]bool{"ducklake": true, "duckdb": false} {
+		sql, err := startupSQL(RunnerConfig{
+			TargetType: targetType,
+			StartupSQL: "ATTACH 'ducklake:catalog' AS lake",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		use := strings.Index(sql, "USE lake;")
+		if (use >= 0) != want || want && use < strings.Index(sql, "ATTACH ") {
+			t.Fatalf("%s startup SQL = %q", targetType, sql)
+		}
+	}
+}
+
 func TestStartupSQLLocksSecretsBeforeAdapterAndCleansCredentials(t *testing.T) {
 	sql, err := startupSQL(RunnerConfig{
 		MaxMemoryBytes: 512 * 1024 * 1024,

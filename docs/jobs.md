@@ -305,6 +305,9 @@ Raw jobs run exactly one statement, such as `INSERT`, `DELETE`, `MERGE`, `COPY`
 or `CREATE OR REPLACE TABLE ... AS SELECT`. Multi-statement scripts are not
 accepted. Connector jobs build their own statement and bind source parameters.
 
+On DuckLake endpoints the lake is the default database, so `orders` and
+`lake.main.orders` name the same table. A job can write only to the lake.
+
 Retries cover retryable HTTP submission failures with bounded backoff; a
 Kubernetes Job retries the whole operation according to `spec.retries`.
 Cancellation closes the query context and stops the DuckDB process, forcing a

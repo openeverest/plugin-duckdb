@@ -831,6 +831,10 @@ func startupSQL(config RunnerConfig) (string, error) {
 		}
 		startup += "\n" + ensureStatement(adapterStartup)
 	}
+	if config.TargetType == "ducklake" {
+		// Without this, unqualified tables land in the worker's memory.
+		startup += "\nUSE lake;"
+	}
 	return startup + "\n" + credentialVariableCleanupSQL(config.StartupSQL) + "\n" +
 		runtimeFilesystemLockdownSQL, nil
 }
