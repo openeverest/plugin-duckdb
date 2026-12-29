@@ -325,12 +325,12 @@ func (s *backendServer) discoverSetup(
 				Provider:  provider,
 				Ready:     instanceIsReady(item),
 			}
-			switch provider {
-			case "provider-cloudnative-pg", "provider-percona-postgresql", "percona-postgresql", "postgresql":
+			switch {
+			case isPostgresProvider(provider):
 				if resource.Ready {
 					group.Catalogs = append(group.Catalogs, resource)
 				}
-			case duckLakeProviderName, duckLakeProviderAlias:
+			case provider == duckLakeProviderName || provider == duckLakeProviderAlias:
 				result.Lakes = append(result.Lakes, resource)
 			}
 		}
