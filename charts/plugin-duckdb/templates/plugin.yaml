@@ -5,6 +5,11 @@ metadata:
   name: {{ .Chart.Name }}
   labels:
     {{- include "plugin-duckdb.labels" . | nindent 4 }}
+  annotations:
+    openeverest.io/contract-version: {{ index .Chart.Annotations "openeverest.io/contract-version" | quote }}
+    {{- with dig "compatibility" "acknowledge" "coreVersion" "" .Values.AsMap }}
+    openeverest.io/compatibility-acknowledged: {{ . | quote }}
+    {{- end }}
 spec:
   displayName: {{ .Values.openeverest.displayName | quote }}
   description: {{ .Values.openeverest.description | quote }}
