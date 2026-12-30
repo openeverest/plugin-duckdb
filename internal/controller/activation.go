@@ -159,6 +159,9 @@ func (r *EndpointReconciler) reconcileActivationGateway(
 			deployment.Spec.Template.Annotations[activationTLSAnnotation] = postgresTLSRevision
 		}
 		deployment.Spec.Template.Spec.ServiceAccountName = endpoint.Spec.PodTemplate.ServiceAccountName
+		// Nothing here reads service-link variables; they would only leak
+		// every Service of the namespace into the environment.
+		deployment.Spec.Template.Spec.EnableServiceLinks = boolPtr(false)
 		deployment.Spec.Template.Spec.NodeSelector = endpoint.Spec.PodTemplate.NodeSelector
 		deployment.Spec.Template.Spec.Tolerations = endpoint.Spec.PodTemplate.Tolerations
 		deployment.Spec.Template.Spec.SecurityContext = &corev1.PodSecurityContext{

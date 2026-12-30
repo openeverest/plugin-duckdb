@@ -6,8 +6,12 @@ object-store, or endpoint query credentials to the browser.
 
 ## Authorization
 
-Every API call requires the caller bearer token forwarded by the OpenEverest
-plugin proxy. The backend also accepts the legacy `X-Everest-User` header.
+Every API call requires an OpenEverest token for the caller: the delegated
+user token the OpenEverest plugin proxy forwards in the
+`OpenEverest-Delegated-Token` header, or, for a direct API client, its own
+`Authorization: Bearer` token. The proxy never forwards the browser's
+`Authorization` header. The delegated token can do only what both the user's
+RBAC policy and the Plugin's `spec.access.delegated.permissions` allow.
 Before an endpoint is listed, changed, queried, or deleted, the backend matches
 it to a caller-visible DuckLake Instance and verifies access to that Instance's
 connection endpoint. The caller also needs a DuckDB access grant for the lake,
@@ -55,9 +59,26 @@ A write endpoint takes `INSERT`, `UPDATE`, `DELETE`, `CREATE`, `DROP`, and
 `ALTER` from the SQL editor. SQL lines cannot start with `.`, which the DuckDB
 CLI would treat as its own command.
 
+## Finding OpenEverest
+
+The backend finds OpenEverest the way the
+[OpenEverest extension contract](https://github.com/openeverest/openeverest/blob/main/api/contract/ENVIRONMENT.md#extensions-finding-core)
+says every extension does: `OPENEVEREST_URL` (`openeverest.url`) is the API
+server's base URL, and `OPENEVEREST_NAMESPACE` (`openeverest.namespace`) the
+namespace OpenEverest runs in. Without the namespace, the backend assumes
+OpenEverest runs in its own namespace (`POD_NAMESPACE`); without the URL, it
+calls `http://openeverest-server.<namespace>.svc:8080`, OpenEverest's default
+Service there. Plugin Hub sets both values when it installs the plugin.
+Installed by hand into the namespace OpenEverest runs in (`openeverest-system`
+on fresh installs, `everest-system` on installs migrated from v1), the plugin
+needs neither. When it knows no namespace at all, the backend exits with an
+error naming both variables, and an error reaching OpenEverest says where it
+looked and what to set. Pods set `enableServiceLinks: false`: nothing reads the
+variables Kubernetes injects for other Services.
+
 ## Discovery
 
-`openeverest.clusterName` selects the Kubernetes cluster represented by the
+`openeverest.clusterName` (`OPENEVEREST_CLUSTER_NAME`) selects the Kubernetes cluster represented by the
 plugin installation (`main` by default). The backend lists namespaces and
 DuckLake Instances through OpenEverest with the caller's JWT and never guesses
 provider-owned CNPG or BackupStorage resource names. It only exposes an endpoint
@@ -101,5 +122,6 @@ exposed.
 | Value | Purpose |
 | --- | --- |
 | `openeverest.clusterName` | Kubernetes cluster name handled by this plugin installation |
-| `openeverest.apiURL` | Optional OpenEverest API URL override |
+| `openeverest.url` | OpenEverest API server URL (`OPENEVEREST_URL`); empty: `http://openeverest-server.<namespace>.svc:8080` |
+| `openeverest.namespace` | Namespace OpenEverest runs in (`OPENEVEREST_NAMESPACE`); empty: the release's namespace |
 | `openeverest.enabled` | Install backend, Plugin CR, and frontend |

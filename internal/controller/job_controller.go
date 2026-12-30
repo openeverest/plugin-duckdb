@@ -706,6 +706,8 @@ func configureRunJob(
 	}
 	run.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyNever
 	run.Spec.Template.Spec.ServiceAccountName = job.Spec.ServiceAccountName
+	// Nothing here reads service-link variables.
+	run.Spec.Template.Spec.EnableServiceLinks = boolPtr(false)
 	jobRun := corev1.EnvVar{Name: "DUCKDB_JOB_RUN"}
 	if job.Spec.Schedule != "" {
 		jobRun.ValueFrom = &corev1.EnvVarSource{

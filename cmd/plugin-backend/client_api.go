@@ -548,7 +548,7 @@ func (s *backendServer) canonicalEndpointInstance(
 	ownedByInstance := false
 	for _, owner := range secret.OwnerReferences {
 		if owner.Controller != nil && *owner.Controller &&
-			owner.APIVersion == "core.openeverest.io/v1alpha1" &&
+			owner.APIVersion == "core.openeverest.io/v1" &&
 			owner.Kind == "Instance" &&
 			owner.Name == instanceName {
 			ownedByInstance = true

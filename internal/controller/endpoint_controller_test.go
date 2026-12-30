@@ -379,6 +379,9 @@ func TestReconcileScaleToZeroUsesActivationGatewayAndKEDA(t *testing.T) {
 	}, activation); err != nil {
 		t.Fatal(err)
 	}
+	if links := activation.Spec.Template.Spec.EnableServiceLinks; links == nil || *links {
+		t.Fatalf("activation enableServiceLinks = %v, want false", links)
+	}
 	activationContainer := activation.Spec.Template.Spec.Containers[0]
 	if activationContainer.Command[0] != "/activation-gateway" {
 		t.Fatalf("activation command = %#v", activationContainer.Command)
@@ -397,6 +400,9 @@ func TestReconcileScaleToZeroUsesActivationGatewayAndKEDA(t *testing.T) {
 	runtime := &appsv1.Deployment{}
 	if err := kubeClient.Get(t.Context(), deploymentKey(endpoint), runtime); err != nil {
 		t.Fatal(err)
+	}
+	if links := runtime.Spec.Template.Spec.EnableServiceLinks; links == nil || *links {
+		t.Fatalf("runtime enableServiceLinks = %v, want false", links)
 	}
 	foundRuntimePostgres := false
 	for _, arg := range runtime.Spec.Template.Spec.Containers[0].Args {

@@ -20023,30 +20023,30 @@ function Ty({ initialInstanceKey: e, resultViews: t, importSourceAdapters: n }) 
 	});
 }
 // node_modules/@openeverest/plugin-theme/dist/esm/index.js
-var Ey = "data-everest-color-scheme";
+var Ey = "data-openeverest-color-scheme";
 function Dy(e) {
 	return typeof document > "u" ? "" : getComputedStyle(document.documentElement).getPropertyValue(e).trim();
 }
 function Oy(e) {
-	let t = Dy(`--everest-color-${e}-main`);
+	let t = Dy(`--openeverest-color-${e}-main`);
 	if (!t) return;
-	let n = { main: t }, r = Dy(`--everest-color-${e}-dark`), i = Dy(`--everest-color-${e}-light`);
+	let n = { main: t }, r = Dy(`--openeverest-color-${e}-dark`), i = Dy(`--openeverest-color-${e}-light`);
 	return r && (n.dark = r), i && (n.light = i), n;
 }
 function ky(e) {
 	let t = { mode: e }, n = Oy("primary"), r = Oy("secondary"), i = Oy("error"), a = Oy("warning"), o = Oy("info"), s = Oy("success");
 	n && (t.primary = n), r && (t.secondary = r), i && (t.error = i), a && (t.warning = a), o && (t.info = o), s && (t.success = s);
-	let c = Dy("--everest-color-text-primary");
+	let c = Dy("--openeverest-color-text-primary");
 	if (c) {
-		let e = Dy("--everest-color-text-secondary"), n = Dy("--everest-color-text-disabled");
+		let e = Dy("--openeverest-color-text-secondary"), n = Dy("--openeverest-color-text-disabled");
 		t.text = Object.assign(Object.assign({ primary: c }, e && { secondary: e }), n && { disabled: n });
 	}
-	let l = Dy("--everest-color-background-default");
+	let l = Dy("--openeverest-color-background-default");
 	if (l) {
-		let e = Dy("--everest-color-background-paper");
+		let e = Dy("--openeverest-color-background-paper");
 		t.background = Object.assign({ default: l }, e && { paper: e });
 	}
-	let u = Dy("--everest-color-divider");
+	let u = Dy("--openeverest-color-divider");
 	return u && (t.divider = u), t;
 }
 var Ay = [
@@ -20070,20 +20070,20 @@ var Ay = [
 	"lowercase"
 ];
 function My(e) {
-	let t = {}, n = Dy(`--everest-font-${e}-family`);
+	let t = {}, n = Dy(`--openeverest-font-${e}-family`);
 	n && (t.fontFamily = n);
-	let r = Dy(`--everest-font-${e}-size`);
+	let r = Dy(`--openeverest-font-${e}-size`);
 	r && (t.fontSize = r);
-	let i = Dy(`--everest-font-${e}-weight`);
+	let i = Dy(`--openeverest-font-${e}-weight`);
 	if (i) {
 		let e = Number(i);
 		t.fontWeight = Number.isNaN(e) ? i : e;
 	}
-	let a = Dy(`--everest-font-${e}-line-height`);
+	let a = Dy(`--openeverest-font-${e}-line-height`);
 	a && (t.lineHeight = a);
-	let o = Dy(`--everest-font-${e}-letter-spacing`);
+	let o = Dy(`--openeverest-font-${e}-letter-spacing`);
 	o && (t.letterSpacing = o);
-	let s = Dy(`--everest-font-${e}-transform`);
+	let s = Dy(`--openeverest-font-${e}-transform`);
 	var c = s;
 	return jy.includes(c) && (t.textTransform = s), Object.keys(t).length ? t : void 0;
 }
@@ -20119,7 +20119,7 @@ var Iy = ({ children: e, cacheKey: t, nonce: n }) => {
 			let t = e.body1?.fontFamily;
 			return t && (e.fontFamily = t), Object.keys(e).length ? e : void 0;
 		}(), t = function() {
-			let e = parseFloat(Dy("--everest-radius"));
+			let e = parseFloat(Dy("--openeverest-radius"));
 			return Number.isFinite(e) ? { borderRadius: e } : void 0;
 		}();
 		return uo(Object.assign(Object.assign({ palette: ky(r) }, e ? { typography: e } : {}), t ? { shape: t } : {}));

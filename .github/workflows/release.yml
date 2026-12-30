@@ -100,11 +100,13 @@ jobs:
 
           ### Install with Helm
 
+          Install into the namespace OpenEverest runs in: \`openeverest-system\` on fresh installs, \`everest-system\` on installs migrated from v1. Elsewhere, also set \`--set openeverest.namespace=<namespace OpenEverest runs in>\`.
+
           \`\`\`bash
           helm install plugin-duckdb \\
             oci://${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/charts/plugin-duckdb \\
             --version ${VERSION} \\
-            -n everest-system
+            -n openeverest-system
           \`\`\`
           EOF
 

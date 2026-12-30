@@ -424,6 +424,9 @@ func TestConfigureRunJobMountsOnlyConnectorSecretKey(t *testing.T) {
 		*source.Items[0].Mode != 0o444 {
 		t.Fatalf("source Secret volume = %#v", source)
 	}
+	if links := run.Spec.Template.Spec.EnableServiceLinks; links == nil || *links {
+		t.Fatalf("job enableServiceLinks = %v, want false", links)
+	}
 	security := run.Spec.Template.Spec.SecurityContext
 	if security == nil ||
 		security.RunAsNonRoot == nil ||

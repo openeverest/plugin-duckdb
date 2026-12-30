@@ -25,6 +25,9 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "plugin-duckdb.fullname" . }}
+      # Nothing reads the variables Kubernetes injects for every Service in
+      # the namespace.
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
         seccompProfile:

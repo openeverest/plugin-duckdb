@@ -19,6 +19,9 @@ spec:
         app.kubernetes.io/component: backend
     spec:
       serviceAccountName: {{ include "plugin-duckdb.fullname" . }}-backend
+      # Nothing reads the variables Kubernetes injects for every Service in
+      # the namespace; OpenEverest is found through OPENEVEREST_URL.
+      enableServiceLinks: false
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -29,11 +32,23 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["/plugin-backend"]
           env:
+            # OpenEverest's namespace when openeverest.namespace is empty, and
+            # where the default openeverest.url points; also where the
+            # backend keeps its quota Leases.
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
-            - name: EVEREST_K8S_CLUSTER
+            {{- /* dig: values reused from releases predating these keys lack them. */}}
+            {{- with dig "openeverest" "url" "" .Values.AsMap }}
+            - name: OPENEVEREST_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with dig "openeverest" "namespace" "" .Values.AsMap }}
+            - name: OPENEVEREST_NAMESPACE
+              value: {{ . | quote }}
+            {{- end }}
+            - name: OPENEVEREST_CLUSTER_NAME
               value: {{ .Values.openeverest.clusterName | quote }}
             - name: DUCKDB_QUOTA_NAMESPACE_MAX_CONCURRENT
               value: {{ .Values.quotas.namespace.maxConcurrentQueries | quote }}
@@ -67,10 +82,6 @@ spec:
               value: {{ .Values.quotas.group.maxResultRows | quote }}
             - name: DUCKDB_QUOTA_GROUP_MAX_BYTES
               value: {{ .Values.quotas.group.maxResultBytes | quote }}
-            {{- with .Values.openeverest.apiURL }}
-            - name: EVEREST_API_URL
-              value: {{ . | quote }}
-            {{- end }}
             {{- if .Values.openeverest.externalClient.ingress.enabled }}
             - name: EXTERNAL_CLIENT_URL
               value: {{ printf "https://%s/client/v1" .Values.openeverest.externalClient.ingress.host | quote }}

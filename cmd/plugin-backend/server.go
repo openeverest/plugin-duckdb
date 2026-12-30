@@ -1719,7 +1719,7 @@ func (s *backendServer) doEverestJSON(
 	request.Header.Set("Accept", "application/json")
 	response, err := s.httpClient.Do(request)
 	if err != nil {
-		return fmt.Errorf("OpenEverest request failed: %w", err)
+		return fmt.Errorf("OpenEverest request failed: %w%s", err, coreURLHintSuffix())
 	}
 	defer response.Body.Close()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
@@ -1794,6 +1794,11 @@ func endpointName(instance string) string {
 	return instance[:63-len(suffix)-1-len(hash)] + "-" + hash + suffix
 }
 
+// callerRequestJWT returns the caller's OpenEverest token: the bearer token
+// of a direct API client (the external client endpoints), else the delegated
+// user token core's plugin proxy forwards in OpenEverest-Delegated-Token. The
+// proxy never forwards the browser's Authorization header, so a request from
+// the UI carries only the delegated token.
 func callerRequestJWT(r *http.Request) string {
 	const prefix = "Bearer "
 	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
@@ -1801,7 +1806,7 @@ func callerRequestJWT(r *http.Request) string {
 		strings.EqualFold(authorization[:len(prefix)], prefix) {
 		return strings.TrimSpace(authorization[len(prefix):])
 	}
-	return strings.TrimSpace(r.Header.Get("X-Everest-User"))
+	return strings.TrimSpace(r.Header.Get(delegatedTokenHeader))
 }
 
 func callerJWT(r *http.Request) (string, error) {

@@ -25,7 +25,7 @@
   "rotationValueEnv": "DUCKDB_CONFORMANCE_ROTATED_CREDENTIAL",
   "upgradeImage": "ghcr.io/openeverest/plugin-duckdb:candidate",
   "rollbackImage": "ghcr.io/openeverest/plugin-duckdb:0.1.4",
-  "controllerNamespace": "everest-system",
+  "controllerNamespace": "openeverest-system",
   "controllerSelector": "app.kubernetes.io/name=plugin-duckdb,app.kubernetes.io/component=controller",
   "backup": {
     "target": "everest",
@@ -54,7 +54,7 @@
   "inventoryWantField": "conformance.openeverest.io/inventory",
   "inventoryWantValue": "fresh",
   "providerMetrics": {
-    "namespace": "everest-system",
+    "namespace": "openeverest-system",
     "service": "provider-ducklake",
     "port": "metrics",
     "metric": "ducklake_instance_last_verified_unix"

@@ -55,9 +55,20 @@ openeverest:
   enabled: false
   displayName: DuckDB
   description: Manage DuckDB query endpoints
-  apiURL: ""
+  # Where OpenEverest core is (the extension contract's openeverest.url and
+  # openeverest.namespace, mapped to OPENEVEREST_URL and
+  # OPENEVEREST_NAMESPACE). Plugin Hub sets both when it installs the plugin.
+  # Left empty, the backend assumes OpenEverest runs in this release's
+  # namespace (openeverest-system on fresh installs, everest-system on
+  # installs migrated from v1) with its default Service. Other keys may be
+  # added under openeverest later; the chart accepts them.
+  # Base URL of OpenEverest's API server, scheme included. Empty:
+  # http://openeverest-server.<namespace>.svc:8080.
+  url: ""
+  # Namespace OpenEverest runs in. Empty: this release's namespace.
+  namespace: ""
   clusterName: main
-  compatibleHostVersions: ">=2.0.0 <3.0.0"
+  compatibleHostVersions: ">=2.0.0-rc.1 <3.0.0"
   compatibleUiContractVersions: ">=18.0.0 <19.0.0"
   service:
     port: 8080
