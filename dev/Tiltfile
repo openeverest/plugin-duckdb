@@ -21,7 +21,7 @@ if os.path.exists(local_env_file):
 install_openeverest = str2bool(os.getenv('INSTALL_OPENEVEREST', 'true'))
 openeverest_version = os.getenv('OPENEVEREST_VERSION', '')
 openeverest_helm_repo = os.getenv(
-    'OPENEVEREST_HELM_REPO', 'https://openeverest.github.io/helm-charts/')
+    'OPENEVEREST_HELM_REPO', 'https://openeverest.io/openeverest')
 # Namespace OpenEverest, the DuckLake provider and this plugin run in.
 openeverest_namespace = os.getenv('OPENEVEREST_NAMESPACE', 'openeverest-system')
 # Optional OpenEverest API URL for the backend (chart value openeverest.url).
@@ -60,10 +60,6 @@ if install_openeverest:
         '--create-namespace',
         '--set', 'server.initialAdminPassword={0}'.format(ui_admin_password),
         '--set', 'telemetry=false',
-        '--set', 'upgrade.preflightChecks=false',
-        '--set', 'kube-state-metrics.enabled=false',
-        '--set', 'monitoring.enabled=false',
-        '--set', 'createMonitoringResources=false',
     ]
     if openeverest_version:
         core_flags = core_flags + ['--version', openeverest_version]
