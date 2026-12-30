@@ -16,6 +16,7 @@ OpenEverest management and DuckLake target discovery are optional adapters.
 | plugin-duckdb | OpenEverest contract | UI contract | DuckDB |
 | --- | --- | --- | --- |
 | `0.1.x` | `2.0.0-alpha.1.next` | `18.x` | `1.5.6` |
+| `0.2.x` | `2.0.0-rc.1` | `18.x` | `1.5.6` |
 
 ## External clients
 
