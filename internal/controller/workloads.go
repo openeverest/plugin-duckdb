@@ -455,7 +455,7 @@ func (r *EndpointReconciler) reconcilePodMonitor(
 		}
 		monitor.SetLabels(mergeStringMap(monitor.GetLabels(), map[string]string{
 			"core.openeverest.io/instance": instance,
-			"app.kubernetes.io/managed-by": "everest",
+			"app.kubernetes.io/managed-by": "openeverest",
 		}))
 		return unstructured.SetNestedMap(monitor.Object, map[string]any{
 			"selector": map[string]any{

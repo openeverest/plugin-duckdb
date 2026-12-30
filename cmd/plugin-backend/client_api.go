@@ -540,7 +540,7 @@ func (s *backendServer) canonicalEndpointInstance(
 	}, secret); err != nil {
 		return duckLakeInstance{}, err
 	}
-	instanceName := strings.TrimSpace(secret.Labels["app.kubernetes.io/instance"])
+	instanceName := strings.TrimSpace(secret.Labels["core.openeverest.io/instance"])
 	provider := strings.TrimSpace(string(secret.Data["provider"]))
 	if provider == "" {
 		provider = strings.TrimSpace(secret.Labels["core.openeverest.io/provider"])
@@ -555,7 +555,7 @@ func (s *backendServer) canonicalEndpointInstance(
 			break
 		}
 	}
-	if instanceName == "" || secret.Labels["app.kubernetes.io/managed-by"] != "everest" ||
+	if instanceName == "" || secret.Labels["app.kubernetes.io/managed-by"] != "openeverest" ||
 		(provider != "ducklake" && provider != "provider-ducklake") ||
 		strings.TrimSpace(string(secret.Data["targetType"])) != "ducklake" ||
 		secret.Name != name || !ownedByInstance {
