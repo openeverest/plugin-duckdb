@@ -125,3 +125,4 @@ exposed.
 | `openeverest.url` | OpenEverest API server URL (`OPENEVEREST_URL`); empty: `http://openeverest-server.<namespace>.svc:8080` |
 | `openeverest.namespace` | Namespace OpenEverest runs in (`OPENEVEREST_NAMESPACE`); empty: the release's namespace |
 | `openeverest.enabled` | Install backend, Plugin CR, and frontend |
+| `compatibility.acknowledge.coreVersion` | OpenEverest release to run the plugin on although it isn't [compatible](https://openeverest.io/docs/next/extend/compatibility/) |

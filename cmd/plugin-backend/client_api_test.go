@@ -281,7 +281,7 @@ func TestClientRejectsCanonicalInstanceMismatchAndRechecksIt(t *testing.T) {
 	if err := kube.Get(t.Context(), key, connection); err != nil {
 		t.Fatal(err)
 	}
-	connection.Labels["app.kubernetes.io/instance"] = "other-lakehouse"
+	connection.Labels["core.openeverest.io/instance"] = "other-lakehouse"
 	if err := kube.Update(t.Context(), connection); err != nil {
 		t.Fatal(err)
 	}
@@ -291,12 +291,12 @@ func TestClientRejectsCanonicalInstanceMismatchAndRechecksIt(t *testing.T) {
 			mismatch.Code, mismatch.Body.String())
 	}
 
-	connection.Labels["app.kubernetes.io/instance"] = "analytics"
+	connection.Labels["core.openeverest.io/instance"] = "analytics"
 	if err := kube.Update(t.Context(), connection); err != nil {
 		t.Fatal(err)
 	}
 	token := decodeClientSession(t, handler)
-	connection.Labels["app.kubernetes.io/instance"] = "replacement"
+	connection.Labels["core.openeverest.io/instance"] = "replacement"
 	if err := kube.Update(t.Context(), connection); err != nil {
 		t.Fatal(err)
 	}

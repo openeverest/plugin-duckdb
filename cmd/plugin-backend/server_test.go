@@ -1265,8 +1265,8 @@ func testBackend(
 				Name:      "analytics-conn",
 				Namespace: "team",
 				Labels: map[string]string{
-					"app.kubernetes.io/managed-by": "everest",
-					"app.kubernetes.io/instance":   "analytics",
+					"app.kubernetes.io/managed-by": "openeverest",
+					"core.openeverest.io/instance": "analytics",
 				},
 				OwnerReferences: []metav1.OwnerReference{{
 					APIVersion: "core.openeverest.io/v1",

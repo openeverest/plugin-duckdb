@@ -90,6 +90,12 @@ openeverest:
       tlsSecretName: ""
       annotations: {}
 
+compatibility:
+  acknowledge:
+    # OpenEverest release to run this plugin on although it was not built for
+    # it. Plugin Hub sets it when you confirm installing an incompatible release.
+    coreVersion: ""
+
 podAnnotations: {}
 podLabels: {}
 nodeSelector: {}
