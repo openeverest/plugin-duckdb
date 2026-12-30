@@ -29,6 +29,13 @@ identity, and group value wins. Identity and group names are hashed into
 reservation Lease names and are not Prometheus labels, event annotations,
 logs, or status values.
 
+Requests that reach the backend through the OpenEverest plugin proxy carry a
+delegated token whose groups are sealed: OpenEverest doesn't let a plugin read
+the user's groups. For those requests the group scope doesn't apply, and an
+access grant matches the user, not the user's groups. Grant access to users
+for requests made from the OpenEverest UI. Group quotas and grants apply to
+client API requests, whose Bearer tokens carry the groups.
+
 OpenEverest chart defaults add bounded namespace and DuckLake Instance scopes:
 32 and 16 active queries, respectively. The chart also exposes duration,
 row, and byte ceilings for namespace, Instance, identity, and group scopes.
