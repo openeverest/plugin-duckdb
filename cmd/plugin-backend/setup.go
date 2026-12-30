@@ -181,7 +181,7 @@ func (s *backendServer) handleCreateSetup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	instance := map[string]any{
-		"apiVersion": "core.openeverest.io/v1alpha1",
+		"apiVersion": "core.openeverest.io/v1",
 		"kind":       "Instance",
 		"metadata": map[string]any{
 			"name": name,
@@ -421,7 +421,7 @@ func (s *backendServer) doEverestJSONBody(
 	request.Header.Set("Content-Type", "application/json")
 	response, err := s.httpClient.Do(request)
 	if err != nil {
-		return fmt.Errorf("OpenEverest request failed: %w", err)
+		return fmt.Errorf("OpenEverest request failed: %w%s", err, coreURLHintSuffix())
 	}
 	defer response.Body.Close()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {

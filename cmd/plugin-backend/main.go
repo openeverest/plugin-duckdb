@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -24,15 +23,21 @@ import (
 var frontend embed.FS
 
 func main() {
+	core, err := locateCore(os.Getenv)
+	if err != nil {
+		log.Fatal(err)
+	}
+	coreURLHint = core.urlHint()
 	kube, err := inClusterClient()
 	if err != nil {
 		log.Fatal(err)
 	}
 	mux := newBackendMux(
 		kube,
-		everestAPIURL(),
-		os.Getenv("EVEREST_K8S_CLUSTER"),
+		core.URL,
+		os.Getenv(clusterNameEnv),
 	)
+	log.Printf("OpenEverest API at %s (namespace %s)", core.URL, core.Namespace)
 
 	address := ":8080"
 	if value := os.Getenv("LISTEN_ADDRESS"); value != "" {
@@ -72,13 +77,6 @@ func inClusterClient() (client.Client, error) {
 		return nil, fmt.Errorf("create Kubernetes client: %w", err)
 	}
 	return kube, nil
-}
-
-func everestAPIURL() string {
-	if value := os.Getenv("EVEREST_API_URL"); value != "" {
-		return strings.TrimRight(value, "/")
-	}
-	return "http://everest.everest-system.svc.cluster.local:8080"
 }
 
 func writeJSON(w http.ResponseWriter, value any) {

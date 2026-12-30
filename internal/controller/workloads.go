@@ -191,6 +191,9 @@ func (r *EndpointReconciler) reconcileWorkloads(
 			deployment.Spec.Template.Annotations[postgresTLSRevisionAnnotation] = postgresTLSRevision
 		}
 		deployment.Spec.Template.Spec.ServiceAccountName = endpoint.Spec.PodTemplate.ServiceAccountName
+		// Nothing here reads service-link variables; they would only leak
+		// every Service of the namespace into the environment.
+		deployment.Spec.Template.Spec.EnableServiceLinks = boolPtr(false)
 		deployment.Spec.Template.Spec.Subdomain = peerServiceName(endpoint.Name)
 		deployment.Spec.Template.Spec.TerminationGracePeriodSeconds = int64Ptr(30)
 		deployment.Spec.Template.Spec.NodeSelector = endpoint.Spec.PodTemplate.NodeSelector

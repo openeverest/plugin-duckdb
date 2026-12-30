@@ -40,11 +40,11 @@ type callerIdentity struct {
 func identityFromToken(raw string) (callerIdentity, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
-		return callerIdentity{}, fmt.Errorf("X-Everest-User is not a JWT")
+		return callerIdentity{}, fmt.Errorf("caller token is not a JWT")
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return callerIdentity{}, fmt.Errorf("decode X-Everest-User claims: %w", err)
+		return callerIdentity{}, fmt.Errorf("decode caller token claims: %w", err)
 	}
 	var claims struct {
 		Subject           string   `json:"sub"`
@@ -53,7 +53,7 @@ func identityFromToken(raw string) (callerIdentity, error) {
 		Groups            []string `json:"groups"`
 	}
 	if err := json.Unmarshal(payload, &claims); err != nil {
-		return callerIdentity{}, fmt.Errorf("decode X-Everest-User claims: %w", err)
+		return callerIdentity{}, fmt.Errorf("decode caller token claims: %w", err)
 	}
 	candidates := make([]string, 0, len(claims.Groups)+4)
 	if claims.Subject != "" {
@@ -80,7 +80,7 @@ func identityFromToken(raw string) (callerIdentity, error) {
 		unique = append(unique, candidate)
 	}
 	if len(unique) == 0 {
-		return callerIdentity{}, fmt.Errorf("X-Everest-User has no subject or groups")
+		return callerIdentity{}, fmt.Errorf("caller token has no subject or groups")
 	}
 	subject := claims.Subject
 	if subject == "" {

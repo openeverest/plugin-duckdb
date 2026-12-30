@@ -22,7 +22,11 @@ install_openeverest = str2bool(os.getenv('INSTALL_OPENEVEREST', 'true'))
 openeverest_version = os.getenv('OPENEVEREST_VERSION', '')
 openeverest_helm_repo = os.getenv(
     'OPENEVEREST_HELM_REPO', 'https://openeverest.github.io/helm-charts/')
-everest_namespace = os.getenv('EVEREST_NAMESPACE', 'everest-system')
+# Namespace OpenEverest, the DuckLake provider and this plugin run in.
+openeverest_namespace = os.getenv('OPENEVEREST_NAMESPACE', 'openeverest-system')
+# Optional OpenEverest API URL for the backend (chart value openeverest.url).
+# Empty uses http://openeverest-server.<OPENEVEREST_NAMESPACE>.svc:8080.
+openeverest_url = os.getenv('OPENEVEREST_URL', '')
 ui_admin_password = os.getenv('UI_ADMIN_PASSWORD', 'admin')
 
 install_ducklake = str2bool(os.getenv('INSTALL_DUCKLAKE', 'false'))
@@ -70,7 +74,7 @@ if install_openeverest:
         'openeverest',
         'openeverest-repo/openeverest',
         release_name='everest',
-        namespace=everest_namespace,
+        namespace=openeverest_namespace,
         flags=core_flags,
         port_forwards=[port_forward(8080, 8080, 'Everest UI/API')],
         resource_deps=['openeverest-repo'],
@@ -85,7 +89,7 @@ if install_ducklake:
     helm_resource(
         'provider-ducklake',
         'oci://ghcr.io/openeverest/charts/provider-ducklake',
-        namespace=everest_namespace,
+        namespace=openeverest_namespace,
         flags=ducklake_flags,
         resource_deps=core_deps,
         labels=['providers'],
@@ -125,12 +129,12 @@ docker_build(
 helm_resource(
     'plugin-duckdb',
     chart_dir,
-    namespace=everest_namespace,
+    namespace=openeverest_namespace,
     flags=[
         '--create-namespace',
         '--set', 'openeverest.enabled=true',
         '--set', 'image.pullPolicy=IfNotPresent',
-    ],
+    ] + (['--set', 'openeverest.url={0}'.format(openeverest_url)] if openeverest_url else []),
     image_deps=[plugin_image],
     image_keys=[('image.repository', 'image.tag')],
     resource_deps=['plugin-crds'] + core_deps,

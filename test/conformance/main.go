@@ -44,7 +44,7 @@ const (
 
 var (
 	instanceGVR = schema.GroupVersionResource{
-		Group: "core.openeverest.io", Version: "v1alpha1", Resource: "instances",
+		Group: "core.openeverest.io", Version: "v1", Resource: "instances",
 	}
 	endpointGVR = schema.GroupVersionResource{
 		Group: "duckdb.openeverest.io", Version: "v1alpha1", Resource: "duckdbendpoints",
@@ -1944,7 +1944,6 @@ func (r *runner) request(ctx context.Context, target, method, path string, body 
 		return 0, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+r.token)
-	req.Header.Set("X-Everest-User", r.token)
 	if len(body) > 0 && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
 	}

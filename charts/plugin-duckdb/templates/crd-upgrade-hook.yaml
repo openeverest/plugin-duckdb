@@ -85,6 +85,7 @@ spec:
     spec:
       restartPolicy: Never
       serviceAccountName: {{ $name }}
+      enableServiceLinks: false
       securityContext:
         seccompProfile:
           type: RuntimeDefault
