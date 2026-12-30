@@ -106,7 +106,8 @@ jobs:
           helm install plugin-duckdb \\
             oci://${REGISTRY}/${GITHUB_REPOSITORY_OWNER}/charts/plugin-duckdb \\
             --version ${VERSION} \\
-            -n openeverest-system
+            -n openeverest-system \\
+            --set openeverest.enabled=true
           \`\`\`
           EOF
 
