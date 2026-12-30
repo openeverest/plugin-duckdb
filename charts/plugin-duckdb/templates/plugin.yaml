@@ -12,7 +12,7 @@ spec:
   compatibleHostVersions: {{ .Values.openeverest.compatibleHostVersions | quote }}
   compatibleUiContractVersions: {{ .Values.openeverest.compatibleUiContractVersions | quote }}
   vendor: OpenEverest
-  enabled: true
+  state: Enabled
   frontend:
     bundlePath: /main.js
     extensionPoints:
