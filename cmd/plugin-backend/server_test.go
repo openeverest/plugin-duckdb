@@ -295,7 +295,7 @@ func TestSetupDiscoveryReturnsEmptyArrays(t *testing.T) {
 		case "/v1/clusters/main/namespaces/catalog-only/instances":
 			_, _ = w.Write([]byte(`{"items":[{
 				"metadata":{"name":"catalog"},
-				"spec":{"providerRef":{"name":"provider-cloudnative-pg"}},
+				"spec":{"providerRef":{"name":"cloudnative-pg"}},
 				"status":{"phase":"Provisioned","conditions":[{"type":"Ready","status":"True"}]}
 			}]}`))
 		case "/v1/clusters/main/namespaces/catalog-only/backup-storages",

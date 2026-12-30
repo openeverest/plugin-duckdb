@@ -36,9 +36,15 @@ type postgresSourceTables struct {
 	Tables        []sourceTable `json:"tables"`
 }
 
+// isPostgresProvider reports whether Instances of the provider are PostgreSQL
+// servers. provider-cloudnative-pg and provider-percona-postgresql are the
+// names the providers registered before they dropped the "provider-" prefix
+// (openeverest/openeverest#4189); they can be dropped after GA.
 func isPostgresProvider(provider string) bool {
 	switch provider {
-	case "provider-cloudnative-pg", "provider-percona-postgresql", "percona-postgresql", "postgresql":
+	case "cloudnative-pg", "provider-cloudnative-pg",
+		"percona-postgresql", "provider-percona-postgresql",
+		"postgresql":
 		return true
 	}
 	return false
