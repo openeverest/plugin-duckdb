@@ -12,6 +12,24 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
+// Until GA, the PostgreSQL providers may register either name
+// (openeverest/openeverest#4189).
+func TestIsPostgresProvider(t *testing.T) {
+	for _, provider := range []string{
+		"cloudnative-pg", "provider-cloudnative-pg",
+		"percona-postgresql", "provider-percona-postgresql",
+	} {
+		if !isPostgresProvider(provider) {
+			t.Errorf("isPostgresProvider(%q) = false", provider)
+		}
+	}
+	for _, provider := range []string{"ducklake", "percona-server-mongodb"} {
+		if isPostgresProvider(provider) {
+			t.Errorf("isPostgresProvider(%q) = true", provider)
+		}
+	}
+}
+
 func TestListPostgresTablesRequiresConnectionAccess(t *testing.T) {
 	for name, tt := range map[string]struct {
 		provider        string
@@ -19,8 +37,8 @@ func TestListPostgresTablesRequiresConnectionAccess(t *testing.T) {
 		status          int
 		listed          bool
 	}{
-		"allowed":        {"provider-cloudnative-pg", true, http.StatusOK, true},
-		"no access":      {"provider-cloudnative-pg", false, http.StatusForbidden, false},
+		"allowed":        {"cloudnative-pg", true, http.StatusOK, true},
+		"no access":      {"cloudnative-pg", false, http.StatusForbidden, false},
 		"not PostgreSQL": {"ducklake", true, http.StatusBadRequest, false},
 	} {
 		t.Run(name, func(t *testing.T) {
