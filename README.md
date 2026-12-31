@@ -17,6 +17,7 @@ OpenEverest management and DuckLake target discovery are optional adapters.
 | --- | --- | --- | --- |
 | `0.1.x` | `2.0.0-alpha.1.next` | `18.x` | `1.5.6` |
 | `0.2.x` | `2.0.0-rc.1` | `18.x` | `1.5.6` |
+| `0.3.x` | `2.0.0` | `18.x` | `1.5.6` |
 
 The chart carries the contract version as `openeverest.io/contract-version` in
 `Chart.yaml` and on the `Plugin`. To move to a new OpenEverest release, update it
